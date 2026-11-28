@@ -19,6 +19,7 @@ import { makeDefaultSettings } from '@/lib/session/settings';
 import { scoreEvent } from '@/lib/session/events';
 import { formatClock, renderManifest, renderReport } from './markdown';
 import type { RenderInput } from './markdown';
+import { truncateBodies } from './trimmer';
 
 const SESSION_ID = 'sess_test';
 const SHOT_ASSET = 'asset_shot_1';
@@ -358,6 +359,62 @@ describe('renderReport', () => {
     const at = lines.indexOf('{"error":"boom"}');
     expect(lines[at - 1]).toBe('```json');
     expect(lines[at + 1]).toBe('```');
+  });
+
+  // The sample session with its first response body swapped for `responseBody`.
+  type ResponseBody = NonNullable<Extract<SessionEvent, { type: 'net-request' }>['payload']['responseBody']>;
+  const withResponseBody = (responseBody: ResponseBody): RenderInput => {
+    const input = buildSession();
+    const events = input.events.map((e) =>
+      e.type === 'net-request' && e.payload.responseBody
+        ? ({ ...e, payload: { ...e.payload, responseBody } } as SessionEvent)
+        : e,
+    );
+    return { ...input, events };
+  };
+
+  it('renders a long Markdown body with many code blocks intact, inside one fence', () => {
+    // About 40 KB of Markdown: 300 fenced code blocks, plus one four-backtick run late
+    // in the body, so a fence sized from the start of the body would close too early.
+    const blocks = Array.from({ length: 300 }, (_, i) =>
+      [`## Step ${i}`, '```ts', `const value${i} = ${'x'.repeat(80)};`, '```'].join('\n'),
+    );
+    blocks.splice(250, 0, '````md\nnested ``` fence\n````');
+    const body = blocks.join('\n\n');
+    expect(body.length).toBeGreaterThan(30_000);
+    const lines = renderReport(withResponseBody({ present: true, mime: 'text/markdown', text: body })).split('\n');
+    const bodyLines = body.split('\n');
+    const open = lines.indexOf(bodyLines[0]!) - 1;
+    expect(lines[open]).toBe('`````');
+    expect(lines.slice(open + 1, open + 1 + bodyLines.length)).toEqual(bodyLines);
+    expect(lines[open + 1 + bodyLines.length]).toBe('`````');
+    // Nothing between the fences can close the block early.
+    expect(bodyLines).not.toContain('`````');
+  });
+
+  it('closes the fence after a body that was cut off inside a code block', () => {
+    // A truncated reply whose last code block never closes.
+    const body = '# Notes\n```ts\nconst x = 1;\nconst y = "unfinished';
+    const lines = renderReport(
+      withResponseBody({ present: true, mime: 'text/markdown', text: body, truncated: true, originalSize: 90_000 }),
+    ).split('\n');
+    const at = lines.indexOf('# Notes');
+    expect(lines[at - 2]).toContain('truncated from');
+    expect(lines[at - 1]).toBe('````');
+    expect(lines.slice(at, at + 4)).toEqual(body.split('\n'));
+    // The report's own fence closes the block, so the rest of the report stays outside it.
+    expect(lines[at + 4]).toBe('````');
+  });
+
+  it('exports a body trimmed mid-character without a broken character', () => {
+    // Export-level trimming (4 KB) lands inside the emoji; the report must not show U+FFFD.
+    const text = 'a'.repeat(4 * 1024 - 2) + '😀' + ' and more text after the cap';
+    const input = withResponseBody({ present: true, mime: 'text/plain', text });
+    const events = truncateBodies(4 * 1024)(input.events, { assetsById: new Map(), settings: makeDefaultSettings() });
+    const md = renderReport({ ...input, events });
+    expect(md).toContain('truncated from');
+    expect(md).toContain('a'.repeat(4 * 1024 - 2));
+    expect(md).not.toContain('�');
   });
 
   it('links included screenshots and annotations', () => {
