@@ -298,3 +298,129 @@ test('files an issue in one click with an automatic summary and protected report
     animations: 'disabled',
   });
 });
+
+test('drafts the issue from the recording when no model is configured', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/?coupon=SPRING&token=demo-secret#form');
+  const started = await dispatch<{ ok: boolean; session: { id: string } }>(background, {
+    kind: 'session/start',
+    tabId: await tabIdForUrl(background, 'http://localhost:5319'),
+  });
+  expect(started.ok).toBe(true);
+  await page.waitForTimeout(800);
+  await page.click('#btn-get');
+  await page.fill('#f-user', 'ada lovelace');
+  await page.press('#f-user', 'Enter');
+  const panel = await context.newPage();
+  await panel.goto(extUrl(extensionId, 'sidepanel.html'));
+  await panel.getByRole('button', { name: 'Annotate', exact: true }).click();
+  const host = page.locator('#__session_recorder_point_annotation_host__');
+  await expect(host.getByRole('button', { name: 'Turn off annotations' })).toBeVisible();
+  // The annotated field still holds the typed value.
+  const field = (await page.locator('#f-user').boundingBox())!;
+  await page.mouse.click(field.x + field.width / 2, field.y + field.height / 2);
+  await host
+    .getByLabel('Comment', { exact: true })
+    .fill('The username should stay filled after submitting.');
+  await host.getByRole('button', { name: 'Add comment', exact: true }).click();
+  await expect(host.getByRole('status')).toHaveText('Comment added to the recording.');
+  await panel.getByRole('button', { name: 'Annotate', exact: true }).click();
+  await dispatch(background, { kind: 'marker/add', name: 'Form forgets the username' });
+  await dispatch(background, { kind: 'session/stop' });
+  const appId = '12345678-1234-1234-1234-123456789abc';
+  const reportUrl = 'https://abc.reports.pages.dev';
+  await background.evaluate(
+    async ({ appId }) => {
+      await chrome.storage.local.set({
+        sharingSettings: {
+          cloudflare: {
+            apiToken: 'cloudflare-private-key',
+            accountId: 'a'.repeat(32),
+            projectName: 'reports',
+            accessAppId: appId,
+            teamDomain: 'team.cloudflareaccess.com',
+          },
+          repository: 'owner/repository',
+          githubToken: 'github-private-key',
+        },
+      });
+    },
+    { appId },
+  );
+  const cloudflare: [string, unknown][] = [
+    [
+      '/pages/projects/reports',
+      {
+        name: 'reports',
+        subdomain: 'reports.pages.dev',
+        production_branch: 'main',
+        deployment_configs: { preview: { fail_open: false } },
+      },
+    ],
+    [
+      `/access/apps/${appId}`,
+      { type: 'self_hosted', domain: '*.reports.pages.dev', aud: 'b'.repeat(64) },
+    ],
+    ['/upload-token', { jwt: 'upload-jwt' }],
+    [
+      '/deployments',
+      {
+        id: 'deployment-1',
+        url: reportUrl,
+        environment: 'preview',
+        latest_stage: { name: 'deploy', status: 'success' },
+      },
+    ],
+  ];
+  await context.route('https://api.cloudflare.com/client/v4/**', (route) => {
+    const url = route.request().url();
+    const result = url.includes('/policies?')
+      ? [{ decision: 'allow' }]
+      : (cloudflare.find(([path]) => url.endsWith(path))?.[1] ?? null);
+    return route.fulfill({ json: { success: true, result } });
+  });
+  await context.route('https://team.cloudflareaccess.com/cdn-cgi/access/certs', (route) =>
+    route.fulfill({ json: { keys: [] } }),
+  );
+  await context.route('https://github.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<h1>GitHub issue</h1>' }),
+  );
+  let filed = '';
+  await context.route('https://api.github.com/**', async (route) => {
+    if (!fromExtension(route.request())) {
+      await fulfillWebsiteRequest(route, ['github-private-key']);
+      return;
+    }
+    if (route.request().method() === 'POST') {
+      filed = route.request().postDataJSON().body;
+      await route.fulfill({
+        status: 201,
+        json: { number: 7, html_url: 'https://github.com/owner/repository/issues/7' },
+      });
+    } else await route.fulfill({ json: { has_issues: true } });
+  });
+  await page.goto(extUrl(extensionId, `share.html?session=${started.session.id}`));
+  const draft = page.getByRole('region', { name: 'Issue draft' });
+  await expect(draft.getByText('Drafted from the recording')).toBeVisible();
+  await expect(draft.getByRole('heading', { name: 'Steps to reproduce' })).toBeVisible();
+  await expect(draft.getByRole('listitem').filter({ hasText: 'Click GET fetch' })).toBeVisible();
+  await page.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'View issue #7' })).toBeVisible();
+  const [comments, steps] = filed.split('### Steps to reproduce');
+  expect(comments).toContain(
+    'The username should stay filled after submitting. (on `username`)',
+  );
+  expect(comments).toContain('Form forgets the username');
+  expect(steps).toContain('1. Open `http://localhost:5319/`');
+  expect(steps).toContain('Click `GET fetch`');
+  expect(steps).toContain('Type in `username`');
+  expect(steps).toContain('Press `Enter` in `username`');
+  expect(filed).not.toContain('ada lovelace');
+  expect(filed).not.toMatch(/coupon|SPRING|token=|demo-secret|#form/);
+  expect(filed.match(/Recorded session/g)).toHaveLength(1);
+  expect(filed).toContain(reportUrl);
+});

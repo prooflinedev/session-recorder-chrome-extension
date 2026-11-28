@@ -54,12 +54,6 @@ export const REPORT_LEVELS: { id: VerbosityLevel; label: string }[] = [
   { id: 'L2', label: 'Compact' },
   { id: 'L3', label: 'Minimal' },
 ];
-export function initialDraft(name: string): IssueDraft {
-  return {
-    title: name,
-    body: `## Recorded session\n\n${name}\n\nSee the linked report for captured actions, logs, and attachments.`,
-  };
-}
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';
 }

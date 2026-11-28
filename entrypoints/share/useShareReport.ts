@@ -32,6 +32,7 @@ import {
   type IssueDraft,
 } from '@/lib/sharing/summary';
 import { fileIssue } from '@/lib/sharing/file-issue';
+import { recordedDraft } from '@/lib/sharing/recorded-draft';
 import { issueBody, repositoryPath } from '@/lib/sharing/github';
 import { initialShareState, shareReducer, type ShareState } from './reducer';
 
@@ -84,7 +85,13 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       if (!active) return;
       const draft = saved[draftKey] as SavedDraft | undefined;
       recording.current = { session, events, assets };
-      dispatch({ type: 'loaded', session, settings, saved: draft });
+      dispatch({
+        type: 'loaded',
+        session,
+        settings,
+        recorded: recordedDraft(session, events),
+        saved: draft,
+      });
       await prepare(recording.current, draft?.publication?.level ?? initialLevel);
     })().catch((error) => {
       if (active) dispatch({ type: 'error', message: errorMessage(error) });
