@@ -204,6 +204,43 @@ body {
   }
 }
 
+/* ---- Steps ---- */
+
+.r-steps {
+  margin: 28px 0 4px;
+  padding-bottom: 8px;
+}
+
+.r-steps h2 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.r-steps ol {
+  margin: 0;
+  padding-left: 1.4rem;
+}
+
+.r-steps li {
+  padding: 3px 0;
+}
+
+.r-steps li .r-time {
+  display: inline-block;
+  width: auto;
+  margin-right: 8px;
+}
+
+.r-steps__gap {
+  margin: 8px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 /* ---- Timeline ---- */
 
 .r-tl {

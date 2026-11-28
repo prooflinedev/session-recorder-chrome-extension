@@ -39,6 +39,7 @@ export function summaryEvidence(
       assets: [],
       level: 'L3',
       assetPath: () => undefined,
+      includeSteps: false,
     });
   const excerpt = (s: string, limit: number) =>
     s.length <= limit

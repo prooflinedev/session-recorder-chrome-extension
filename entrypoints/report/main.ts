@@ -12,6 +12,7 @@
  */
 import { getSession, getEvents, getAssets } from '@/lib/storage';
 import { formatClock } from '@/lib/export/markdown';
+import { buildReproSteps, windowReproSteps } from '@/lib/export/steps';
 import {
   applyLevel,
   collapseRepeatedRequests,
@@ -74,6 +75,40 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 function fail(message: string): void {
   reportEl.replaceChildren(el('p', 'loading', message));
+}
+
+/** Numbered actions a person can follow, above the full timeline. */
+function stepsSection(events: SessionEvent[]): HTMLElement | null {
+  const built = buildReproSteps(events);
+  if (built.length === 0) return null;
+  const { head, omitted, tail } = windowReproSteps(built);
+  const section = el('section', 'r-steps');
+  section.appendChild(el('h2', undefined, 'Steps to reproduce'));
+  const listFor = (steps: typeof head, start: number): HTMLOListElement => {
+    const list = el('ol');
+    list.start = start;
+    for (const step of steps) {
+      const li = el('li');
+      const time = el('span', 'r-time', formatClock(step.t));
+      li.appendChild(time);
+      li.appendChild(document.createTextNode(' '));
+      li.appendChild(el('span', 'r-txt', step.action));
+      list.appendChild(li);
+    }
+    return list;
+  };
+  section.appendChild(listFor(head, 1));
+  if (omitted > 0) {
+    section.appendChild(
+      el(
+        'p',
+        'r-steps__gap',
+        `${omitted} ${omitted === 1 ? 'step' : 'steps'} in the middle ${omitted === 1 ? 'is' : 'are'} in the timeline.`,
+      ),
+    );
+    section.appendChild(listFor(tail, head.length + 1));
+  }
+  return section;
 }
 
 /** Trim events for a level, always keeping the report screenshot-rich at L0. */
@@ -184,6 +219,9 @@ function render(): void {
   meta.appendChild(el('span', undefined, new Date(session.startedAt).toLocaleString()));
   h.appendChild(meta);
   root.appendChild(h);
+
+  const steps = stepsSection(trimmed);
+  if (steps) root.appendChild(steps);
 
   // Timeline (group consecutive net-requests into <details>)
   const tl = el('div', 'r-tl');

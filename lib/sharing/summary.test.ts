@@ -166,6 +166,7 @@ describe('summary providers', () => {
     expect(evidence.match(/Inline script blocked/g)).toHaveLength(1);
     expect(evidence).toContain('repeated 100 times');
     expect(evidence).not.toContain('at handler');
+    expect(evidence).not.toContain('## Steps to reproduce');
     expect(evidence.length).toBeLessThan(SUMMARY_INPUT_LIMIT);
   });
   it('generates a short session name with the same annotation-first context', async () => {

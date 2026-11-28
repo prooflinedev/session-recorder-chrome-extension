@@ -54,11 +54,19 @@ export const REPORT_LEVELS: { id: VerbosityLevel; label: string }[] = [
   { id: 'L2', label: 'Compact' },
   { id: 'L3', label: 'Minimal' },
 ];
-export function initialDraft(name: string): IssueDraft {
+export function initialDraft(name: string, steps?: string): IssueDraft {
+  const repro = steps?.trim();
   return {
     title: name,
-    body: `## Recorded session\n\n${name}\n\nSee the linked report for captured actions, logs, and attachments.`,
+    body: repro
+      ? `${repro}\n\nSee the linked report for logs, screenshots, and attachments.`
+      : `## Recorded session\n\n${name}\n\nSee the linked report for captured actions, logs, and attachments.`,
   };
+}
+
+/** The share page shows this draft before filing when no AI summary will replace it. */
+export function draftShowsSteps(body: string): boolean {
+  return body.startsWith('## Steps to reproduce');
 }
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';

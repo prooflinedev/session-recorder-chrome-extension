@@ -266,6 +266,22 @@ describe('renderReport', () => {
     expect(md).toContain('### Tabs');
   });
 
+  it('puts followable steps above the timeline', () => {
+    const md = renderReport(buildSession());
+    expect(md.indexOf('## Steps to reproduce')).toBeGreaterThan(-1);
+    expect(md.indexOf('## Steps to reproduce')).toBeLessThan(md.indexOf('## Timeline'));
+    expect(md).toContain('Open https://app.example.com/cart — Cart');
+    expect(md).toContain('Click "Submit order" (#checkout)');
+    expect(md).toContain('Type "SAVE10" into input#coupon');
+    expect(md).toContain('Mark "Bug reproduced here"');
+  });
+
+  it('can omit steps when a caller is rendering a partial excerpt', () => {
+    const md = renderReport({ ...buildSession(), includeSteps: false });
+    expect(md).not.toContain('## Steps to reproduce');
+    expect(md).toContain('## Timeline');
+  });
+
   it('mentions the compiled API spec in the header when present', () => {
     const md = renderReport({
       ...buildSession(),

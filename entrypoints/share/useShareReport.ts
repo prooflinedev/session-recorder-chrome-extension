@@ -22,10 +22,12 @@ import {
 } from '@/lib/sharing/settings';
 import {
   errorMessage,
+  initialDraft,
   REPORT_LEVELS,
   type Publication,
   type SavedDraft,
 } from '@/lib/sharing/draft';
+import { renderReproSection } from '@/lib/export/steps';
 import {
   generateConfiguredSummary,
   summaryEvidence,
@@ -84,7 +86,13 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       if (!active) return;
       const draft = saved[draftKey] as SavedDraft | undefined;
       recording.current = { session, events, assets };
-      dispatch({ type: 'loaded', session, settings, saved: draft });
+      dispatch({
+        type: 'loaded',
+        session,
+        settings,
+        saved: draft,
+        draft: initialDraft(session.name, renderReproSection(events)),
+      });
       await prepare(recording.current, draft?.publication?.level ?? initialLevel);
     })().catch((error) => {
       if (active) dispatch({ type: 'error', message: errorMessage(error) });

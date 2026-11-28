@@ -23,6 +23,10 @@ import type {
   VerbosityLevel,
 } from '@/lib/session/types';
 import { buildAnchorMap } from './anchor';
+import { formatClock } from './clock';
+import { renderReproSection } from './steps';
+
+export { formatClock };
 
 export interface RenderInput {
   session: Session;
@@ -33,25 +37,16 @@ export interface RenderInput {
   assetPath: (assetId: string) => string | undefined;
   /** Set when the bundle includes a compiled OpenAPI spec (captureApiSpec). */
   openapi?: { path: string; endpointCount: number };
+  /**
+   * When false, omit the steps section. Summary excerpts pass false so a
+   * partial event list is not presented as the whole reproduction.
+   */
+  includeSteps?: boolean;
 }
 
 // ----------------------------------------------------------------------------
 // Public API
 // ----------------------------------------------------------------------------
-
-/** Format milliseconds-from-start as `mm:ss`, or `h:mm:ss` past an hour. */
-export function formatClock(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const seconds = totalSec % 60;
-  const minutes = Math.floor(totalSec / 60);
-  const ss = String(seconds).padStart(2, '0');
-  if (minutes >= 60) {
-    const hours = Math.floor(minutes / 60);
-    const mm = String(minutes % 60).padStart(2, '0');
-    return `${hours}:${mm}:${ss}`;
-  }
-  return `${String(minutes).padStart(2, '0')}:${ss}`;
-}
 
 /** The full `report.md` for a session at the given verbosity level. */
 export function renderReport(input: RenderInput): string {
@@ -60,6 +55,13 @@ export function renderReport(input: RenderInput): string {
 
   const anchors = buildAnchorMap(events);
   renderHeader(input, events, lines);
+  if (input.includeSteps !== false) {
+    const steps = renderReproSection(events);
+    if (steps) {
+      lines.push('');
+      for (const line of steps.split('\n')) lines.push(line);
+    }
+  }
   lines.push('');
   lines.push('## Timeline');
   lines.push('');

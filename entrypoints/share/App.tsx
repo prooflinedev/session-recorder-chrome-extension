@@ -19,6 +19,7 @@ import DOMPurify from 'dompurify';
 import { formatClock } from '@/lib/export/markdown';
 import type { VerbosityLevel } from '@/lib/session/types';
 import {
+  draftShowsSteps,
   isProoflinePublication,
   publicationUrl,
   REPORT_LEVELS,
@@ -202,6 +203,7 @@ function IssueDraft({ share }: { share: ShareModel }) {
     );
   const initial =
     state.draftSource === 'initial' || state.draftSource === 'title-edited';
+  const stepsReady = initial && !hasModel && draftShowsSteps(state.draft.body);
   const html = DOMPurify.sanitize(
     marked.parse(state.draft.body, { async: false }) as string,
   );
@@ -221,7 +223,9 @@ function IssueDraft({ share }: { share: ShareModel }) {
           {initial
             ? hasModel
               ? 'Summary generated when you file'
-              : 'Recorded session'
+              : stepsReady
+                ? 'Steps from the recording'
+                : 'Recorded session'
             : state.draftSource === 'generated'
               ? 'Generated summary'
               : 'Your summary'}
@@ -245,6 +249,8 @@ function IssueDraft({ share }: { share: ShareModel }) {
           disabled={busy}
           onChange={(e) => actions.editDraft({ body: e.target.value })}
         />
+      ) : stepsReady ? (
+        <div className="issue-prose" dangerouslySetInnerHTML={{ __html: html }} />
       ) : initial ? (
         <p className="draft-placeholder">
           {hasModel
