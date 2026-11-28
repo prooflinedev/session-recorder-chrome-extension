@@ -11,6 +11,10 @@
  */
 
 import { isProtected } from '@/lib/session/events';
+import {
+  correlateErrorRequests,
+  isAnomalousRequest,
+} from '@/lib/capture/error-correlation';
 import { jsonShapeFromText } from '@/lib/export/shape-summary';
 import type {
   AssetMeta,
@@ -62,9 +66,23 @@ const STATIC_RESOURCE_TYPES = new Set([
 /** UTF-8 byte length of a string. */
 const byteLen = (text: string): number => new TextEncoder().encode(text).length;
 
-/** True if a net-request should never be dropped/collapsed (error-ish). */
-function isAnomalous(p: NetRequestPayload): boolean {
-  return p.failed === true || (typeof p.status === 'number' && p.status >= 400);
+/** Collect all `requestId` values referenced by captured `error` events. */
+function collectErrorLinkedIds(events: readonly SessionEvent[]): Set<string> {
+  const ids = new Set<string>();
+  for (const e of events) {
+    if (e.type === 'error' && e.payload.linkedRequestId) {
+      ids.add(e.payload.linkedRequestId);
+    }
+  }
+  return ids;
+}
+
+/** True if a net-request errored or is explicitly linked from a captured error. */
+function isProtectedRequest(
+  p: NetRequestPayload,
+  errorLinkedIds: ReadonlySet<string>,
+): boolean {
+  return isAnomalousRequest(p) || errorLinkedIds.has(p.requestId);
 }
 
 /** Deep clone one event; the standard way each transform avoids mutation. */
@@ -122,12 +140,19 @@ function isNetRequest(
 // Transforms
 // ----------------------------------------------------------------------------
 
-/** Cap inline request/response body text to `maxBytes`. */
+/** Cap inline request/response body text to `maxBytes` for non-error requests. */
 export function truncateBodies(maxBytes: number): Transform {
-  return (events) =>
-    events.map((e) => {
+  return (events) => {
+    const errorLinkedIds = collectErrorLinkedIds(events);
+    return events.map((e) => {
       const clone = cloneEvent(e);
-      if (isProtected(clone) || !isNetRequest(clone)) return clone;
+      if (
+        isProtected(clone) ||
+        !isNetRequest(clone) ||
+        isProtectedRequest(clone.payload, errorLinkedIds)
+      ) {
+        return clone;
+      }
       for (const body of [clone.payload.requestBody, clone.payload.responseBody]) {
         if (!body || typeof body.text !== 'string') continue;
         const r = truncateToBytes(body.text, maxBytes);
@@ -139,17 +164,26 @@ export function truncateBodies(maxBytes: number): Transform {
       }
       return clone;
     });
+  };
 }
 
 /**
  * Replace verbose JSON bodies with a structural shape summary
- * (`payload.bodyShape`) and shrink the retained body text to a short note.
+ * (`payload.bodyShape`) and shrink the retained body text to a short note,
+ * keeping failing and error-linked request/response bodies intact.
  */
 export function bodyToShapeSummary(): Transform {
-  return (events) =>
-    events.map((e) => {
+  return (events) => {
+    const errorLinkedIds = collectErrorLinkedIds(events);
+    return events.map((e) => {
       const clone = cloneEvent(e);
-      if (isProtected(clone) || !isNetRequest(clone)) return clone;
+      if (
+        isProtected(clone) ||
+        !isNetRequest(clone) ||
+        isProtectedRequest(clone.payload, errorLinkedIds)
+      ) {
+        return clone;
+      }
       const p = clone.payload;
       const reqShape =
         p.requestBody && typeof p.requestBody.text === 'string'
@@ -172,6 +206,7 @@ export function bodyToShapeSummary(): Transform {
       p.bodyShape = shape;
       return clone;
     });
+  };
 }
 
 /** Collapse a body to a short note once its shape has been captured. */
@@ -185,14 +220,16 @@ function summarizeBody(body: NetBody): void {
  * Group net-requests by `method + normalized-path`. The first request in each
  * group is kept verbatim; subsequent normal ones are replaced by a single
  * `net-request` carrying `payload.collapsed`. Anomalous requests (status>=400 /
- * failed) always stay as their own events.
+ * failed) and error-linked requests always stay standalone.
  */
 export function collapseRepeatedRequests(): Transform {
   return (events) => {
+    const errorLinkedIds = collectErrorLinkedIds(events);
     // First pass: bucket the indices of collapsible net-requests per group.
     const groupIndices = new Map<string, number[]>();
     events.forEach((e, i) => {
       if (isProtected(e) || !isNetRequest(e)) return;
+      if (isProtectedRequest(e.payload, errorLinkedIds)) return;
       const key = `${e.payload.method.toUpperCase()} ${normalizePath(
         e.payload.url,
       )}`;
@@ -213,7 +250,11 @@ export function collapseRepeatedRequests(): Transform {
       if (firstIndex === undefined) continue;
       const collapsible = rest.filter((i) => {
         const e = events[i];
-        return e !== undefined && isNetRequest(e) && !isAnomalous(e.payload);
+        return (
+          e !== undefined &&
+          isNetRequest(e) &&
+          !isProtectedRequest(e.payload, errorLinkedIds)
+        );
       });
       if (collapsible.length === 0) continue;
       const statusSet = new Set<number>();
@@ -266,11 +307,12 @@ export function collapseRepeatedRequests(): Transform {
 export function dropStaticAssets(): Transform {
   return (events, ctx) => {
     const dropTelemetry = ctx.settings.filterTelemetry !== false;
+    const errorLinkedIds = collectErrorLinkedIds(events);
     const out: SessionEvent[] = [];
     for (const e of events) {
       if (!isProtected(e) && isNetRequest(e)) {
         const p = e.payload;
-        if (!isAnomalous(p)) {
+        if (!isProtectedRequest(p, errorLinkedIds)) {
           if (isStaticAsset(p)) continue;
           if (dropTelemetry && isTelemetry(p)) continue;
         }
@@ -458,11 +500,14 @@ export function dedupErrors(): Transform {
       count = 0;
     };
     for (const e of events) {
-      if (e.type === 'error' && !isProtected(e)) {
+      // Errors are in PROTECTED_TYPES so they are never dropped, but consecutive
+      // duplicates still fold into `repeat` unless explicitly pinned (`e.protected`).
+      if (e.type === 'error' && e.protected !== true) {
         if (
           pending &&
           pending.payload.origin === e.payload.origin &&
-          pending.payload.message === e.payload.message
+          pending.payload.message === e.payload.message &&
+          pending.payload.linkedRequestId === e.payload.linkedRequestId
         ) {
           count += e.payload.repeat ?? 1;
           continue;
@@ -486,17 +531,12 @@ export function dedupErrors(): Transform {
  */
 export function dropBodiesExceptErrors(): Transform {
   return (events) => {
-    const errorLinkedIds = new Set<string>();
-    for (const e of events) {
-      if (e.type === 'error' && e.payload.linkedRequestId) {
-        errorLinkedIds.add(e.payload.linkedRequestId);
-      }
-    }
+    const errorLinkedIds = collectErrorLinkedIds(events);
     return events.map((e) => {
       const clone = cloneEvent(e);
       if (isProtected(clone) || !isNetRequest(clone)) return clone;
       const p = clone.payload;
-      if (isAnomalous(p) || errorLinkedIds.has(p.requestId)) return clone;
+      if (isProtectedRequest(p, errorLinkedIds)) return clone;
       clearBody(p.requestBody);
       clearBody(p.responseBody);
       // A prior bodyToShapeSummary pass may have stashed the body as a shape
@@ -609,5 +649,6 @@ export function applyLevel(
   level: VerbosityLevel,
   ctx: TrimContext,
 ): SessionEvent[] {
-  return planFor(level).reduce((acc, transform) => transform(acc, ctx), events);
+  const correlated = correlateErrorRequests(events);
+  return planFor(level).reduce((acc, transform) => transform(acc, ctx), correlated);
 }

@@ -184,4 +184,37 @@ describe('ConsoleCapturer', () => {
     expect((emitted[0]!.payload as import('@/lib/session/types').ConsolePayload).source)
       .toBe('https://api.example.test/data?token=«redacted»:12');
   });
+
+  it('captures network origin and networkRequestId on Log.entryAdded errors', () => {
+    cap.handle(4, 'Log.entryAdded', {
+      entry: {
+        source: 'network',
+        level: 'error',
+        text: 'Failed to load resource: the server responded with a status of 500 ()',
+        url: 'https://api.example.test/orders?token=secret',
+        networkRequestId: 'cdp-net-42',
+      },
+    });
+    expect(emitted).toHaveLength(1);
+    const p = emitted[0]!.payload as import('@/lib/session/types').ErrorPayload;
+    expect(emitted[0]!.type).toBe('error');
+    expect(p.origin).toBe('network');
+    expect(p.linkedRequestId).toBe('cdp-net-42');
+    expect(p.message).toContain('500');
+  });
+
+  it('captures exceptionMetaData.requestId on Runtime.exceptionThrown', () => {
+    cap.handle(5, 'Runtime.exceptionThrown', {
+      exceptionDetails: {
+        text: 'Uncaught (in promise)',
+        exception: { description: 'TypeError: Failed to fetch' },
+        exceptionMetaData: { requestId: 'cdp-fetch-99' },
+      },
+    });
+    expect(emitted).toHaveLength(1);
+    const p = emitted[0]!.payload as import('@/lib/session/types').ErrorPayload;
+    expect(emitted[0]!.type).toBe('error');
+    expect(p.origin).toBe('exception');
+    expect(p.linkedRequestId).toBe('cdp-fetch-99');
+  });
 });

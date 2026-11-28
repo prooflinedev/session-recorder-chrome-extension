@@ -147,8 +147,19 @@ export class ConsoleCapturer {
         ? this.redactText(description.slice(description.indexOf('\n') + 1))
         : undefined);
 
+    const meta =
+      details['exceptionMetaData'] &&
+      typeof details['exceptionMetaData'] === 'object'
+        ? (details['exceptionMetaData'] as Record<string, unknown>)
+        : undefined;
+    const linkedRequestId =
+      typeof meta?.['requestId'] === 'string' && meta['requestId'].length > 0
+        ? (meta['requestId'] as string)
+        : undefined;
+
     const payload: ErrorPayload = { origin: 'exception', message };
     if (stack !== undefined) payload.stack = capText(stack);
+    if (linkedRequestId !== undefined) payload.linkedRequestId = linkedRequestId;
 
     // Preserve ordering: flush any pending console before the error.
     this.flush();
@@ -183,10 +194,22 @@ export class ConsoleCapturer {
           : this.redactUrl(url)
         : sourceFromStack(stackTrace, (url) => this.redactUrl(url));
 
+    const sourceType =
+      typeof entry['source'] === 'string' ? (entry['source'] as string) : undefined;
+    const networkRequestId =
+      typeof entry['networkRequestId'] === 'string' &&
+      entry['networkRequestId'].length > 0
+        ? (entry['networkRequestId'] as string)
+        : undefined;
+
     if (level === 'error') {
-      const payload: ErrorPayload = { origin: 'log', message: text };
+      const payload: ErrorPayload = {
+        origin: sourceType === 'network' ? 'network' : 'log',
+        message: text,
+      };
       const stack = formatStack(stackTrace, (url) => this.redactUrl(url));
       if (stack !== undefined) payload.stack = capText(stack);
+      if (networkRequestId !== undefined) payload.linkedRequestId = networkRequestId;
       this.flush();
       this.emit(this.raw('error', tabId, payload));
       return;
