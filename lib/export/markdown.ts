@@ -24,6 +24,7 @@ import type {
 } from '@/lib/session/types';
 import { buildAnchorMap } from './anchor';
 import { formatClock } from './clock';
+import { renderExpectedSection } from './claim';
 import { renderReproSection } from './steps';
 
 export { formatClock };
@@ -56,6 +57,11 @@ export function renderReport(input: RenderInput): string {
   const anchors = buildAnchorMap(events);
   renderHeader(input, events, lines);
   if (input.includeSteps !== false) {
+    const claim = renderExpectedSection(input.session.expected);
+    if (claim) {
+      lines.push('');
+      for (const line of claim.split('\n')) lines.push(line);
+    }
     const steps = renderReproSection(events);
     if (steps) {
       lines.push('');

@@ -57,6 +57,23 @@ describe('share workflow state', () => {
     });
     expect(saved.draft.body).toBe('My summary');
   });
+  it('keeps the draft source when the expected outcome arrives', () => {
+    const session = new SessionBuilder().build().session;
+    const loaded = shareReducer(initialShareState('L1'), {
+      type: 'loaded',
+      session,
+      settings: defaultSharingSettings(),
+      draft: initialDraft(session.name),
+    });
+    const next = shareReducer(loaded, {
+      type: 'expected',
+      session: { ...session, expected: 'The discount should appear on the total.' },
+      draft: { title: session.name, body: '## What should have happened\n\nThe discount should appear on the total.' },
+    });
+    expect(next.session?.expected).toBe('The discount should appear on the total.');
+    expect(next.draft.body).toContain('What should have happened');
+    expect(next.draftSource).toBe('initial');
+  });
   it('prepares new report detail without a review gate', () => {
     const state = shareReducer(initialShareState('L1'), {type: 'prepare', level: 'L2'});
     expect(state.files).toEqual([]);

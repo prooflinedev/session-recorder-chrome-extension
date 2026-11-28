@@ -1,7 +1,7 @@
 /**
  * Rendered report viewer.
  *
- * Opened in a new tab when a recording stops (report.html?session=<id>). Loads
+ * The full timeline, opened from the stop screen (report.html?session=<id>). Loads
  * the session from IndexedDB and renders a clean, readable document: a timeline
  * with screenshots inline, consecutive network calls folded into a <details>,
  * and loud blocks for markers, notes, voice, and errors.
@@ -10,7 +10,8 @@
  * untrusted page content can never execute here). A verbosity selector re-renders
  * the report, and changing the level in the side panel re-renders it too.
  */
-import { getSession, getEvents, getAssets } from '@/lib/storage';
+import { getSession, getEvents, getAssets, setSessionExpected } from '@/lib/storage';
+import { normalizeExpected, renderAgentPacket } from '@/lib/export/claim';
 import { formatClock } from '@/lib/export/markdown';
 import { buildReproSteps, windowReproSteps } from '@/lib/export/steps';
 import {
@@ -43,6 +44,7 @@ const titleEl = document.getElementById('bar-title') as HTMLElement;
 const metaEl = document.getElementById('bar-meta') as HTMLElement;
 const levelsEl = document.getElementById('bar-levels') as HTMLElement;
 const downloadBtn = document.getElementById('download') as HTMLButtonElement;
+const copyBtn = document.getElementById('copy-agent') as HTMLButtonElement;
 
 // Start at Standard — the same default as the side panel's export chooser, so
 // the two surfaces agree the moment a session stops. Selections sync both ways
@@ -75,6 +77,57 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 function fail(message: string): void {
   reportEl.replaceChildren(el('p', 'loading', message));
+}
+
+let claimFocused = false;
+let claimWrite: Promise<unknown> = Promise.resolve();
+
+/** The sentence the recording cannot capture by itself. */
+function claimSection(session: { expected?: string }): HTMLElement {
+  const section = el('section', 'r-claim');
+  const label = el('label', undefined, 'What should have happened?');
+  label.htmlFor = 'expected';
+  const field = el('textarea');
+  field.id = 'expected';
+  field.rows = 2;
+  field.maxLength = 500;
+  field.placeholder = 'The discount should appear on the total.';
+  field.setAttribute('aria-label', 'What should have happened?');
+  field.value = session.expected ?? '';
+  const status = el('p', 'r-claim__status');
+  status.setAttribute('role', 'status');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const persist = () => {
+    if (!sessionId) return;
+    const id = sessionId;
+    const expected = normalizeExpected(field.value);
+    claimWrite = claimWrite.then(async () => {
+      const saved = await setSessionExpected(id, expected);
+      if (!saved) {
+        status.textContent = 'Not saved';
+        return;
+      }
+      if (loaded) loaded.session = saved;
+      status.textContent = 'Saved';
+    }).catch(() => {
+      status.textContent = 'Not saved';
+    });
+  };
+  field.addEventListener('input', () => {
+    status.textContent = '';
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(persist, 400);
+  });
+  field.addEventListener('blur', () => {
+    if (timer) clearTimeout(timer);
+    persist();
+  });
+  section.append(label, field, status);
+  if (!claimFocused && !field.value) {
+    claimFocused = true;
+    queueMicrotask(() => field.focus());
+  }
+  return section;
 }
 
 /** Numbered actions a person can follow, above the full timeline. */
@@ -163,6 +216,7 @@ async function load(): Promise<void> {
   loaded = { session, events, assetsMeta, mediaUrls };
   renderLevels();
   render();
+  copyBtn.disabled = false;
 }
 
 /** Level selector in the sticky header. */
@@ -219,6 +273,7 @@ function render(): void {
   meta.appendChild(el('span', undefined, new Date(session.startedAt).toLocaleString()));
   h.appendChild(meta);
   root.appendChild(h);
+  root.appendChild(claimSection(session));
 
   const steps = stepsSection(trimmed);
   if (steps) root.appendChild(steps);
@@ -561,6 +616,37 @@ function descOf(e: SessionEvent): string {
 }
 
 // ---- download + live level sync -------------------------------------------
+
+copyBtn.addEventListener('click', async () => {
+  if (!sessionId) return;
+  const label = copyBtn.textContent;
+  copyBtn.disabled = true;
+  try {
+    await claimWrite;
+    const [session, events, assets] = await Promise.all([
+      getSession(sessionId),
+      getEvents(sessionId),
+      getAssets(sessionId),
+    ]);
+    if (!session) return;
+    const assetsMeta = assets.map(({ blob: _blob, ...meta }) => meta);
+    const trimmed = trimForLevel(events, level, {
+      assetsById: new Map(assetsMeta.map((meta) => [meta.id, meta])),
+      settings: session.settings,
+    }).filter((event) => !isDictatedSpeech(event));
+    await navigator.clipboard.writeText(
+      renderAgentPacket({ expected: session.expected, events: trimmed }),
+    );
+    copyBtn.textContent = 'Copied';
+    setTimeout(() => {
+      copyBtn.textContent = label;
+    }, 2000);
+  } catch {
+    copyBtn.textContent = 'Copy failed';
+  } finally {
+    copyBtn.disabled = false;
+  }
+});
 
 downloadBtn.addEventListener('click', async () => {
   if (!sessionId) return;

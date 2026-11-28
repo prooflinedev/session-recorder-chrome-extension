@@ -277,9 +277,27 @@ describe('renderReport', () => {
   });
 
   it('can omit steps when a caller is rendering a partial excerpt', () => {
-    const md = renderReport({ ...buildSession(), includeSteps: false });
+    const input = buildSession();
+    input.session.expected = 'The discount should appear on the total.';
+    const md = renderReport({ ...input, includeSteps: false });
     expect(md).not.toContain('## Steps to reproduce');
+    expect(md).not.toContain('## What should have happened');
     expect(md).toContain('## Timeline');
+  });
+
+  it('leads the report with what should have happened', () => {
+    const input = buildSession();
+    input.session.expected = 'The discount should appear on the total.';
+    const md = renderReport(input);
+    expect(md.indexOf('## What should have happened')).toBeGreaterThan(-1);
+    expect(md.indexOf('## What should have happened')).toBeLessThan(
+      md.indexOf('## Steps to reproduce'),
+    );
+    expect(md).toContain('The discount should appear on the total.');
+  });
+
+  it('omits the expected section until the reporter writes one', () => {
+    expect(renderReport(buildSession())).not.toContain('## What should have happened');
   });
 
   it('mentions the compiled API spec in the header when present', () => {

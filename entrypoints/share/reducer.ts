@@ -29,6 +29,7 @@ export interface ShareState {
 }
 export type ShareAction =
   | { type: 'loaded'; session: Session; settings: SharingSettings; saved?: SavedDraft; draft?: IssueDraft }
+  | { type: 'expected'; session: Session; draft?: IssueDraft }
   | { type: 'settings'; settings: SharingSettings }
   | { type: 'prepare'; level: VerbosityLevel }
   | { type: 'prepared'; files: ExportFile[]; evidence: string }
@@ -81,6 +82,12 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         attempt: action.saved?.attempt,
         draftSource: action.saved?.draftSource ?? (action.saved ? 'edited' : 'initial'),
         level: action.saved?.publication?.level ?? state.level,
+      };
+    case 'expected':
+      return {
+        ...state,
+        session: action.session,
+        draft: action.draft ?? state.draft,
       };
     case 'settings':
       return { ...state, settings: action.settings, repository: state.repository || preferredRepository(action.settings) };

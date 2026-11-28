@@ -167,7 +167,28 @@ describe('summary providers', () => {
     expect(evidence).toContain('repeated 100 times');
     expect(evidence).not.toContain('at handler');
     expect(evidence).not.toContain('## Steps to reproduce');
+    expect(evidence).not.toContain('## What should have happened');
     expect(evidence.length).toBeLessThan(SUMMARY_INPUT_LIMIT);
+  });
+  it('leads the model evidence with what should have happened, once', () => {
+    const builder = new SessionBuilder();
+    const data = builder
+      .annotation([
+        {
+          tool: 'text',
+          text: 'Add a Help link for finishing recipes',
+          color: '#fff',
+          strokeWidth: 1,
+        },
+      ])
+      .build();
+    data.session.expected = 'The discount should appear on the total.';
+    const evidence = summaryEvidence(data.session, data.events, []);
+    expect(evidence.indexOf('## What should have happened')).toBe(0);
+    expect(evidence.indexOf('The discount should appear on the total.')).toBeLessThan(
+      evidence.indexOf('Add a Help link'),
+    );
+    expect(evidence.match(/## What should have happened/g)).toHaveLength(1);
   });
   it('generates a short session name with the same annotation-first context', async () => {
     const fetcher = vi.fn().mockResolvedValue(Response.json({ choices: [{ message: { content: '{"title":"Finishing recipes: help and empty states"}' } }] }));

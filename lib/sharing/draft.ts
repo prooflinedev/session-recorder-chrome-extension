@@ -66,7 +66,10 @@ export function initialDraft(name: string, steps?: string): IssueDraft {
 
 /** The share page shows this draft before filing when no AI summary will replace it. */
 export function draftShowsSteps(body: string): boolean {
-  return body.startsWith('## Steps to reproduce');
+  return (
+    body.startsWith('## What should have happened') ||
+    body.startsWith('## Steps to reproduce')
+  );
 }
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';
