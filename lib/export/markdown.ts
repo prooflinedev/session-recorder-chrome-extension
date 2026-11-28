@@ -12,6 +12,10 @@
  * are cloned before sorting), no global mutable state.
  */
 
+import {
+  correlateErrorRequests,
+  resolveLinkedRequest,
+} from '@/lib/capture/error-correlation';
 import { isDictatedSpeech } from '@/lib/session/events';
 import type {
   AnnotationShape,
@@ -54,11 +58,35 @@ export function formatClock(ms: number): string {
 }
 
 /** The full `report.md` for a session at the given verbosity level. */
+interface ReportRequestLinks {
+  byErrorId: Map<string, Extract<SessionEvent, { type: 'net-request' }>>;
+  errorsByNetEventId: Map<string, Extract<SessionEvent, { type: 'error' }>[]>;
+}
+
+function buildRequestLinkIndex(events: readonly SessionEvent[]): ReportRequestLinks {
+  const byErrorId = new Map<string, Extract<SessionEvent, { type: 'net-request' }>>();
+  const errorsByNetEventId = new Map<
+    string,
+    Extract<SessionEvent, { type: 'error' }>[]
+  >();
+  for (const e of events) {
+    if (e.type !== 'error') continue;
+    const linked = resolveLinkedRequest(e, events);
+    if (!linked) continue;
+    byErrorId.set(e.id, linked);
+    const list = errorsByNetEventId.get(linked.id);
+    if (list) list.push(e);
+    else errorsByNetEventId.set(linked.id, [e]);
+  }
+  return { byErrorId, errorsByNetEventId };
+}
+
 export function renderReport(input: RenderInput): string {
-  const events = sortedEvents(input.events);
+  const events = correlateErrorRequests(sortedEvents(input.events));
   const lines: string[] = [];
 
   const anchors = buildAnchorMap(events);
+  const links = buildRequestLinkIndex(events);
   renderHeader(input, events, lines);
   lines.push('');
   lines.push('## Timeline');
@@ -76,10 +104,10 @@ export function renderReport(input: RenderInput): string {
         j += 1;
       }
       if (run.length >= 2) renderVoiceGroup(run, lines);
-      else renderEvent(e, input, lines, anchors);
+      else renderEvent(e, input, lines, anchors, links);
       i = j;
     } else {
-      renderEvent(e, input, lines, anchors);
+      renderEvent(e, input, lines, anchors, links);
       i += 1;
     }
   }
@@ -219,6 +247,7 @@ function renderEvent(
   input: RenderInput,
   lines: string[],
   anchors?: Map<string, string>,
+  links?: ReportRequestLinks,
 ): void {
   const clock = `[${formatClock(e.t)}]`;
   const tab = tabSuffix(e.tabId);
@@ -336,7 +365,7 @@ function renderEvent(
 
     // --- network -----------------------------------------------------------
     case 'net-request': {
-      renderNetRequest(e, input, lines);
+      renderNetRequest(e, input, lines, links);
       break;
     }
 
@@ -356,6 +385,18 @@ function renderEvent(
       const repeat = p.repeat && p.repeat > 1 ? ` (×${p.repeat})` : '';
       lines.push('');
       lines.push(`⚠ **ERROR ${clock}**${repeat} (${p.origin}) ${oneLine(p.message)}`);
+      const linked = links?.byErrorId.get(e.id);
+      if (linked) {
+        const np = linked.payload;
+        const nStatus = np.failed
+          ? `FAILED${np.failureReason ? ` (${np.failureReason})` : ''}`
+          : np.status != null
+            ? String(np.status)
+            : '—';
+        lines.push(
+          `- Linked request: [${formatClock(linked.t)}] \`${nStatus} ${np.method} ${escapeInline(urlPath(np.url))}\` (\`${np.requestId}\`)`,
+        );
+      }
       if (p.stack) {
         lines.push('```');
         lines.push(p.stack);
@@ -457,6 +498,7 @@ function renderNetRequest(
   e: Extract<SessionEvent, { type: 'net-request' }>,
   input: RenderInput,
   lines: string[],
+  links?: ReportRequestLinks,
 ): void {
   const clock = `[${formatClock(e.t)}]`;
   const p = e.payload;
@@ -469,6 +511,11 @@ function renderNetRequest(
   const ws = p.websocket ? ' [ws]' : '';
   lines.push('');
   lines.push(`${clock} 🌐 ${status} ${p.method} ${escapeInline(path)}${ws}`);
+  const linkedErrors = links?.errorsByNetEventId.get(e.id);
+  if (linkedErrors && linkedErrors.length > 0) {
+    const clocks = linkedErrors.map((err) => `[${formatClock(err.t)}]`).join(', ');
+    lines.push(`- Request ID: \`${p.requestId}\` (linked from error at ${clocks})`);
+  }
 
   // Collapsed repeated requests take precedence — the body was thrown away.
   if (p.collapsed) {
