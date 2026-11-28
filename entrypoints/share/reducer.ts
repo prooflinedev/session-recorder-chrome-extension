@@ -2,7 +2,7 @@ import type { FilingStage } from '@/lib/sharing/file-issue';
 import type { Session, VerbosityLevel } from '@/lib/session/types';
 import type { ExportFile } from '@/lib/export/bundle';
 import { defaultSharingSettings, preferredRepository, type SharingSettings } from '@/lib/sharing/settings';
-import { initialDraft, type Publication, type SavedDraft } from '@/lib/sharing/draft';
+import type { Publication, SavedDraft } from '@/lib/sharing/draft';
 import type { IssueDraft } from '@/lib/sharing/summary';
 
 export interface ShareState {
@@ -28,7 +28,13 @@ export interface ShareState {
   confirmingDelete: boolean;
 }
 export type ShareAction =
-  | { type: 'loaded'; session: Session; settings: SharingSettings; saved?: SavedDraft }
+  | {
+      type: 'loaded';
+      session: Session;
+      settings: SharingSettings;
+      recorded: IssueDraft;
+      saved?: SavedDraft;
+    }
   | { type: 'settings'; settings: SharingSettings }
   | { type: 'prepare'; level: VerbosityLevel }
   | { type: 'prepared'; files: ExportFile[]; evidence: string }
@@ -73,7 +79,7 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         settings: action.settings,
         loading: false,
         preparing: true,
-        draft: action.saved?.draft ?? initialDraft(action.session.name),
+        draft: action.saved?.draft ?? action.recorded,
         repository: action.saved?.issue?.repository ?? action.saved?.attempt?.repository ?? (action.saved?.repository || preferredRepository(action.settings)),
         publication: action.saved?.publication,
         summaryRequestId: action.saved?.summaryRequestId,

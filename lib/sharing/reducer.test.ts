@@ -23,6 +23,7 @@ describe('share workflow state', () => {
       type: 'loaded',
       session: new SessionBuilder().build().session,
       settings: defaultSharingSettings(),
+      recorded: { title: 'Recorded', body: 'Steps' },
       saved: {
         draft: { title: 'Edited', body: 'My summary' },
         repository: 'owner/repo',
@@ -35,6 +36,17 @@ describe('share workflow state', () => {
     expect(state.publication).toEqual(publication);
     expect(state.draft.title).toBe('Edited');
     expect(state.operation).toBe('idle');
+  });
+  it('starts a new report from the recorded draft', () => {
+    const recorded = { title: 'Recorded', body: '### Steps to reproduce' };
+    const state = shareReducer(initialShareState('L1'), {
+      type: 'loaded',
+      session: new SessionBuilder().build().session,
+      settings: defaultSharingSettings(),
+      recorded,
+    });
+    expect(state.draft).toEqual(recorded);
+    expect(state.draftSource).toBe('initial');
   });
   it('prepares new report detail without a review gate', () => {
     const state = shareReducer(initialShareState('L1'), {type: 'prepare', level: 'L2'});

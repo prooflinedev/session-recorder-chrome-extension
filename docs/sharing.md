@@ -65,7 +65,7 @@ Completions. Official providers use their native authentication and APIs.
 
 With a configured model, stopping a recording also sends this bounded evidence to generate a short title for the Sessions list. The report opens immediately and the list updates when the name is ready. Failed naming leaves the original title intact; late responses cannot overwrite manual renames or restore deleted sessions.
 
-Edited or previously generated drafts are preserved. **Regenerate summary** explicitly replaces them. Without a model configuration, you can write the issue yourself.
+Edited or previously generated drafts are preserved. **Regenerate summary** explicitly replaces them. Without a model configuration, the draft lists your annotations, notes and markers, then numbered steps and up to three failed requests or errors. It names fields without their typed values and leaves out URL queries, request bodies and stack traces. You can edit it before filing.
 
 ## GitHub setup
 
