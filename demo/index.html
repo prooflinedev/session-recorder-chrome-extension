@@ -214,6 +214,17 @@
   </section>
 
   <section>
+    <h2>Busy page <span class="tag">freeze</span></h2>
+    <p class="hint">
+      Blocks the main thread for about 1.2 s inside <code>busyWork</code> →
+      <code>freeze</code> event tied to this click.
+    </p>
+    <div class="row">
+      <button id="btn-busy">Busy work</button>
+    </div>
+  </section>
+
+  <section>
     <h2>Form &amp; input <span class="tag">input / click / key</span></h2>
     <p class="hint">
       The password field must be redacted in <code>input</code> events
@@ -362,6 +373,12 @@
       }
       log('console.log ×20 (duplicate) emitted');
     });
+
+    function busyWork() {
+      var end = performance.now() + 1200;
+      while (performance.now() < end) {}
+    }
+    document.getElementById('btn-busy').addEventListener('click', busyWork);
 
     document.getElementById('btn-console-error').addEventListener('click', function () {
       console.error('demo: console.error — explicit error log', new Error('sample error object'));

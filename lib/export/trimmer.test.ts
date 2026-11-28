@@ -15,6 +15,7 @@ import type {
 import {
   applyLevel,
   collapseRepeatedRequests,
+  interactionsToTextOnly,
   type TrimContext,
 } from './trimmer';
 
@@ -235,5 +236,29 @@ describe('trimmer', () => {
       expect(marker.payload.collapsed.count).toBeGreaterThan(0);
       expect(Array.isArray(marker.payload.collapsed.statuses)).toBe(true);
     }
+  });
+
+  it('reduces a freeze interaction descriptor to tag and text', () => {
+    const { ctx } = buildFixture();
+    const freeze = {
+      id: 'f1',
+      sessionId: 's',
+      t: 1,
+      type: 'freeze',
+      payload: {
+        cause: 'interaction',
+        durationMs: 900,
+        interaction: {
+          eventType: 'click',
+          descriptor: { tag: 'button', text: 'Busy work', selector: '#btn-busy' },
+          inputDelayMs: 0,
+          processingMs: 900,
+          presentationMs: 0,
+        },
+        scripts: [],
+      },
+    } as unknown as SessionEvent;
+    const [out] = interactionsToTextOnly()([freeze], ctx);
+    expect((out as any).payload.interaction.descriptor).toEqual({ tag: 'button', text: 'Busy work' });
   });
 });

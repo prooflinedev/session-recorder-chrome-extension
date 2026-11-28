@@ -26,6 +26,7 @@ import {
   Video,
   AlertCircle,
   Terminal,
+  Timer,
   Flag,
   StickyNote,
   Paperclip,
@@ -36,6 +37,7 @@ import {
 } from 'lucide-react';
 import { formatClock } from '@/lib/export/markdown';
 import { assertNever } from '@/lib/session/events';
+import { describeFreeze } from '@/lib/capture/freeze';
 import type { SessionEvent } from '@/lib/session/types';
 import { useSidepanel } from '../store';
 import { AssetThumb } from './AssetThumb';
@@ -323,6 +325,12 @@ function visualFor(e: SessionEvent): Visual {
         Icon: AlertCircle,
         label: truncate(e.payload.message, 44),
         tone: 'error',
+      };
+    case 'freeze':
+      return {
+        Icon: Timer,
+        label: truncate(describeFreeze(e.payload), 44),
+        tone: 'default',
       };
     case 'screenshot':
       return {

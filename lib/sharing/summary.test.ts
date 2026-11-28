@@ -168,6 +168,13 @@ describe('summary providers', () => {
     expect(evidence).not.toContain('at handler');
     expect(evidence.length).toBeLessThan(SUMMARY_INPUT_LIMIT);
   });
+  it('lists a freeze under diagnostics, not the interaction timeline', () => {
+    const data = new SessionBuilder().click('Pay now').freeze(1800, 'Pay now').build();
+    const evidence = summaryEvidence(data.session, data.events, []);
+    const [timeline, diagnostics] = evidence.split('BACKGROUND DIAGNOSTICS');
+    expect(diagnostics).toContain('PAGE BUSY 1.8 s after click "Pay now"');
+    expect(timeline).not.toContain('PAGE BUSY');
+  });
   it('generates a short session name with the same annotation-first context', async () => {
     const fetcher = vi.fn().mockResolvedValue(Response.json({ choices: [{ message: { content: '{"title":"Finishing recipes: help and empty states"}' } }] }));
     vi.stubGlobal('fetch', fetcher);

@@ -121,6 +121,23 @@ function buildSession(): RenderInput {
       },
     }),
     ev({
+      t: 3100,
+      tabId: 1,
+      type: 'freeze',
+      payload: {
+        cause: 'interaction',
+        durationMs: 1800,
+        interaction: {
+          eventType: 'click',
+          descriptor: { tag: 'button', text: 'Pay now' },
+          inputDelayMs: 2,
+          processingMs: 1700,
+          presentationMs: 98,
+        },
+        scripts: [],
+      },
+    }),
+    ev({
       t: 3200,
       tabId: 1,
       type: 'error',
@@ -284,6 +301,11 @@ describe('renderReport', () => {
   it("contains a known click's text", () => {
     const md = renderReport(buildSession());
     expect(md).toContain('CLICK "Submit order" (button#checkout, tab 1)');
+  });
+
+  it('renders a freeze line', () => {
+    const md = renderReport(buildSession());
+    expect(md).toContain('⏱ PAGE BUSY 1.8 s after click "Pay now"');
   });
 
   it('marks errors loudly with the warning glyph', () => {

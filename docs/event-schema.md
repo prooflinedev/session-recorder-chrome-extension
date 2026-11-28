@@ -240,6 +240,17 @@ renderer isolates these with a `⚠` prefix.
 | `linkedRequestId`| `string` (optional)                              | The `net-request` this error is tied to. Its captured body is preserved by trimming. |
 | `repeat` | `number` (optional) | Number of consecutive duplicate errors collapsed by the trimmer. |
 
+### `freeze`
+`FreezePayload` records that the page was busy (unresponsive) for at least 200 ms. It is
+evidence, not a verdict: reports say "PAGE BUSY" and never claim a bug.
+
+| Field         | Type                          | Meaning |
+| ------------- | ----------------------------- | ------- |
+| `cause`       | `'interaction' \| 'page'`     | Slow response to an input, or a long frame blocking the main thread with no reported input. |
+| `durationMs`  | `number`                      | How long the page was busy. For `interaction`, from the input's first event (often `pointerdown`) to the next paint; for `page`, the blocking time of the long frames in one busy episode (frames less than 1 s apart are merged into one event), not their full duration. |
+| `interaction` | object (optional)             | `eventType` (the `click` or `keydown` when present), `descriptor` (optional), `inputDelayMs` (until the first handler ran), `processingMs` (all of the interaction's handlers), `presentationMs`. The three parts add up to `durationMs`. Present when `cause` is `interaction`. Not recorded for password and other sensitive fields. |
+| `scripts`     | `{ url?, fn?, invoker?, durationMs }[]` | Up to 3 longest scripts that ran during the freeze. |
+
 ---
 
 ## Visual events

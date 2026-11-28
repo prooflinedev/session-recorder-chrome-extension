@@ -552,6 +552,15 @@ export function interactionsToTextOnly(): Transform {
           };
         }
       }
+      if (clone.type === 'freeze') {
+        const d = clone.payload.interaction?.descriptor;
+        if (d && clone.payload.interaction) {
+          clone.payload.interaction.descriptor = {
+            tag: d.tag,
+            ...(d.text !== undefined ? { text: d.text } : {}),
+          };
+        }
+      }
       return clone;
     });
 }

@@ -54,6 +54,7 @@ export type EventType =
   | 'net-request'
   | 'console'
   | 'error'
+  | 'freeze'
   // visual
   | 'screenshot'
   | 'annotation-start'
@@ -338,6 +339,27 @@ export interface ErrorPayload {
   repeat?: number;
 }
 
+export interface FreezeScript {
+  url?: string;
+  fn?: string;
+  invoker?: string;
+  durationMs: number;
+}
+
+/** Evidence that the page was busy (unresponsive) - never a verdict. */
+export interface FreezePayload {
+  cause: 'interaction' | 'page';
+  durationMs: number;
+  interaction?: {
+    eventType: string;
+    descriptor?: ElementDescriptor;
+    inputDelayMs: number;
+    processingMs: number;
+    presentationMs: number;
+  };
+  scripts: FreezeScript[];
+}
+
 export type ScreenshotTrigger =
   | 'interaction'
   | 'nav'
@@ -482,6 +504,7 @@ export interface EventPayloadMap {
   'net-request': NetRequestPayload;
   console: ConsolePayload;
   error: ErrorPayload;
+  freeze: FreezePayload;
   screenshot: ScreenshotPayload;
   'annotation-start': AnnotationStartPayload;
   annotation: AnnotationPayload;

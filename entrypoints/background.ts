@@ -37,6 +37,7 @@ import type {
   CaptureSettings,
   EventType,
   FilePayload,
+  FreezePayload,
   RawEvent,
   ScreenshotPayload,
   Session,
@@ -63,6 +64,8 @@ import {
   storageEstimate,
   updateSession,
 } from '@/lib/storage';
+import { redactFreeze } from '@/lib/capture/freeze';
+import { redactUrl, redactUrlsInText } from '@/lib/capture/redaction';
 import { DebuggerManager } from '@/lib/capture/debugger';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
@@ -1021,6 +1024,13 @@ class Orchestrator {
       // --- capture (content -> bg) ---
       case 'capture/event': {
         const raw = { ...msg.event, tabId: msg.event.tabId ?? sender.tab?.id };
+        if (raw.type === 'freeze' && this.current?.settings.redactionEnabled) {
+          const rules = this.current.settings.customRedaction;
+          raw.payload = redactFreeze(raw.payload as FreezePayload, {
+            url: (u) => redactUrl(u, rules),
+            text: (t) => redactUrlsInText(t, rules),
+          });
+        }
         this.recordEvent(raw);
         return { ok: true };
       }

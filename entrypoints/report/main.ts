@@ -18,6 +18,7 @@ import {
   dropStaticAssets,
 } from '@/lib/export/trimmer';
 import { isDictatedSpeech } from '@/lib/session/events';
+import { describeFreeze } from '@/lib/capture/freeze';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
 import { zipFiles } from '@/lib/export/zip';
@@ -296,6 +297,10 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
       row.append(clockOf(e), tag('error'), el('span', 'r-txt', e.payload.message + rep));
       return row;
     }
+    case 'freeze':
+      // The `busy` tag already says it; don't repeat "PAGE BUSY" in the text.
+      row.append(clockOf(e), tag('busy'), el('span', 'r-txt', describeFreeze(e.payload).replace(/^PAGE BUSY /, '')));
+      return row;
     case 'screenshot':
       return shotBlock(e.t, mediaUrls.get(e.payload.assetId ?? ''), e.payload.contextText);
     case 'annotation':

@@ -4,14 +4,22 @@
  * Dormant by default. On activation it attaches capture-phase DOM listeners and
  * forwards user interactions (click / input / scroll / key) to the background as
  * `capture/event` messages. Navigation and SPA routing are captured in the
- * background via chrome.webNavigation, NOT here. All posts are fire-and-forget;
- * this script never throws into page code.
+ * background via chrome.webNavigation, NOT here. Busy-page evidence (Event
+ * Timing + Long Animation Frames) is buffered and posted as `freeze`. All posts
+ * are fire-and-forget; this script never throws into page code.
  */
 
 import { defineContentScript } from 'wxt/utils/define-content-script';
 
 import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descriptor';
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
+import {
+  buildFreezes,
+  freezeFlushDelay,
+  FREEZE_THRESHOLD_MS,
+  type EventTimingLike,
+  type FrameLike,
+} from '@/lib/capture/freeze';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import type {
   EventPayloadMap,
@@ -80,9 +88,9 @@ export default defineContentScript({
       }
     }
 
-    function post<T extends EventType>(type: T, payload: EventPayloadMap[T]): void {
+    function post<T extends EventType>(type: T, payload: EventPayloadMap[T], at: number = Date.now()): void {
       if (suspended()) return;
-      const event: RawEvent<T> = { type, at: Date.now(), payload };
+      const event: RawEvent<T> = { type, at, payload };
       void safeSend(event);
     }
 
@@ -334,6 +342,90 @@ export default defineContentScript({
       }, SELECTION_DEBOUNCE_MS);
     };
 
+    // -- busy page (Event Timing + Long Animation Frames) ---------------------
+
+    let perfObservers: PerformanceObserver[] = [];
+    let eventBuf: EventTimingLike[] = [];
+    let frameBuf: FrameLike[] = [];
+    let freezeTimer: ReturnType<typeof setTimeout> | null = null;
+    // When the oldest buffered entry arrived (0 = buffer empty).
+    let freezeSince = 0;
+
+    function flushFreezes(): void {
+      if (freezeTimer) clearTimeout(freezeTimer);
+      freezeTimer = null;
+      freezeSince = 0;
+      const built = buildFreezes(eventBuf, frameBuf);
+      eventBuf = [];
+      frameBuf = [];
+      for (const f of built) {
+        // Stamp the end of the busy period so it lands after the click that caused it.
+        // Measured back from Date.now(): performance.timeOrigin drifts from the wall clock
+        // in long-lived tabs and across system sleep.
+        const ageMs = performance.now() - (f.startTime + f.payload.durationMs);
+        post('freeze', f.payload, Math.round(Date.now() - ageMs));
+      }
+    }
+
+    function observePerf(type: string, init: object, onEntry: (entry: any) => void): void {
+      try {
+        if (!PerformanceObserver.supportedEntryTypes?.includes(type)) return;
+        const po = new PerformanceObserver((list) => {
+          // The overlay's own slow work is never page evidence.
+          if (suspended()) return;
+          for (const entry of list.getEntries()) onEntry(entry);
+          if (eventBuf.length + frameBuf.length === 0) return;
+          const now = Date.now();
+          if (!freezeSince) freezeSince = now;
+          if (freezeTimer) clearTimeout(freezeTimer);
+          freezeTimer = setTimeout(flushFreezes, freezeFlushDelay(freezeSince, now));
+        });
+        po.observe({ type, buffered: false, ...init });
+        perfObservers.push(po);
+      } catch {
+        /* unsupported in this browser or frame — no busy-page evidence */
+      }
+    }
+
+    function startFreezeCapture(): void {
+      observePerf('event', { durationThreshold: FREEZE_THRESHOLD_MS }, (e) => {
+        // Slow clicks on the recorder's own overlay are not page evidence, and a freeze
+        // per keystroke in a password field would reveal its length.
+        if (!e.interactionId || isAnnotationOverlay(e.target)) return;
+        if (e.target instanceof Element && isSensitiveInput(e.target)) return;
+        eventBuf.push({
+          name: e.name,
+          interactionId: e.interactionId,
+          startTime: e.startTime,
+          duration: e.duration,
+          processingStart: e.processingStart,
+          processingEnd: e.processingEnd,
+          descriptor: e.target instanceof Element ? buildDescriptor(e.target) : undefined,
+        });
+      });
+      observePerf('long-animation-frame', {}, (e) => {
+        // Only blocking frames or ones that name scripts can matter to a freeze.
+        if (!(e.blockingDuration > 0) && !e.scripts?.length) return;
+        frameBuf.push({
+          startTime: e.startTime,
+          duration: e.duration,
+          blockingDuration: e.blockingDuration,
+          scripts: (e.scripts ?? []).map((sc: any) => ({
+            sourceURL: sc.sourceURL,
+            sourceFunctionName: sc.sourceFunctionName,
+            invoker: sc.invoker,
+            duration: sc.duration,
+          })),
+        });
+      });
+    }
+
+    function stopFreezeCapture(): void {
+      flushFreezes();
+      for (const po of perfObservers) po.disconnect();
+      perfObservers = [];
+    }
+
     // -- attach / detach -----------------------------------------------------
 
     function attach(): void {
@@ -347,6 +439,9 @@ export default defineContentScript({
       window.addEventListener('blur', cancelHover);
       // selectionchange only fires on the document; no capture flag needed.
       document.addEventListener('selectionchange', onSelectionChange);
+      // A slow click that navigates away would otherwise lose its buffered freeze.
+      window.addEventListener('pagehide', flushFreezes);
+      startFreezeCapture();
     }
 
     function detach(): void {
@@ -358,6 +453,7 @@ export default defineContentScript({
       document.removeEventListener('mousemove', onMouseMove, true);
       document.removeEventListener('mouseout', onMouseOut, true);
       window.removeEventListener('blur', cancelHover);
+      window.removeEventListener('pagehide', flushFreezes);
       document.removeEventListener('selectionchange', onSelectionChange);
       if (selectionTimer) clearTimeout(selectionTimer);
       selectionTimer = null;
@@ -371,6 +467,7 @@ export default defineContentScript({
       scrollRuns.clear();
       cancelHover();
       lastHoverEl = null;
+      stopFreezeCapture();
     }
 
     /**
@@ -384,6 +481,7 @@ export default defineContentScript({
       const next = nextAnnotating || nextPointing;
       if (!was && next) {
         flushPendingInputs();
+        flushFreezes(); // posts before `annotating`/`pointing` flip below
         for (const run of scrollRuns.values()) {
           if (run.timer) clearTimeout(run.timer);
           postScroll(run);

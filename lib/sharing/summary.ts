@@ -1,6 +1,7 @@
 import { applyLevel } from '@/lib/export/trimmer';
 import { formatClock, renderReport } from '@/lib/export/markdown';
 import type { AssetMeta, Session, SessionEvent } from '@/lib/session/types';
+import { describeFreeze } from '@/lib/capture/freeze';
 import { runProoflineAi, recordedEvidence } from '@/lib/proofline/ai';
 import type { SharingSettings } from './settings';
 import type { ModelConfig, SummaryProvider } from './settings';
@@ -46,7 +47,7 @@ export function summaryEvidence(
       : `${s.slice(0, limit / 2)}\n[...excerpt omitted...]\n${s.slice(-limit / 2)}`;
   const annotations = trimmed.filter((e) => e.type === 'annotation');
   const notes = trimmed.filter((e) => ['note', 'marker', 'voice-segment'].includes(e.type));
-  const timeline = trimmed.filter((e) => !['annotation', 'note', 'marker', 'voice-segment', 'console', 'error', 'net-request', 'session-note'].includes(e.type));
+  const timeline = trimmed.filter((e) => !['annotation', 'note', 'marker', 'voice-segment', 'console', 'error', 'freeze', 'net-request', 'session-note'].includes(e.type));
   return [
     'ANNOTATIONS — primary reported concerns', excerpt(render(annotations), 24_000),
     'NOTES AND NARRATION — reporter context', excerpt(render(notes), 12_000),
@@ -64,7 +65,8 @@ function compactDiagnostics(events: SessionEvent[]): string {
     if (event.type === 'error') {
       message = event.payload.message;
       count = event.payload.repeat ?? 1;
-    } else if (event.type === 'console' && ['error', 'warn', 'warning'].includes(event.payload.level)) {
+    } else if (event.type === 'freeze') message = describeFreeze(event.payload);
+    else if (event.type === 'console' && ['error', 'warn', 'warning'].includes(event.payload.level)) {
       message = event.payload.text;
       count = event.payload.repeat ?? 1;
     } else if (event.type === 'net-request' && (event.payload.failed || (event.payload.status ?? 0) >= 400)) {

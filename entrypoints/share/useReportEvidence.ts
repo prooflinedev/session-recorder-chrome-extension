@@ -72,7 +72,7 @@ export function useReportEvidence(sessionId: string) {
           type: 'loaded',
           items,
           diagnostics: events.filter((e) =>
-            ['error', 'console', 'net-request'].includes(e.type),
+            ['error', 'console', 'freeze', 'net-request'].includes(e.type),
           ),
         });
       })

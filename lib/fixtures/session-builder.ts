@@ -23,6 +23,7 @@ import type {
   EventPayloadMap,
   EventType,
   FilePayload,
+  FreezePayload,
   InputPayload,
   NavPayload,
   NetBody,
@@ -298,6 +299,23 @@ export class SessionBuilder {
       origin: 'exception',
     };
     this.push('error', payload);
+    return this;
+  }
+
+  freeze(durationMs: number, label?: string): this {
+    const payload: FreezePayload = {
+      cause: 'interaction',
+      durationMs,
+      interaction: {
+        eventType: 'click',
+        descriptor: descriptorFor(label ?? '', 'button'),
+        inputDelayMs: 2,
+        processingMs: Math.max(0, durationMs - 10),
+        presentationMs: 8,
+      },
+      scripts: [],
+    };
+    this.push('freeze', payload);
     return this;
   }
 

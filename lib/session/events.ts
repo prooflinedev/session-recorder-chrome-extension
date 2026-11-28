@@ -19,6 +19,7 @@ export const IMPORTANCE_BASE: Record<EventType, number> = {
   'annotation-start': 40,
   'voice-segment': 90,
   error: 85,
+  freeze: 65,
   'file-captured': 80,
   'file-attached': 80,
   'session-note': 70,
@@ -84,6 +85,11 @@ export function scoreEvent(raw: RawEvent): number {
       if (p.trigger === 'annotation' || p.trigger === 'manual') score += 40;
       else if (p.trigger === 'error') score += 35;
       else if (p.trigger === 'nav') score += 15;
+      break;
+    }
+    case 'freeze': {
+      const p = raw.payload as import('./types').FreezePayload;
+      if (p.durationMs >= 1000) score += 20;
       break;
     }
     default:

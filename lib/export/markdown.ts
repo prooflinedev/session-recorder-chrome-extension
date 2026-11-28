@@ -13,6 +13,7 @@
  */
 
 import { isDictatedSpeech } from '@/lib/session/events';
+import { describeFreeze } from '@/lib/capture/freeze';
 import type {
   AnnotationShape,
   AssetMeta,
@@ -361,6 +362,12 @@ function renderEvent(
         lines.push(p.stack);
         lines.push('```');
       }
+      lines.push('');
+      break;
+    }
+
+    case 'freeze': {
+      lines.push(`${clock} ⏱ ${escapeInline(describeFreeze(e.payload))}`);
       lines.push('');
       break;
     }
