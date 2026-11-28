@@ -1,3 +1,4 @@
+import { renderExpectedSection } from '@/lib/export/claim';
 import { applyLevel } from '@/lib/export/trimmer';
 import { formatClock, renderReport } from '@/lib/export/markdown';
 import type { AssetMeta, Session, SessionEvent } from '@/lib/session/types';
@@ -39,6 +40,7 @@ export function summaryEvidence(
       assets: [],
       level: 'L3',
       assetPath: () => undefined,
+      includeSteps: false,
     });
   const excerpt = (s: string, limit: number) =>
     s.length <= limit
@@ -47,7 +49,9 @@ export function summaryEvidence(
   const annotations = trimmed.filter((e) => e.type === 'annotation');
   const notes = trimmed.filter((e) => ['note', 'marker', 'voice-segment'].includes(e.type));
   const timeline = trimmed.filter((e) => !['annotation', 'note', 'marker', 'voice-segment', 'console', 'error', 'net-request', 'session-note'].includes(e.type));
+  const claim = renderExpectedSection(session.expected);
   return [
+    ...(claim ? [claim] : []),
     'ANNOTATIONS — primary reported concerns', excerpt(render(annotations), 24_000),
     'NOTES AND NARRATION — reporter context', excerpt(render(notes), 12_000),
     'INTERACTION TIMELINE — reproduction context', excerpt(render(timeline), 14_000),

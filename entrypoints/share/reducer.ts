@@ -28,7 +28,8 @@ export interface ShareState {
   confirmingDelete: boolean;
 }
 export type ShareAction =
-  | { type: 'loaded'; session: Session; settings: SharingSettings; saved?: SavedDraft }
+  | { type: 'loaded'; session: Session; settings: SharingSettings; saved?: SavedDraft; draft?: IssueDraft }
+  | { type: 'expected'; session: Session; draft?: IssueDraft }
   | { type: 'settings'; settings: SharingSettings }
   | { type: 'prepare'; level: VerbosityLevel }
   | { type: 'prepared'; files: ExportFile[]; evidence: string }
@@ -73,7 +74,7 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         settings: action.settings,
         loading: false,
         preparing: true,
-        draft: action.saved?.draft ?? initialDraft(action.session.name),
+        draft: action.saved?.draft ?? action.draft ?? initialDraft(action.session.name),
         repository: action.saved?.issue?.repository ?? action.saved?.attempt?.repository ?? (action.saved?.repository || preferredRepository(action.settings)),
         publication: action.saved?.publication,
         summaryRequestId: action.saved?.summaryRequestId,
@@ -81,6 +82,12 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         attempt: action.saved?.attempt,
         draftSource: action.saved?.draftSource ?? (action.saved ? 'edited' : 'initial'),
         level: action.saved?.publication?.level ?? state.level,
+      };
+    case 'expected':
+      return {
+        ...state,
+        session: action.session,
+        draft: action.draft ?? state.draft,
       };
     case 'settings':
       return { ...state, settings: action.settings, repository: state.repository || preferredRepository(action.settings) };

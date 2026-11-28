@@ -70,6 +70,28 @@ export async function updateSession(s: Session): Promise<void> {
   await (await db()).put('sessions', s);
 }
 
+/**
+ * Save the reporter's expected outcome without replacing a session that was
+ * renamed or deleted while they were typing. Empty text clears the field.
+ */
+export async function setSessionExpected(
+  id: string,
+  expected: string,
+): Promise<Session | undefined> {
+  const tx = (await db()).transaction('sessions', 'readwrite');
+  const session = await tx.store.get(id);
+  if (!session || session.status !== 'stopped') {
+    await tx.done;
+    return undefined;
+  }
+  const next: Session = { ...session };
+  if (expected) next.expected = expected;
+  else delete next.expected;
+  await tx.store.put(next);
+  await tx.done;
+  return next;
+}
+
 export async function getSession(id: string): Promise<Session | undefined> {
   return (await db()).get('sessions', id);
 }

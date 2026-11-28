@@ -176,6 +176,11 @@ export interface Session {
   counts: Partial<Record<EventType, number>>;
   /** Total bytes of assets, for the storage/summary UI. */
   assetBytes: number;
+  /**
+   * What the reporter says should have happened, written after recording.
+   * One short sentence. Absent until they enter it.
+   */
+  expected?: string;
 }
 
 // ----------------------------------------------------------------------------

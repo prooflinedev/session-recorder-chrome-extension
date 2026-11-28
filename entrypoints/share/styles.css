@@ -112,6 +112,43 @@
   width: 100%;
   margin: 0 auto;
 }
+.expected {
+  display: block;
+  margin: 0 0 28px;
+}
+.expected > span {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.expected textarea {
+  display: block;
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.expected textarea:focus {
+  outline: 2px solid var(--accent);
+  border-color: transparent;
+}
+.expected__status {
+  min-height: 1.2em;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
 .issue-title {
   resize: none;
   field-sizing: content;

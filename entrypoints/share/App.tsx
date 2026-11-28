@@ -2,7 +2,7 @@ import { ProoflineBrand } from '@/lib/ui/ProoflineBrand';
 import { FilingProgress } from './FilingProgress';
 import { configuredRepositories } from '@/lib/sharing/settings';
 import { GitHubIcon } from '@/lib/ui/GitHubIcon';
-import React, { useReducer } from 'react';
+import React, { useEffect, useReducer, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -19,6 +19,7 @@ import DOMPurify from 'dompurify';
 import { formatClock } from '@/lib/export/markdown';
 import type { VerbosityLevel } from '@/lib/session/types';
 import {
+  draftShowsSteps,
   isProoflinePublication,
   publicationUrl,
   REPORT_LEVELS,
@@ -73,8 +74,9 @@ export function App(): React.JSX.Element {
           <span className="toolbar-context">Sessions</span>
           <ChevronRight size={13} />
           <span>Issue draft</span>
-          <div className="toolbar-end">
-            <span className="draft-status">
+            <div className="toolbar-end">
+              <CopyForAgent share={share} />
+              <span className="draft-status">
               {state.issue
                 ? 'Filed'
                 : share.ready
@@ -95,6 +97,7 @@ export function App(): React.JSX.Element {
           state.session && (
             <div className="report-columns">
               <article className="report-document">
+                <ExpectedOutcome share={share} />
                 <IssueDraft share={share} />
                 <Evidence />
                 <AdvancedReport share={share} />
@@ -105,6 +108,69 @@ export function App(): React.JSX.Element {
         )}
       </div>
     </main>
+  );
+}
+function CopyForAgent({ share }: { share: ShareModel }) {
+  const { state, busy, actions } = share;
+  const [label, setLabel] = useState('Copy for the agent');
+  return (
+    <button
+      type="button"
+      className="btn"
+      disabled={state.loading || busy || !state.session}
+      onClick={() => {
+        void actions
+          .copyForAgent()
+          .then(() => {
+            setLabel('Copied');
+            window.setTimeout(() => setLabel('Copy for the agent'), 2000);
+          })
+          .catch(() => setLabel('Copy failed'));
+      }}
+    >
+      {label}
+    </button>
+  );
+}
+function ExpectedOutcome({ share }: { share: ShareModel }) {
+  const { state, busy, actions } = share;
+  const saved = state.session?.expected ?? '';
+  const [value, setValue] = useState(saved);
+  const [status, setStatus] = useState('');
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focused.current) setValue(saved);
+  }, [saved]);
+  return (
+    <label className="expected">
+      <span>What should have happened?</span>
+      <textarea
+        aria-label="What should have happened?"
+        value={value}
+        maxLength={500}
+        rows={2}
+        placeholder="The discount should appear on the total."
+        autoFocus={!saved && !state.issue}
+        disabled={busy || !!state.issue}
+        onFocus={() => {
+          focused.current = true;
+        }}
+        onChange={(event) => {
+          setValue(event.target.value);
+          setStatus('');
+          actions.editExpected(event.target.value);
+        }}
+        onBlur={() => {
+          focused.current = false;
+          void actions.commitExpected().then((wrote) => {
+            if (wrote) setStatus('Saved');
+          });
+        }}
+      />
+      <p className="expected__status" role="status">
+        {status}
+      </p>
+    </label>
   );
 }
 function FileIssueAction({ share }: { share: ShareModel }) {
@@ -202,6 +268,7 @@ function IssueDraft({ share }: { share: ShareModel }) {
     );
   const initial =
     state.draftSource === 'initial' || state.draftSource === 'title-edited';
+  const stepsReady = initial && !hasModel && draftShowsSteps(state.draft.body);
   const html = DOMPurify.sanitize(
     marked.parse(state.draft.body, { async: false }) as string,
   );
@@ -221,7 +288,9 @@ function IssueDraft({ share }: { share: ShareModel }) {
           {initial
             ? hasModel
               ? 'Summary generated when you file'
-              : 'Recorded session'
+              : stepsReady
+                ? 'Steps from the recording'
+                : 'Recorded session'
             : state.draftSource === 'generated'
               ? 'Generated summary'
               : 'Your summary'}
@@ -245,6 +314,8 @@ function IssueDraft({ share }: { share: ShareModel }) {
           disabled={busy}
           onChange={(e) => actions.editDraft({ body: e.target.value })}
         />
+      ) : stepsReady ? (
+        <div className="issue-prose" dangerouslySetInnerHTML={{ __html: html }} />
       ) : initial ? (
         <p className="draft-placeholder">
           {hasModel
