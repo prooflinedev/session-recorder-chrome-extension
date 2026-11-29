@@ -192,12 +192,41 @@ function redactForm(
   return redacted ? { text: parts.join('&'), redacted: true } : { text, redacted: false };
 }
 
+function looksLikeEventStream(text: string): boolean {
+  return /^(?:event:|data:|id:|:\s*ping)/m.test(text);
+}
+
+/**
+ * Redact JSON payloads within Server-Sent Events (SSE / `text/event-stream`).
+ * Scans `data: ` lines for JSON objects, redacts them with `matcher`,
+ * and preserves SSE framing, event names, ids, and non-JSON data tokens like `[DONE]`.
+ */
+function redactEventStream(
+  text: string,
+  matcher: (key: string) => boolean,
+): { text: string; redacted: boolean } {
+  const lines = text.split('\n');
+  let redacted = false;
+  const out = lines.map((line) => {
+    if (!line.startsWith('data:')) return line;
+    const prefix = line.startsWith('data: ') ? 'data: ' : 'data:';
+    const payload = line.slice(prefix.length).trim();
+    if (!isJson(payload)) return line;
+    const r = redactJsonValue(JSON.parse(payload), matcher);
+    if (!r.redacted) return line;
+    redacted = true;
+    return `${prefix}${JSON.stringify(r.value)}`;
+  });
+  return redacted ? { text: out.join('\n'), redacted: true } : { text, redacted: false };
+}
+
 /**
  * Redact secret-looking values inside a body.
  * - JSON (mime includes `json`, or the text looks like JSON): parse, recursively
  *   mask values under matching keys, re-stringify pretty (2-space).
  * - form-urlencoded (mime includes `x-www-form-urlencoded`, or `k=v&k=v` shape):
  *   mask matching keys' values in place.
+ * - event-stream (`text/event-stream` or `data:` blocks): redact JSON within data lines.
  * - JSON that doesn't parse whole: strip a `)]}'` prefix or go line by line.
  * - anything else: return the text unchanged.
  * Never throws. `redacted` is true iff a replacement actually happened.
@@ -212,6 +241,11 @@ export function redactBody(
 
   const isJsonMime = m.includes('json');
   const isFormMime = m.includes('x-www-form-urlencoded');
+  const isEventStreamMime = m.includes('event-stream');
+
+  if (isEventStreamMime || (!isJsonMime && !isFormMime && looksLikeEventStream(text))) {
+    return redactEventStream(text, matcher);
+  }
 
   if (isFormMime || (!isJsonMime && !looksLikeJson(text) && looksLikeForm(text))) {
     return redactForm(text, matcher);
