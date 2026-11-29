@@ -416,6 +416,16 @@ describe('G3: semicolon-separated parameters (issue #97)', () => {
     );
   });
 
+  it('shape sniffing treats a ; body as a form even when an earlier value contains #', () => {
+    // The old &-only regex rejected `#` in any part, so a body like this leaked
+    // the token after `;` whenever no mime type was declared.
+    const input = 'q=report#frag;token=SECRET;page=2';
+    expect(redactBody(input, undefined, EMPTY_RULES)).toEqual({
+      text: `q=report#frag;token=${REDACTED};page=2`,
+      redacted: true,
+    });
+  });
+
   it('preserves a scroll-to-text directive while masking a ; param', () => {
     const out = redactUrl('https://x.example/p?a=1;token=S#:~:text=foo;bar', EMPTY_RULES);
     expect(out).toBe(`https://x.example/p?a=1;token=${REDACTED}#:~:text=foo;bar`);
