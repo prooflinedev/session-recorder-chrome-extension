@@ -208,3 +208,15 @@ it('keeps scroll boundaries and omits a malformed request without losing other e
   expect(evidence).toContain('Valid diagnostic');
   expect(evidence).not.toContain('/api/invalid');
 });
+
+it('retains valid evidence alongside malformed stored annotation shapes', () => {
+  const data = new SessionBuilder().annotation([
+    { tool: 'text', text: 'Keep the valid shape', color: '#fff', strokeWidth: 1 },
+  ]).error('Keep the valid diagnostic').build();
+  const annotation = data.events[0]!;
+  if (annotation.type !== 'annotation') throw new Error('Expected annotation fixture');
+  Object.assign(annotation.payload, { shapes: [null, ...annotation.payload.shapes] });
+  const context = summaryEvidence(data.session, data.events, []);
+  expect(context).toContain('Keep the valid shape');
+  expect(context).toContain('Keep the valid diagnostic');
+});
