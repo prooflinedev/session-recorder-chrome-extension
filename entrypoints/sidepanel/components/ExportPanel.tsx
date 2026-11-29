@@ -64,14 +64,24 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
   const [copying, setCopying] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const opTokenRef = useRef(0);
 
   useEffect(() => {
+    opTokenRef.current++;
     if (copyTimerRef.current !== undefined) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = undefined;
     }
     setCopyStatus('idle');
     setCopying(false);
+
+    return () => {
+      opTokenRef.current++;
+      if (copyTimerRef.current !== undefined) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = undefined;
+      }
+    };
   }, [sessionId]);
 
   const scheduleReset = () => {
@@ -85,26 +95,33 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
 
   const onCopyPlaywright = async () => {
     if (copying || !sessionId) return;
+    const currentOp = ++opTokenRef.current;
     setCopying(true);
     const targetSessionId = sessionId;
     try {
       const session = await getSession(targetSessionId);
+      if (currentOp !== opTokenRef.current) return;
       if (!session) {
         setCopyStatus('error');
         scheduleReset();
         return;
       }
       const events = await getEvents(targetSessionId);
+      if (currentOp !== opTokenRef.current) return;
       const script = buildPlaywrightScript(session, events, { useHar: false });
       await navigator.clipboard.writeText(script);
+      if (currentOp !== opTokenRef.current) return;
       setCopyStatus('copied');
       scheduleReset();
     } catch (err) {
+      if (currentOp !== opTokenRef.current) return;
       console.error('Failed to copy Playwright script', err);
       setCopyStatus('error');
       scheduleReset();
     } finally {
-      setCopying(false);
+      if (currentOp === opTokenRef.current) {
+        setCopying(false);
+      }
     }
   };
 

@@ -157,9 +157,22 @@ function normalizeKeyToken(token: string): string {
 }
 
 function normalizeChord(key: string, modifiers?: string[]): string {
-  const rawParts = key.split('+').map((p) => p.trim()).filter(Boolean);
+  let isLiteralPlus = false;
+  let trimmedKey = key.trim();
+  if (trimmedKey === '+') {
+    isLiteralPlus = true;
+    trimmedKey = '';
+  } else if (trimmedKey.endsWith('++')) {
+    isLiteralPlus = true;
+    trimmedKey = trimmedKey.slice(0, -2);
+  } else if (trimmedKey.endsWith('+') && trimmedKey.length > 1) {
+    isLiteralPlus = true;
+    trimmedKey = trimmedKey.slice(0, -1);
+  }
+
+  const rawParts = trimmedKey.split('+').map((p) => p.trim()).filter(Boolean);
   const normalizedParts = rawParts.map(normalizeKeyToken);
-  const lastKey = normalizedParts.pop() || '';
+  const lastKey = isLiteralPlus ? '+' : (normalizedParts.pop() || '');
   const existingMods = new Set(normalizedParts.map((p) => p.toLowerCase()));
   const extraMods = (modifiers || [])
     .map(normalizeKeyToken)
@@ -231,7 +244,7 @@ export function buildPlaywrightScript(
 
   // Error listeners
   if (includeAssertions) {
-    lines.push('    // Diagnostic listeners to capture console errors, unhandled exceptions, and failed responses');
+    lines.push('    // Diagnostic listeners to capture console errors, unhandled exceptions, and failed requests');
     lines.push('    const consoleErrors: string[] = [];');
     lines.push("    page.on('console', (msg) => {");
     lines.push("      if (msg.type() === 'error') consoleErrors.push(msg.text());");
@@ -241,6 +254,10 @@ export function buildPlaywrightScript(
     lines.push('    const failedResponses: number[] = [];');
     lines.push("    page.on('response', (res) => {");
     lines.push('      if (res.status() >= 400) failedResponses.push(res.status());');
+    lines.push('    });');
+    lines.push('    const failedRequests: string[] = [];');
+    lines.push("    page.on('requestfailed', (req) => {");
+    lines.push('      failedRequests.push(req.url());');
     lines.push('    });');
     lines.push('');
   }
@@ -281,7 +298,7 @@ export function buildPlaywrightScript(
       case 'spa-route': {
         const nextUrl = e.payload.url;
         if (nextUrl && nextUrl !== currentUrl) {
-          lines.push(`    // Client navigation to ${nextUrl}`);
+          lines.push(`    // Client navigation to ${sanitizeComment(nextUrl)}`);
           lines.push(`    await page.waitForURL(${JSON.stringify(nextUrl)});`);
           currentUrl = nextUrl;
         }
@@ -337,7 +354,10 @@ export function buildPlaywrightScript(
         const { key, modifiers, descriptor } = e.payload;
         if (key) {
           const chord = normalizeChord(key, modifiers);
-          if (descriptor && descriptor.selector) {
+          const hasTarget = descriptor && Boolean(
+            descriptor.selector || descriptor.id || descriptor.name || descriptor.role || descriptor.ariaLabel || descriptor.text,
+          );
+          if (hasTarget) {
             const locator = formatPlaywrightLocator(descriptor, 'page');
             lines.push(`    await ${locator}.press(${JSON.stringify(chord)});`);
           } else {
@@ -416,7 +436,7 @@ export function buildPlaywrightScript(
       for (const err of uniqueErrors) {
         lines.push(`    //  * ${sanitizeComment(err)}`);
       }
-      lines.push('    expect(pageErrors.length + consoleErrors.length + failedResponses.length).toBeGreaterThan(0);');
+      lines.push('    expect(pageErrors.length + consoleErrors.length + failedResponses.length + failedRequests.length).toBeGreaterThan(0);');
     } else {
       lines.push('    // Completed session reproduction without unhandled errors');
       const expectedUrl = currentUrl || session.initialUrl;

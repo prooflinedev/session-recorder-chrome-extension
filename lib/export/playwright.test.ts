@@ -117,7 +117,7 @@ describe('buildPlaywrightScript', () => {
     expect(script).toContain("await page.keyboard.press(\"Enter\");");
     expect(script).toContain("// Marker: \"Checkout button clicked\"");
     expect(script).toContain("// Note: \"The application crashed after submitting coupon\"");
-    expect(script).toContain("expect(pageErrors.length + consoleErrors.length + failedResponses.length).toBeGreaterThan(0);");
+    expect(script).toContain("expect(pageErrors.length + consoleErrors.length + failedResponses.length + failedRequests.length).toBeGreaterThan(0);");
 
     const gotoIdx = script.indexOf('page.goto("https://shop.example.com/cart")');
     const clickIdx = script.indexOf('Apply Promo');
@@ -143,7 +143,7 @@ describe('buildPlaywrightScript', () => {
     expect(script).toContain("button: 'right'");
   });
 
-  it('handles checkbox inputs and redacted values', () => {
+  it('handles checkbox inputs, radio buttons, and redacted values', () => {
     const { session, events } = new SessionBuilder()
       .input('agree', 'true', { inputType: 'checkbox' })
       .input('disagree', 'false', { inputType: 'checkbox' })
@@ -152,9 +152,19 @@ describe('buildPlaywrightScript', () => {
       .build();
 
     const script = buildPlaywrightScript(session, events, { useHar: false });
-    expect(script).toContain('.check();');
-    expect(script).toContain('.uncheck();');
+    expect(script).toContain('await page.locator("[name=\\"agree\\"]").check();');
+    expect(script).toContain('await page.locator("[name=\\"disagree\\"]").uncheck();');
+    expect(script).toContain('await page.locator("[name=\\"plan\\"]").check();');
     expect(script).toContain("fill('«redacted»')");
+  });
+
+  it('generates hover actions for recorded hover events', () => {
+    const { session, events } = new SessionBuilder()
+      .hover('Account Settings')
+      .build();
+
+    const script = buildPlaywrightScript(session, events, { useHar: false });
+    expect(script).toContain('await page.getByRole("button", { name: "Account Settings" }).hover();');
   });
 
   it('asserts URL when no errors occurred during recording and URL is present', () => {
@@ -227,11 +237,13 @@ describe('buildPlaywrightScript', () => {
     expect(script).not.toMatch(/\/\/  \* Crash in worker[^\n]*[\r\u2028\u2029]/);
   });
 
-  it('normalizes and deduplicates chord modifiers to valid Playwright key names', () => {
+  it('normalizes chords, preserves literal plus, and targets elements by descriptor', () => {
     const { session, events } = new SessionBuilder()
       .key('Ctrl+K', ['Control'])
       .key('Cmd+s')
       .key('k', ['Control'])
+      .key('+', ['Control'])
+      .key('Enter', [], { tag: 'input', id: 'search-box' })
       .build();
 
     const script = buildPlaywrightScript(session, events, { useHar: false });
@@ -241,6 +253,8 @@ describe('buildPlaywrightScript', () => {
     expect(script).toContain('press("Control+K")');
     expect(script).toContain('press("Meta+s")');
     expect(script).toContain('press("Control+k")');
+    expect(script).toContain('press("Control++")');
+    expect(script).toContain('page.locator("#search-box").press("Enter")');
   });
 });
 
@@ -270,10 +284,11 @@ describe('buildCypressScript', () => {
 
     const script = buildCypressScript(session, events);
     // Should clear without .type("")
-    expect(script).toContain('.clear();');
+    expect(script).toContain('cy.get("input[name=\\"search\\"]").clear();');
     expect(script).not.toContain('.type("")');
-    // Checkbox and radio
-    expect(script).toContain('.check();');
+    // Checkbox and radio specific check calls
+    expect(script).toContain('cy.get("input[name=\\"subscribe\\"]").check();');
+    expect(script).toContain('cy.get("input[name=\\"tier\\"]").check();');
     // Deduplicated visit
     const visitMatches = script.match(/cy\.visit/g) || [];
     expect(visitMatches.length).toBe(1);
