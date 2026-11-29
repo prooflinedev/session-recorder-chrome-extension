@@ -108,6 +108,8 @@ Follow these steps in order:
 - follow `linkedRequestId`. Errors point at the network request that caused them. At every level we preserve that request's body, so the agent can inspect the exact failing payload.
 - escalate verbosity surgically. If the agent needs one full body, re-export at L1 or L0 rather than dumping the whole session at full fidelity.
 
+> **Note (2026-11-29) — citation ambiguity.** `[mm:ss]` is second-granularity: events captured half a second apart can render the same mark, so a legacy timestamp does **not** name a unique event. [`verifyCitations()`](../lib/export/citations.ts) classifies each cited mark as `resolved`, `ambiguous`, `missing`, or `trimmed-away` with the exact candidate event ids, and emits a `SECOND_GRANULARITY_CLOCK` finding when more than 20% of cited marks are ambiguous. Genuine unique resolution needs an explicit event-id anchor, which `report.md` does not emit yet.
+
 ## Local and hosted reports
 
 ZIP export and hosted report publication share the evidence bundle but have separate storage lifecycles. Internal managed-transcription request IDs and dictionaries are stripped from exported events. The local HTML viewer and hosted page render evidence from this bundle; neither includes API credentials. Deleting the local session does not delete a published report. See [sharing setup](sharing.md).
