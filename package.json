@@ -12,7 +12,7 @@
     "zip": "wxt zip",
     "compile": "tsc --noEmit",
     "compile:e2e": "tsc -p e2e/tsconfig.json",
-    "test": "pnpm test:unit && bash scripts/check-browser-ci.sh",
+    "test": "pnpm test:unit && node --test scripts/check-doc-claims.test.mjs && node scripts/check-doc-claims.mjs && bash scripts/check-browser-ci.sh",
     "test:watch": "vitest",
     "test:e2e": "wxt build && playwright test",
     "test:e2e:headed": "wxt build && HEADED=1 playwright test",
