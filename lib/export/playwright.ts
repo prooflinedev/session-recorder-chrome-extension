@@ -52,7 +52,17 @@ const STANDARD_ARIA_ROLES = new Set([
 ]);
 
 function escapeCssIdentifier(value: string): string {
-  return value.replace(/([!"#$%&'()*+,.\/:;<=>?@[\\\]^`{|}~])/g, '\\$1');
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
+  }
+  return value.replace(/([\0-\x1f\x7f]|^-?\d|^-$|[^\w\u00a0-\uffff-])/g, (ch, offset) => {
+    if (ch === '\0') return '\ufffd';
+    if (/^[\0-\x1f\x7f]$/.test(ch)) return `\\${ch.charCodeAt(0).toString(16)} `;
+    if (offset === 0 && /^-\d$/.test(ch)) return `-\\${ch.charCodeAt(1).toString(16)} `;
+    if (offset === 0 && /^\d$/.test(ch)) return `\\${ch.charCodeAt(0).toString(16)} `;
+    if (offset === 0 && ch === '-') return '\\-';
+    return `\\${ch}`;
+  });
 }
 
 function escapeCssAttributeValue(value: string): string {
@@ -157,6 +167,7 @@ function normalizeKeyToken(token: string): string {
 }
 
 function normalizeChord(key: string, modifiers?: string[]): string {
+  if (key === ' ') key = 'Space';
   let isLiteralPlus = false;
   let trimmedKey = key.trim();
   if (trimmedKey === '+') {
@@ -511,11 +522,11 @@ export function buildCypressScript(
           const checked = e.payload.value === 'true';
           lines.push(`    ${sel}.${checked ? 'check' : 'uncheck'}();`);
         } else if (e.payload.redacted) {
-          lines.push(`    ${sel}.clear().type('«redacted»');`);
+          lines.push(`    ${sel}.clear().type('«redacted»', { parseSpecialCharSequences: false });`);
         } else if (!e.payload.value) {
           lines.push(`    ${sel}.clear();`);
         } else {
-          lines.push(`    ${sel}.clear().type(${JSON.stringify(e.payload.value)});`);
+          lines.push(`    ${sel}.clear().type(${JSON.stringify(e.payload.value)}, { parseSpecialCharSequences: false });`);
         }
         break;
       }

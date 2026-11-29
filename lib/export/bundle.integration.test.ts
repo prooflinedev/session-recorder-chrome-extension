@@ -35,7 +35,7 @@ function richSession() {
   // static assets that should be dropped at higher levels
   b.net('GET', 'https://cdn.example.com/logo.png', { status: 200, mime: 'image/png' });
   b.net('GET', 'https://cdn.example.com/app.css', { status: 200, mime: 'text/css' });
-  b.scroll().click('Checkout').screenshot('interaction').file('invoice.pdf', 24000);
+  b.scroll().hover('Proceed to Checkout').click('Checkout').screenshot('interaction').file('invoice.pdf', 24000);
   return b.build();
 }
 
@@ -114,6 +114,9 @@ describe('export pipeline (integration)', () => {
       expect(harFile?.text, `network.har exists at ${level}`).toBeTruthy();
       expect(playwright!.text).toContain("import { test, expect } from '@playwright/test';");
       expect(playwright!.text).toContain('page.routeFromHAR("network.har"');
+      if (level === 'L0') {
+        expect(playwright!.text).toContain('.hover();');
+      }
 
       const md = report!.text!;
       reportSizes[level] = md.length;

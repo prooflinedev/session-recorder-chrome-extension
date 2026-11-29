@@ -301,6 +301,7 @@ describe('renderReport', () => {
     const md = renderReport(buildSession());
     expect(md).not.toContain('Reproduction test');
     expect(md).not.toContain('reproduce.spec.ts');
+    expect(md).not.toContain('npx playwright test');
   });
 
   it('omits the API-spec header line when no spec was compiled', () => {

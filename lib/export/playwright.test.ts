@@ -217,12 +217,13 @@ describe('buildPlaywrightScript', () => {
     expect(clickIdx).toBeGreaterThan(passIdx);
   });
 
-  it('sanitizes line terminators in comments across elements, markers, notes and errors', () => {
+  it('sanitizes line terminators in comments across elements, markers, notes, errors and routes', () => {
     const { session, events } = new SessionBuilder()
       .click('Button\r\nwith\nmultiline\u2028text')
       .marker('Line 1\r\nLine 2\nLine 3')
       .note('First line\r\nSecond line')
       .error('Crash in worker\r\nat line 42\u2029')
+      .spaRoute('/checkout\r\n/step2\u2028')
       .build();
 
     const script = buildPlaywrightScript(session, events, { useHar: false });
@@ -230,11 +231,28 @@ describe('buildPlaywrightScript', () => {
     expect(script).toContain('// Marker: "Line 1 Line 2 Line 3"');
     expect(script).toContain('// Note: "First line Second line"');
     expect(script).toContain('//  * Crash in worker at line 42');
+    expect(script).toContain('// Client navigation to /checkout /step2');
     // Ensure no raw line breaks inside comment quotes or comment bodies
     expect(script).not.toMatch(/\/\/ Click "[^"]*[\r\n\u2028\u2029]/);
     expect(script).not.toMatch(/\/\/ Marker: "[^"]*[\r\n\u2028\u2029]/);
     expect(script).not.toMatch(/\/\/ Note: "[^"]*[\r\n\u2028\u2029]/);
     expect(script).not.toMatch(/\/\/  \* Crash in worker[^\n]*[\r\u2028\u2029]/);
+    expect(script).not.toMatch(/\/\/ Client navigation[^\n]*[\r\u2028\u2029]/);
+  });
+
+  it('handles transport failure only without console errors and registers requestfailed listener', () => {
+    const { session, events } = new SessionBuilder()
+      .net('POST', 'https://api.example.com/checkout', {
+        status: 0,
+        failed: true,
+        failureReason: 'net::ERR_CONNECTION_REFUSED',
+      })
+      .build();
+
+    const script = buildPlaywrightScript(session, events, { useHar: false });
+    expect(script).toContain("page.on('requestfailed'");
+    expect(script).toContain('expect(pageErrors.length + consoleErrors.length + failedResponses.length + failedRequests.length).toBeGreaterThan(0);');
+    expect(script).toContain('//  * POST https://api.example.com/checkout -> net::ERR_CONNECTION_REFUSED');
   });
 
   it('normalizes chords, preserves literal plus, and targets elements by descriptor', () => {
@@ -269,7 +287,7 @@ describe('buildCypressScript', () => {
     const script = buildCypressScript(session, events);
     expect(script).toContain("describe(\"Form Validation Bug\", () => {");
     expect(script).toContain('cy.get("button.submit").click();');
-    expect(script).toContain('cy.get("input[name=\\"email\\"]").clear().type("test@example.com");');
+    expect(script).toContain('cy.get("input[name=\\"email\\"]").clear().type("test@example.com", { parseSpecialCharSequences: false });');
     expect(script).toContain('// Note: "Validation did not trigger"');
   });
 

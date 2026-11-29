@@ -128,6 +128,7 @@ async function load(): Promise<void> {
   }
   const assetsMeta: AssetMeta[] = assets.map(({ blob: _b, ...m }) => m);
   loaded = { session, events, assetsMeta, mediaUrls };
+  if (copyTestBtn) copyTestBtn.disabled = false;
   renderLevels();
   render();
 }
