@@ -1,7 +1,7 @@
 import { isDictatedSpeech } from '@/lib/session/events';
 import type { SessionEvent } from '@/lib/session/types';
 
-export const compareIds = (a: string, b: string) => a < b ? -1 : Number(a > b);
+const compareIds = (a: string, b: string) => a < b ? -1 : Number(a > b);
 export const compareEvents = (a: SessionEvent, b: SessionEvent) => a.t - b.t || compareIds(a.id, b.id);
 
 export interface EvidenceEdge {
@@ -43,7 +43,7 @@ function requestMessage(event: Extract<SessionEvent, { type: 'net-request' }>): 
   return `${method} ${endpoint(url)}: ${typeof status === 'number' ? status : 'failed'}`;
 }
 
-export function diagnosticMessage(event: SessionEvent): string | undefined {
+function diagnosticMessage(event: SessionEvent): string | undefined {
   let text: unknown;
   if (event.type === 'error') text = event.payload.message;
   if (event.type === 'console' && ['error', 'warn', 'warning'].includes(event.payload.level)) text = event.payload.text;
@@ -90,6 +90,7 @@ export function buildEvidenceGraph(events: readonly SessionEvent[], sessionId: s
   const { nodes, incoming, outgoing } = graph;
   const scopes = new Map<number, Scope>();
   const requests = new Map<string, EvidenceNode[]>();
+  const ambiguousRequests = new Set<string>();
   const linkedErrors: EvidenceNode[] = [];
 
   function connect(source: EvidenceNode, target: EvidenceNode, relation: EvidenceEdge['relation'], provenance: EvidenceEdge['provenance'], weight: number) {
@@ -99,8 +100,6 @@ export function buildEvidenceGraph(events: readonly SessionEvent[], sessionId: s
     const edge = { sourceId, targetId, relation, provenance, weight };
     const edgesOut = outgoing.get(sourceId);
     const edgesIn = incoming.get(targetId);
-    // Construction emits each typed pair once. Shared edge objects are indexed
-    // in both directions, so traversal needs no reverse scans.
     if (edgesOut) edgesOut.push(edge);
     else outgoing.set(sourceId, [edge]);
     if (edgesIn) edgesIn.push(edge);
@@ -120,11 +119,10 @@ export function buildEvidenceGraph(events: readonly SessionEvent[], sessionId: s
     if (event.type === 'net-request' && event.tabId !== undefined && typeof event.payload.requestId === 'string' && event.payload.requestId) {
       const key = JSON.stringify([event.tabId, event.payload.requestId]);
       const hops = requests.get(key);
-      const previous = hops?.at(-1);
-      if (previous?.event.type === 'net-request' && previous.event.t < event.t &&
-          previous.event.payload.status !== undefined &&
-          [301, 302, 303, 307, 308].includes(previous.event.payload.status)) {
-        connect(previous, node, 'redirect hop', 'recorded', 1);
+      const previous = hops?.at(-1)?.event;
+      if (previous && (previous.type !== 'net-request' || previous.t >= event.t ||
+          ![301, 302, 303, 307, 308].includes(previous.payload.status ?? 0))) {
+        ambiguousRequests.add(key);
       }
       if (hops) hops.push(node);
       else requests.set(key, [node]);
@@ -151,11 +149,19 @@ export function buildEvidenceGraph(events: readonly SessionEvent[], sessionId: s
     if (scope.recentDiagnostics.length > MAX_RECENT_DIAGNOSTICS) scope.recentDiagnostics.shift();
   }
 
+  for (const [key, hops] of requests) {
+    if (ambiguousRequests.has(key)) continue;
+    for (let i = 1; i < hops.length; i++) {
+      connect(hops[i - 1]!, hops[i]!, 'redirect hop', 'recorded', 1);
+    }
+  }
+
   for (const error of linkedErrors) {
     const event = error.event;
     if (event.type !== 'error' || event.tabId === undefined) continue;
-    const hops = requests.get(JSON.stringify([event.tabId, event.payload.linkedRequestId]));
-    if (!hops) continue;
+    const key = JSON.stringify([event.tabId, event.payload.linkedRequestId]);
+    const hops = requests.get(key);
+    if (!hops || ambiguousRequests.has(key)) continue;
     // Choose the latest completed hop at the error time. If none has
     // completed yet, the first completion can be reported after the error.
     let low = 0;
@@ -165,11 +171,7 @@ export function buildEvidenceGraph(events: readonly SessionEvent[], sessionId: s
       if (hops[middle]!.event.t <= event.t) low = middle + 1;
       else high = middle;
     }
-    const target = hops[Math.max(0, low - 1)]!;
-    // Identical hop timestamps give no basis for resolving the error link.
-    const index = Math.max(0, low - 1);
-    if (hops[index - 1]?.event.t === target.event.t || hops[index + 1]?.event.t === target.event.t) continue;
-    connect(error, target, 'linked request', 'recorded', 1);
+    connect(error, hops[Math.max(0, low - 1)]!, 'linked request', 'recorded', 1);
   }
 
   for (const lists of [incoming, outgoing]) {

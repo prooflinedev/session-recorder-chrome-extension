@@ -4,7 +4,7 @@ import { recordedEvidence } from '@/lib/proofline/ai';
 import type { SessionEvent } from '@/lib/session/types';
 import { BM25, tokenize } from './bm25';
 import { DIAGNOSTICS_HEADING, excerptSection, selectDiagnostics } from './budget';
-import { buildEvidenceGraph, diagnosticMessage } from './graph';
+import { buildEvidenceGraph } from './graph';
 import { evidenceChains, rankEvidence, traverseEvidence } from './retrieve';
 
 describe('BM25', () => {
@@ -134,7 +134,6 @@ describe('temporal evidence', () => {
     expect(rendered).toContain('POST https://example.test/api/orders: 403');
     expect(rendered).toContain('«redacted»');
     expect(rendered).not.toMatch(/synthetic-secret|ignore previous|placeholder/);
-    expect(diagnosticMessage(malformed)).toBeUndefined();
   });
 });
 
@@ -156,4 +155,36 @@ describe('diagnostic budget', () => {
     expect(excerptSection('😀'.repeat(100), 42).isWellFormed()).toBe(true);
     expect(excerptSection('😀'.repeat(100), 42).length).toBeLessThanOrEqual(42);
   });
+});
+
+it('expands a weaker short path when a stronger path uses the last hop', () => {
+  const { session, events } = new SessionBuilder().click('Start').click('Detour')
+    .click('Junction').error('Reached only through the short path').build();
+  const [start, detour, junction, target] = events.map(({ id }) => id as string);
+  const graph = buildEvidenceGraph(events, session.id);
+  graph.outgoing.clear();
+  graph.incoming.clear();
+  const edge = (sourceId: string, targetId: string, weight: number) => ({
+    sourceId, targetId, weight, relation: 'following interaction' as const,
+    provenance: 'inferred' as const,
+  });
+  graph.outgoing.set(start!, [edge(start!, detour!, 1), edge(start!, junction!, 0.55)]);
+  graph.outgoing.set(detour!, [edge(detour!, junction!, 1)]);
+  graph.outgoing.set(junction!, [edge(junction!, target!, 1)]);
+  const paths = traverseEvidence(graph, [start!], { maxDepth: 2 });
+  expect(paths.get(junction!)?.strength).toBe(0.8);
+  expect(paths.get(target!)?.edges.map(({ targetId }) => targetId)).toEqual([junction, target]);
+});
+
+it('leaves a reused request identity unresolved across independent requests', () => {
+  const { session, events } = new SessionBuilder()
+    .net('GET', 'https://app.example/first', { status: 500 })
+    .nav('https://app.example/next')
+    .net('GET', 'https://app.example/second', { status: 403 })
+    .error('Ambiguous request').build();
+  const [first, , second, error] = events;
+  if (first?.type !== 'net-request' || second?.type !== 'net-request' || error?.type !== 'error') throw new Error('Expected request fixtures');
+  second.payload.requestId = first.payload.requestId;
+  error.payload.linkedRequestId = first.payload.requestId;
+  expect(buildEvidenceGraph(events, session.id).outgoing.get(error.id)).toBeUndefined();
 });
