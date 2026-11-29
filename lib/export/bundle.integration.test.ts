@@ -107,10 +107,13 @@ describe('export pipeline (integration)', () => {
       const report = files.find((f) => f.path === 'report.md');
       const sessionJson = files.find((f) => f.path === 'session.json');
       const playwright = files.find((f) => f.path === 'reproduce.spec.ts');
+      const harFile = files.find((f) => f.path === 'network.har');
       expect(report?.text, `report.md exists at ${level}`).toBeTruthy();
       expect(sessionJson?.text, `session.json exists at ${level}`).toBeTruthy();
       expect(playwright?.text, `reproduce.spec.ts exists at ${level}`).toBeTruthy();
+      expect(harFile?.text, `network.har exists at ${level}`).toBeTruthy();
       expect(playwright!.text).toContain("import { test, expect } from '@playwright/test';");
+      expect(playwright!.text).toContain('page.routeFromHAR("network.har"');
 
       const md = report!.text!;
       reportSizes[level] = md.length;
@@ -130,6 +133,7 @@ describe('export pipeline (integration)', () => {
       const keys = Object.keys(unzipped);
       expect(keys.some((k) => k === `session-${level}/report.md`), `${level} zip has report.md`).toBe(true);
       expect(keys.some((k) => k === `session-${level}/reproduce.spec.ts`), `${level} zip has reproduce.spec.ts`).toBe(true);
+      expect(keys.some((k) => k === `session-${level}/network.har`), `${level} zip has network.har`).toBe(true);
     }
 
     // Verbosity should reduce size monotonically (L0 >= L1 >= L2 >= L3).

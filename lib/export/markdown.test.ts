@@ -284,6 +284,21 @@ describe('renderReport', () => {
     expect(md).toContain('npx playwright test reproduce.spec.ts');
   });
 
+  it('renders custom Playwright reproduction test path in header', () => {
+    const md = renderReport({
+      ...buildSession(),
+      playwright: { path: 'tests/e2e/bug-repro.spec.ts' },
+    });
+    expect(md).toContain('**Reproduction test:** `tests/e2e/bug-repro.spec.ts`');
+    expect(md).toContain('npx playwright test tests/e2e/bug-repro.spec.ts');
+  });
+
+  it('omits the Playwright reproduction test line when absent', () => {
+    const md = renderReport(buildSession());
+    expect(md).not.toContain('Reproduction test');
+    expect(md).not.toContain('reproduce.spec.ts');
+  });
+
   it('omits the API-spec header line when no spec was compiled', () => {
     const md = renderReport(buildSession());
     expect(md).not.toContain('API spec');

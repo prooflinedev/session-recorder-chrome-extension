@@ -150,6 +150,64 @@ describe('buildPlaywrightScript', () => {
     const script = buildPlaywrightScript(session, events, { useHar: false });
     expect(script).toContain("await expect(page).toHaveURL(");
   });
+
+  it('omits routeFromHAR when useHar is false even with network events', () => {
+    const { session, events } = new SessionBuilder()
+      .nav('https://example.com')
+      .net('GET', 'https://api.example.com/items', { status: 200 })
+      .build();
+
+    const script = buildPlaywrightScript(session, events, { useHar: false });
+    expect(script).not.toContain('routeFromHAR');
+    expect(script).toContain('await page.goto("https://example.com");');
+  });
+
+  it('preserves chronological execution order across interactions', () => {
+    const { session, events } = new SessionBuilder()
+      .nav('https://example.com/login')
+      .input('username', 'alice')
+      .input('password', 'secret123')
+      .click('Log In')
+      .build();
+
+    const script = buildPlaywrightScript(session, events, { useHar: false });
+    const gotoIdx = script.indexOf('page.goto("https://example.com/login")');
+    const userIdx = script.indexOf('.fill("alice")');
+    const passIdx = script.indexOf('.fill("secret123")');
+    const clickIdx = script.indexOf('.click()');
+
+    expect(gotoIdx).toBeGreaterThan(-1);
+    expect(userIdx).toBeGreaterThan(gotoIdx);
+    expect(passIdx).toBeGreaterThan(userIdx);
+    expect(clickIdx).toBeGreaterThan(passIdx);
+  });
+
+  it('sanitizes line terminators in comments to prevent syntax injection', () => {
+    const { session, events } = new SessionBuilder()
+      .marker('Line 1\r\nLine 2\nLine 3')
+      .note('First line\r\nSecond line')
+      .build();
+
+    const script = buildPlaywrightScript(session, events, { useHar: false });
+    expect(script).toContain('// Marker: "Line 1 Line 2 Line 3"');
+    expect(script).toContain('// Note: "First line Second line"');
+    // Ensure no raw line breaks inside comment quotes
+    expect(script).not.toMatch(/\/\/ Marker: "[^"]*[\r\n]/);
+    expect(script).not.toMatch(/\/\/ Note: "[^"]*[\r\n]/);
+  });
+
+  it('deduplicates chord modifiers when key already includes modifier token', () => {
+    const { session, events } = new SessionBuilder()
+      .key('Ctrl+K', ['Control'])
+      .key('s', ['Meta'])
+      .build();
+
+    const script = buildPlaywrightScript(session, events, { useHar: false });
+    // Should NOT produce Control+Ctrl+K
+    expect(script).not.toContain('Control+Ctrl+K');
+    expect(script).toContain('press("Ctrl+K")');
+    expect(script).toContain('press("Meta+s")');
+  });
 });
 
 describe('buildCypressScript', () => {

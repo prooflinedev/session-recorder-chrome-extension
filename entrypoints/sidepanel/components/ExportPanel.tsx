@@ -63,12 +63,17 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
   const [includeHtml, setIncludeHtml] = useState(false);
   const [copiedTest, setCopiedTest] = useState(false);
 
+  useEffect(() => {
+    setCopiedTest(false);
+  }, [sessionId]);
+
   const onCopyPlaywright = async () => {
+    const targetSessionId = sessionId;
     try {
-      const session = await getSession(sessionId);
+      const session = await getSession(targetSessionId);
       if (!session) return;
-      const events = await getEvents(sessionId);
-      const script = buildPlaywrightScript(session, events);
+      const events = await getEvents(targetSessionId);
+      const script = buildPlaywrightScript(session, events, { useHar: false });
       await navigator.clipboard.writeText(script);
       setCopiedTest(true);
       setTimeout(() => setCopiedTest(false), 2000);

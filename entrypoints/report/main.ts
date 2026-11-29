@@ -550,26 +550,29 @@ downloadBtn.addEventListener('click', async () => {
   }
 });
 
+const RESTING_COPY_LABEL = 'Copy Playwright test';
+let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
 copyTestBtn?.addEventListener('click', async () => {
   if (!sessionId || !copyTestBtn) return;
-  const original = copyTestBtn.textContent;
+  if (copyTimer !== undefined) clearTimeout(copyTimer);
   try {
     const [session, events] = await Promise.all([
       getSession(sessionId),
       getEvents(sessionId),
     ]);
     if (!session) return;
-    const script = buildPlaywrightScript(session, events);
+    const script = buildPlaywrightScript(session, events, { useHar: false });
     await navigator.clipboard.writeText(script);
     copyTestBtn.textContent = 'Copied test!';
-    setTimeout(() => {
-      copyTestBtn.textContent = original;
+    copyTimer = setTimeout(() => {
+      copyTestBtn.textContent = RESTING_COPY_LABEL;
     }, 2000);
   } catch (err) {
     console.error('Failed to copy Playwright script', err);
     copyTestBtn.textContent = 'Copy failed';
-    setTimeout(() => {
-      copyTestBtn.textContent = original;
+    copyTimer = setTimeout(() => {
+      copyTestBtn.textContent = RESTING_COPY_LABEL;
     }, 2000);
   }
 });

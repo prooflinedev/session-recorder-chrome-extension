@@ -125,14 +125,18 @@ export function formatCypressSelector(desc?: ElementDescriptor): {
   return { method: 'get', arg: desc.tag || 'body' };
 }
 
+function sanitizeComment(text: string): string {
+  return text.replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
+}
+
 function describeElement(desc?: ElementDescriptor): string {
   if (!desc) return 'element';
-  if (desc.text) return `"${desc.text}"`;
-  if (desc.ariaLabel) return `"${desc.ariaLabel}"`;
-  if (desc.name) return `[name="${desc.name}"]`;
-  if (desc.id) return `#${desc.id}`;
-  if (desc.selector) return desc.selector;
-  return desc.tag || 'element';
+  if (desc.text) return `"${sanitizeComment(desc.text)}"`;
+  if (desc.ariaLabel) return `"${sanitizeComment(desc.ariaLabel)}"`;
+  if (desc.name) return `[name="${sanitizeComment(desc.name)}"]`;
+  if (desc.id) return `#${sanitizeComment(desc.id)}`;
+  if (desc.selector) return sanitizeComment(desc.selector);
+  return sanitizeComment(desc.tag || 'element');
 }
 
 function mapModifierKey(mod: string): string {
@@ -304,11 +308,16 @@ export function buildPlaywrightScript(
       case 'key': {
         const { key, modifiers, descriptor } = e.payload;
         if (key) {
-          let chord = key;
-          if (modifiers && modifiers.length > 0) {
-            const mods = modifiers.map(mapModifierKey);
-            chord = [...mods, key].join('+');
-          }
+          const lowerKey = key.toLowerCase();
+          const existingMods = new Set(
+            (key.match(/\b(ctrl|control|meta|shift|alt|cmd|command)\b/gi) || []).map((m) =>
+              mapModifierKey(m).toLowerCase(),
+            ),
+          );
+          const extraMods = (modifiers || [])
+            .map(mapModifierKey)
+            .filter((m) => !existingMods.has(m.toLowerCase()) && !lowerKey.includes(m.toLowerCase()));
+          const chord = extraMods.length > 0 ? [...extraMods, key].join('+') : key;
 
           if (descriptor && descriptor.selector) {
             const locator = formatPlaywrightLocator(descriptor, 'page');
@@ -348,21 +357,25 @@ export function buildPlaywrightScript(
       }
 
       case 'marker': {
-        const markerName = e.payload.name || (e.payload as { label?: string }).label || 'Bug checkpoint';
+        const markerName = sanitizeComment(
+          e.payload.name || (e.payload as { label?: string }).label || 'Bug checkpoint',
+        );
         lines.push(`    // Marker: ${JSON.stringify(markerName)}`);
         break;
       }
 
       case 'note': {
-        lines.push(`    // Note: ${JSON.stringify(e.payload.text)}`);
+        lines.push(`    // Note: ${JSON.stringify(sanitizeComment(e.payload.text))}`);
         break;
       }
 
       case 'annotation': {
-        const shapeText = e.payload.shapes
-          .map((s) => s.text)
-          .filter(Boolean)
-          .join(', ');
+        const shapeText = sanitizeComment(
+          e.payload.shapes
+            .map((s) => s.text)
+            .filter(Boolean)
+            .join(', '),
+        );
         const label = shapeText
           ? `Annotation: ${JSON.stringify(shapeText)}`
           : 'Annotation markup on screen';
