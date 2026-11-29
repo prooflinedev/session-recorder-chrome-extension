@@ -40,21 +40,27 @@ try {
   process.exit(2);
 }
 
-const visibleEvents = session.events.map((e, i) => {
-  if (typeof e.id !== 'string' || typeof e.t !== 'number') {
-    console.error(`session.json event ${i} needs a string id and numeric t`);
-    process.exit(2);
-  }
-  const out = { id: e.id, t: e.t };
-  if (typeof e.type === 'string') out.type = e.type;
-  const tStart = e.payload?.tStart;
-  if (typeof tStart === 'number') out.tStart = tStart;
-  return out;
-});
+const { verifyCitations, CitationInputError } = await import(
+  new URL('lib/export/citations.ts', ROOT).href
+);
 
-const { verifyCitations } = await import(new URL('lib/export/citations.ts', ROOT).href);
 let result;
 try {
+  const visibleEvents = session.events.map((e, i) => {
+    if (e === null || typeof e !== 'object' || Array.isArray(e)) {
+      throw new CitationInputError(`session.json event ${i} must be a non-null object`);
+    }
+    if (typeof e.id !== 'string' || typeof e.t !== 'number') {
+      throw new CitationInputError(`session.json event ${i} needs a string id and numeric t`);
+    }
+    const out = { id: e.id, t: e.t };
+    if (typeof e.type === 'string') out.type = e.type;
+    const tStart = e.payload?.tStart;
+    if (typeof tStart === 'number') out.tStart = tStart;
+    // renderReport drops dictated voice; forward the flag so the verifier can too.
+    if (e.payload?.dictation === true) out.dictation = true;
+    return out;
+  });
   result = verifyCitations({ report, visibleEvents });
 } catch (e) {
   // Input rejection is exit 2, never confused with a finding's exit 1.

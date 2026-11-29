@@ -32,6 +32,9 @@ export interface CitationEvent {
   tStart?: number; // voice group anchors here instead of t
   // Both voice and video carry tStart, but only voice-segment runs are grouped.
   type?: string;
+  // renderReport drops dictated voice (its text lives in the annotation), so it
+  // must not produce a clock here either. Mirrors isDictatedSpeech in events.ts.
+  dictation?: boolean;
 }
 
 export interface VerifyCitationsInput {
@@ -108,15 +111,31 @@ export function extractClocks(report: string): string[] {
   return [...found];
 }
 
+/** Mirror of renderReport.sortedEvents: dictated speech is never clocked. */
+function isDictated(e: CitationEvent): boolean {
+  return e.type === 'voice-segment' && e.dictation === true;
+}
+
 /**
  * renderReport emits ONE line for a run of >=2 consecutive voice-segment
- * events, stamped from the first member's tStart. Only that leader anchors a
- * clock; other members have no rendered line. A singleton voice renders at its
- * e.t. Video segments also carry tStart but render at e.t, so they are never
- * grouped here.
+ * events, grouped by type alone and stamped from the first member's
+ * `tStart ?? t`. Only that leader anchors a clock; other members have no
+ * rendered line even if they carry their own tStart. A singleton voice renders
+ * at its e.t. Video segments also carry tStart but render at e.t, so they are
+ * never grouped here.
  */
 function isVoice(e: CitationEvent): boolean {
-  return e.type === 'voice-segment' && e.tStart !== undefined;
+  return e.type === 'voice-segment';
+}
+
+/**
+ * Clock order for run detection; copy so callers' arrays are never mutated.
+ * Sort by t alone: renderReport does the same and relies on JS stable sort to
+ * preserve stored order for equal t. An id tie-break here would pick a
+ * different voice-run leader than the renderer at equal timestamps.
+ */
+function sortedCopy(events: readonly CitationEvent[]): CitationEvent[] {
+  return [...events].sort((a, b) => a.t - b.t);
 }
 
 function voiceClockPlan(
@@ -160,9 +179,12 @@ function validateEvent(e: CitationEvent): void {
 function indexByClock(
   events: readonly CitationEvent[],
 ): ReadonlyMap<string, readonly string[]> {
-  const { leaders, hidden } = voiceClockPlan(events);
+  // renderReport sorts by t before grouping; do the same (on a copy) so voice
+  // runs and their leader clocks match the rendered order.
+  const sorted = sortedCopy(events);
+  const { leaders, hidden } = voiceClockPlan(sorted);
   const acc = new Map<string, string[]>();
-  for (const e of events) {
+  for (const e of sorted) {
     if (hidden.has(e.id)) continue; // no clock line rendered for this member
     const key = clockOf(e, leaders);
     const bucket = acc.get(key);
@@ -178,12 +200,18 @@ function indexByClock(
 /** Verify every distinct clock cited in a report against the visible events. */
 export function verifyCitations(input: VerifyCitationsInput): VerificationResult {
   const clocks = extractClocks(input.report);
-  const all = input.allEvents ?? input.visibleEvents;
-  for (const e of input.visibleEvents) validateEvent(e);
-  for (const e of all) validateEvent(e);
+  // Only the events renderReport actually clocks may vote on a citation.
+  // Dictated voice is dropped there, so exclude it from both the visible and
+  // full-stream candidate sets (the CLI forwards every stored event to us).
+  const visibleInput = input.visibleEvents.filter((e) => !isDictated(e));
+  const allInput = (input.allEvents ?? input.visibleEvents).filter(
+    (e) => !isDictated(e),
+  );
+  for (const e of visibleInput) validateEvent(e);
+  for (const e of allInput) validateEvent(e);
 
-  const visible = indexByClock(input.visibleEvents);
-  const full = indexByClock(all);
+  const visible = indexByClock(visibleInput);
+  const full = indexByClock(allInput);
 
   const citations: CitationResult[] = clocks.map((clock) => {
     const hits = visible.get(clock) ?? [];
