@@ -275,22 +275,26 @@ describe('renderReport', () => {
     expect(md).toContain('3 endpoint(s)');
   });
 
-  it('mentions the Playwright reproduction test in the header when present', () => {
+  it('mentions the Playwright reproduction test in the header when present before tabs', () => {
     const md = renderReport({
       ...buildSession(),
       playwright: { path: 'reproduce.spec.ts' },
     });
-    expect(md).toContain('**Reproduction test:** `reproduce.spec.ts`');
-    expect(md).toContain('npx playwright test reproduce.spec.ts');
+    const tabsIdx = md.indexOf('### Tabs');
+    const reproIdx = md.indexOf('- **Reproduction test:** `reproduce.spec.ts` (run with `npx playwright test reproduce.spec.ts`)');
+    expect(reproIdx).toBeGreaterThan(-1);
+    expect(tabsIdx).toBeGreaterThan(reproIdx);
   });
 
-  it('renders custom Playwright reproduction test path in header', () => {
+  it('quotes paths with spaces in the header reproduction command before tabs', () => {
     const md = renderReport({
       ...buildSession(),
-      playwright: { path: 'tests/e2e/bug-repro.spec.ts' },
+      playwright: { path: 'tests/e2e/bug repro.spec.ts' },
     });
-    expect(md).toContain('**Reproduction test:** `tests/e2e/bug-repro.spec.ts`');
-    expect(md).toContain('npx playwright test tests/e2e/bug-repro.spec.ts');
+    const tabsIdx = md.indexOf('### Tabs');
+    const reproIdx = md.indexOf('- **Reproduction test:** `tests/e2e/bug repro.spec.ts` (run with `npx playwright test "tests/e2e/bug repro.spec.ts"`)');
+    expect(reproIdx).toBeGreaterThan(-1);
+    expect(tabsIdx).toBeGreaterThan(reproIdx);
   });
 
   it('omits the Playwright reproduction test line when absent', () => {

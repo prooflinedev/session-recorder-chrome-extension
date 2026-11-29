@@ -148,6 +148,21 @@ describe('export pipeline (integration)', () => {
     expect(estimates.length).toBe(4);
     expect(estimates[0]!.tokens).toBeGreaterThanOrEqual(estimates[3]!.tokens);
   });
+
+  it('omits network.har and HAR routing in reproduce.spec.ts when session has no network traffic', async () => {
+    const { session, events, assets } = new SessionBuilder({ name: 'Offline UI session' })
+      .nav('https://app.example.com', 'App')
+      .click('Increment')
+      .build();
+
+    const files = await buildBundle({ session, events, assets, level: 'L1' });
+    const harFile = files.find((f) => f.path === 'network.har');
+    const playwright = files.find((f) => f.path === 'reproduce.spec.ts');
+
+    expect(harFile).toBeUndefined();
+    expect(playwright?.text).toBeTruthy();
+    expect(playwright!.text).not.toContain('routeFromHAR');
+  });
 });
 
 describe('export pipeline OpenAPI compilation (captureApiSpec)', () => {

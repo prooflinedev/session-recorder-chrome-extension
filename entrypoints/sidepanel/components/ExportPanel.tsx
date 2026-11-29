@@ -8,7 +8,7 @@
  * can be re-exported at any level after the fact.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   getAssets,
   getAssetsMeta,
@@ -61,24 +61,50 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
   const [phase, setPhase] = useState('');
   const [buildError, setBuildError] = useState<string | undefined>();
   const [includeHtml, setIncludeHtml] = useState(false);
-  const [copiedTest, setCopiedTest] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const [copying, setCopying] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
-    setCopiedTest(false);
+    if (copyTimerRef.current !== undefined) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = undefined;
+    }
+    setCopyStatus('idle');
+    setCopying(false);
   }, [sessionId]);
 
+  const scheduleReset = () => {
+    if (copyTimerRef.current !== undefined) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      setCopyStatus('idle');
+    }, 2000);
+  };
+
   const onCopyPlaywright = async () => {
+    if (copying || !sessionId) return;
+    setCopying(true);
     const targetSessionId = sessionId;
     try {
       const session = await getSession(targetSessionId);
-      if (!session) return;
+      if (!session) {
+        setCopyStatus('error');
+        scheduleReset();
+        return;
+      }
       const events = await getEvents(targetSessionId);
       const script = buildPlaywrightScript(session, events, { useHar: false });
       await navigator.clipboard.writeText(script);
-      setCopiedTest(true);
-      setTimeout(() => setCopiedTest(false), 2000);
+      setCopyStatus('copied');
+      scheduleReset();
     } catch (err) {
       console.error('Failed to copy Playwright script', err);
+      setCopyStatus('error');
+      scheduleReset();
+    } finally {
+      setCopying(false);
     }
   };
 
@@ -272,9 +298,13 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
         type="button"
         className="btn export__copy-test"
         onClick={() => void onCopyPlaywright()}
-        disabled={!estimates}
+        disabled={copying || !sessionId}
       >
-        {copiedTest ? 'Copied Playwright test!' : 'Copy Playwright test'}
+        {copyStatus === 'copied'
+          ? 'Copied Playwright test!'
+          : copyStatus === 'error'
+          ? 'Copy failed'
+          : 'Copy Playwright test'}
       </button>
 
       <button type="button" className="btn export__share" onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL(`/share.html?session=${encodeURIComponent(sessionId)}&level=${level}`) })}>

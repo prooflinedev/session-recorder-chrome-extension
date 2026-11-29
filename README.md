@@ -61,7 +61,7 @@ Export a ZIP, unzip it, and give `report.md` to Claude Code, Codex, Cursor, Chat
 
 Choose Full, Standard, Compact or Minimal when exporting. The estimate helps you fit the report into a model's context; trimming is deterministic and does not call an LLM. You can export the same local session at another level later.
 
-When the recording captured user interactions, the ZIP export includes an automated Playwright reproduction test `reproduce.spec.ts` (and `network.har` when network traffic was captured). Run `npx playwright test reproduce.spec.ts` (install with `npm i -D @playwright/test && npx playwright install chromium` if Playwright is not yet installed in the target workspace) to replay user interactions and mocked network responses headlessly, or copy the test script directly from the report viewer and export panel. Import `network.har` in the Chrome DevTools Network panel, Charles, or Fiddler.
+The ZIP export includes an automated Playwright reproduction test `reproduce.spec.ts` (and `network.har` when network traffic was captured). Run `npx playwright test reproduce.spec.ts` (install with `npm i -D @playwright/test && npx playwright install chromium` if Playwright is not yet installed in the target workspace) to replay user interactions and mocked network responses headlessly, or copy the test script directly from the report viewer and export panel. Import `network.har` in the Chrome DevTools Network panel, Charles, or Fiddler.
 
 [Report format and suggested prompt](docs/report-format.md)
 

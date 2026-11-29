@@ -51,6 +51,14 @@ const STANDARD_ARIA_ROLES = new Set([
   'option',
 ]);
 
+function escapeCssIdentifier(value: string): string {
+  return value.replace(/([!"#$%&'()*+,.\/:;<=>?@[\\\]^`{|}~])/g, '\\$1');
+}
+
+function escapeCssAttributeValue(value: string): string {
+  return value.replace(/(["\\])/g, '\\$1');
+}
+
 /**
  * Resolves an ElementDescriptor into an idiomatic Playwright locator expression.
  */
@@ -70,7 +78,7 @@ export function formatPlaywrightLocator(
 
   // 2. ID selector
   if (desc.id) {
-    return `${pageVar}.locator(${JSON.stringify(`#${desc.id}`)})`;
+    return `${pageVar}.locator(${JSON.stringify(`#${escapeCssIdentifier(desc.id)}`)})`;
   }
 
   // 3. Accessible role with accessible text
@@ -85,7 +93,7 @@ export function formatPlaywrightLocator(
 
   // 5. Name attribute
   if (desc.name) {
-    return `${pageVar}.locator(${JSON.stringify(`[name="${desc.name}"]`)})`;
+    return `${pageVar}.locator(${JSON.stringify(`[name="${escapeCssAttributeValue(desc.name)}"]`)})`;
   }
 
   // 6. Extracted CSS selector
@@ -117,10 +125,10 @@ export function formatCypressSelector(desc?: ElementDescriptor): {
   arg: string;
 } {
   if (!desc) return { method: 'get', arg: 'body' };
-  if (desc.id) return { method: 'get', arg: `#${desc.id}` };
+  if (desc.id) return { method: 'get', arg: `#${escapeCssIdentifier(desc.id)}` };
   if (desc.selector) return { method: 'get', arg: desc.selector };
-  if (desc.name) return { method: 'get', arg: `[name="${desc.name}"]` };
-  if (desc.ariaLabel) return { method: 'get', arg: `[aria-label="${desc.ariaLabel}"]` };
+  if (desc.name) return { method: 'get', arg: `[name="${escapeCssAttributeValue(desc.name)}"]` };
+  if (desc.ariaLabel) return { method: 'get', arg: `[aria-label="${escapeCssAttributeValue(desc.ariaLabel)}"]` };
   if (desc.text) return { method: 'contains', arg: desc.text };
   return { method: 'get', arg: desc.tag || 'body' };
 }
@@ -139,13 +147,25 @@ function describeElement(desc?: ElementDescriptor): string {
   return sanitizeComment(desc.tag || 'element');
 }
 
-function mapModifierKey(mod: string): string {
-  const lower = mod.toLowerCase();
+function normalizeKeyToken(token: string): string {
+  const lower = token.toLowerCase();
   if (lower === 'ctrl' || lower === 'control') return 'Control';
   if (lower === 'meta' || lower === 'cmd' || lower === 'command') return 'Meta';
   if (lower === 'alt' || lower === 'option') return 'Alt';
   if (lower === 'shift') return 'Shift';
-  return mod;
+  return token;
+}
+
+function normalizeChord(key: string, modifiers?: string[]): string {
+  const rawParts = key.split('+').map((p) => p.trim()).filter(Boolean);
+  const normalizedParts = rawParts.map(normalizeKeyToken);
+  const lastKey = normalizedParts.pop() || '';
+  const existingMods = new Set(normalizedParts.map((p) => p.toLowerCase()));
+  const extraMods = (modifiers || [])
+    .map(normalizeKeyToken)
+    .filter((m) => !existingMods.has(m.toLowerCase()) && m.toLowerCase() !== lastKey.toLowerCase());
+  const allMods = [...normalizedParts, ...extraMods];
+  return allMods.length > 0 ? `${allMods.join('+')}+${lastKey}` : lastKey;
 }
 
 /**
@@ -211,13 +231,17 @@ export function buildPlaywrightScript(
 
   // Error listeners
   if (includeAssertions) {
-    lines.push('    // Diagnostic listeners to capture console errors and unhandled exceptions');
+    lines.push('    // Diagnostic listeners to capture console errors, unhandled exceptions, and failed responses');
     lines.push('    const consoleErrors: string[] = [];');
     lines.push("    page.on('console', (msg) => {");
     lines.push("      if (msg.type() === 'error') consoleErrors.push(msg.text());");
     lines.push('    });');
     lines.push('    const pageErrors: Error[] = [];');
     lines.push("    page.on('pageerror', (err) => pageErrors.push(err));");
+    lines.push('    const failedResponses: number[] = [];');
+    lines.push("    page.on('response', (res) => {");
+    lines.push('      if (res.status() >= 400) failedResponses.push(res.status());');
+    lines.push('    });');
     lines.push('');
   }
 
@@ -276,7 +300,7 @@ export function buildPlaywrightScript(
         }
 
         if (e.payload.modifiers && e.payload.modifiers.length > 0) {
-          const mods = e.payload.modifiers.map(mapModifierKey);
+          const mods = e.payload.modifiers.map(normalizeKeyToken);
           opts.push(`modifiers: [${mods.map((m) => JSON.stringify(m)).join(', ')}]`);
         }
 
@@ -289,10 +313,14 @@ export function buildPlaywrightScript(
       case 'input': {
         const desc = e.payload.descriptor;
         const locator = formatPlaywrightLocator(desc, 'page');
-        const isCheckbox = e.payload.inputType === 'checkbox' || e.payload.inputType === 'radio';
+        const isCheckbox = e.payload.inputType === 'checkbox';
+        const isRadio = e.payload.inputType === 'radio';
 
-        if (isCheckbox) {
-          const checked = e.payload.value === 'true' || e.payload.value === 'on';
+        if (isRadio) {
+          lines.push(`    // Select radio ${describeElement(desc)}`);
+          lines.push(`    await ${locator}.check();`);
+        } else if (isCheckbox) {
+          const checked = e.payload.value === 'true';
           lines.push(`    // ${checked ? 'Check' : 'Uncheck'} ${describeElement(desc)}`);
           lines.push(`    await ${locator}.${checked ? 'check' : 'uncheck'}();`);
         } else if (e.payload.redacted) {
@@ -308,17 +336,7 @@ export function buildPlaywrightScript(
       case 'key': {
         const { key, modifiers, descriptor } = e.payload;
         if (key) {
-          const lowerKey = key.toLowerCase();
-          const existingMods = new Set(
-            (key.match(/\b(ctrl|control|meta|shift|alt|cmd|command)\b/gi) || []).map((m) =>
-              mapModifierKey(m).toLowerCase(),
-            ),
-          );
-          const extraMods = (modifiers || [])
-            .map(mapModifierKey)
-            .filter((m) => !existingMods.has(m.toLowerCase()) && !lowerKey.includes(m.toLowerCase()));
-          const chord = extraMods.length > 0 ? [...extraMods, key].join('+') : key;
-
+          const chord = normalizeChord(key, modifiers);
           if (descriptor && descriptor.selector) {
             const locator = formatPlaywrightLocator(descriptor, 'page');
             lines.push(`    await ${locator}.press(${JSON.stringify(chord)});`);
@@ -351,7 +369,7 @@ export function buildPlaywrightScript(
 
       case 'text-select': {
         if (!e.payload.cleared && e.payload.text) {
-          lines.push(`    // Highlighted text: "${e.payload.text.replace(/\n/g, ' ')}"`);
+          lines.push(`    // Highlighted text: "${sanitizeComment(e.payload.text)}"`);
         }
         break;
       }
@@ -396,12 +414,15 @@ export function buildPlaywrightScript(
       lines.push('    // Recorded error signatures:');
       const uniqueErrors = Array.from(new Set(capturedErrors)).slice(0, 5);
       for (const err of uniqueErrors) {
-        lines.push(`    //  * ${err.replace(/\n/g, ' ')}`);
+        lines.push(`    //  * ${sanitizeComment(err)}`);
       }
-      lines.push('    expect(pageErrors.length + consoleErrors.length).toBeGreaterThan(0);');
+      lines.push('    expect(pageErrors.length + consoleErrors.length + failedResponses.length).toBeGreaterThan(0);');
     } else {
       lines.push('    // Completed session reproduction without unhandled errors');
-      lines.push(`    await expect(page).toHaveURL(${JSON.stringify(currentUrl || session.initialUrl)});`);
+      const expectedUrl = currentUrl || session.initialUrl;
+      if (expectedUrl) {
+        lines.push(`    await expect(page).toHaveURL(${JSON.stringify(expectedUrl)});`);
+      }
     }
   }
 
@@ -431,6 +452,7 @@ export function buildCypressScript(
   lines.push(`  it(${JSON.stringify(testTitle)}, () => {`);
   lines.push(`    cy.viewport(${viewport.width}, ${viewport.height});`);
 
+  let visitedUrl = session.initialUrl;
   if (session.initialUrl) {
     lines.push(`    cy.visit(${JSON.stringify(session.initialUrl)});`);
   }
@@ -440,8 +462,9 @@ export function buildCypressScript(
   for (const e of cleanedEvents) {
     switch (e.type) {
       case 'nav': {
-        if (e.payload.url) {
+        if (e.payload.url && e.payload.url !== visitedUrl) {
           lines.push(`    cy.visit(${JSON.stringify(e.payload.url)});`);
+          visitedUrl = e.payload.url;
         }
         break;
       }
@@ -459,11 +482,18 @@ export function buildCypressScript(
       case 'input': {
         const { method, arg } = formatCypressSelector(e.payload.descriptor);
         const sel = method === 'contains' ? `cy.contains(${JSON.stringify(arg)})` : `cy.get(${JSON.stringify(arg)})`;
-        if (e.payload.inputType === 'checkbox' || e.payload.inputType === 'radio') {
-          const checked = e.payload.value === 'true' || e.payload.value === 'on';
+        const isCheckbox = e.payload.inputType === 'checkbox';
+        const isRadio = e.payload.inputType === 'radio';
+
+        if (isRadio) {
+          lines.push(`    ${sel}.check();`);
+        } else if (isCheckbox) {
+          const checked = e.payload.value === 'true';
           lines.push(`    ${sel}.${checked ? 'check' : 'uncheck'}();`);
         } else if (e.payload.redacted) {
           lines.push(`    ${sel}.clear().type('«redacted»');`);
+        } else if (!e.payload.value) {
+          lines.push(`    ${sel}.clear();`);
         } else {
           lines.push(`    ${sel}.clear().type(${JSON.stringify(e.payload.value)});`);
         }
@@ -471,13 +501,15 @@ export function buildCypressScript(
       }
 
       case 'marker': {
-        const markerName = e.payload.name || (e.payload as { label?: string }).label || 'Checkpoint';
+        const markerName = sanitizeComment(
+          e.payload.name || (e.payload as { label?: string }).label || 'Checkpoint',
+        );
         lines.push(`    // Marker: ${JSON.stringify(markerName)}`);
         break;
       }
 
       case 'note': {
-        lines.push(`    // Note: ${JSON.stringify(e.payload.text)}`);
+        lines.push(`    // Note: ${JSON.stringify(sanitizeComment(e.payload.text))}`);
         break;
       }
 

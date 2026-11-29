@@ -156,8 +156,11 @@ function renderHeader(
     );
   }
   if (input.playwright) {
+    const cmdPath = input.playwright.path.includes(' ')
+      ? `"${input.playwright.path}"`
+      : input.playwright.path;
     lines.push(
-      `- **Reproduction test:** \`${input.playwright.path}\` (run with \`npx playwright test ${input.playwright.path}\`)`,
+      `- **Reproduction test:** \`${input.playwright.path}\` (run with \`npx playwright test ${cmdPath}\`)`,
     );
   }
   lines.push('');

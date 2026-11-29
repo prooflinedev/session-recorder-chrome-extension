@@ -117,7 +117,19 @@ describe('buildPlaywrightScript', () => {
     expect(script).toContain("await page.keyboard.press(\"Enter\");");
     expect(script).toContain("// Marker: \"Checkout button clicked\"");
     expect(script).toContain("// Note: \"The application crashed after submitting coupon\"");
-    expect(script).toContain("expect(pageErrors.length + consoleErrors.length).toBeGreaterThan(0);");
+    expect(script).toContain("expect(pageErrors.length + consoleErrors.length + failedResponses.length).toBeGreaterThan(0);");
+
+    const gotoIdx = script.indexOf('page.goto("https://shop.example.com/cart")');
+    const clickIdx = script.indexOf('Apply Promo');
+    const fillIdx = script.indexOf('DISCOUNT20');
+    const keyIdx = script.indexOf('Enter');
+    const assertIdx = script.indexOf('expect(pageErrors.length');
+
+    expect(gotoIdx).toBeGreaterThan(-1);
+    expect(clickIdx).toBeGreaterThan(gotoIdx);
+    expect(fillIdx).toBeGreaterThan(clickIdx);
+    expect(keyIdx).toBeGreaterThan(fillIdx);
+    expect(assertIdx).toBeGreaterThan(keyIdx);
   });
 
   it('handles clicks with modifier keys and right-click', () => {
@@ -134,21 +146,34 @@ describe('buildPlaywrightScript', () => {
   it('handles checkbox inputs and redacted values', () => {
     const { session, events } = new SessionBuilder()
       .input('agree', 'true', { inputType: 'checkbox' })
+      .input('disagree', 'false', { inputType: 'checkbox' })
+      .input('plan', 'pro', { inputType: 'radio' })
       .input('password', 'secret123', { redacted: true })
       .build();
 
     const script = buildPlaywrightScript(session, events, { useHar: false });
     expect(script).toContain('.check();');
+    expect(script).toContain('.uncheck();');
     expect(script).toContain("fill('«redacted»')");
   });
 
-  it('asserts URL when no errors occurred during recording', () => {
+  it('asserts URL when no errors occurred during recording and URL is present', () => {
     const { session, events } = new SessionBuilder()
       .click('Next')
       .build();
 
     const script = buildPlaywrightScript(session, events, { useHar: false });
     expect(script).toContain("await expect(page).toHaveURL(");
+  });
+
+  it('omits URL assertion when no URL was recorded', () => {
+    const { session, events } = new SessionBuilder()
+      .click('Next')
+      .build();
+    session.initialUrl = '';
+
+    const script = buildPlaywrightScript(session, events, { useHar: false });
+    expect(script).not.toContain('toHaveURL');
   });
 
   it('omits routeFromHAR when useHar is false even with network events', () => {
@@ -182,31 +207,40 @@ describe('buildPlaywrightScript', () => {
     expect(clickIdx).toBeGreaterThan(passIdx);
   });
 
-  it('sanitizes line terminators in comments to prevent syntax injection', () => {
+  it('sanitizes line terminators in comments across elements, markers, notes and errors', () => {
     const { session, events } = new SessionBuilder()
+      .click('Button\r\nwith\nmultiline\u2028text')
       .marker('Line 1\r\nLine 2\nLine 3')
       .note('First line\r\nSecond line')
+      .error('Crash in worker\r\nat line 42\u2029')
       .build();
 
     const script = buildPlaywrightScript(session, events, { useHar: false });
+    expect(script).toContain('// Click "Button with multiline text"');
     expect(script).toContain('// Marker: "Line 1 Line 2 Line 3"');
     expect(script).toContain('// Note: "First line Second line"');
-    // Ensure no raw line breaks inside comment quotes
-    expect(script).not.toMatch(/\/\/ Marker: "[^"]*[\r\n]/);
-    expect(script).not.toMatch(/\/\/ Note: "[^"]*[\r\n]/);
+    expect(script).toContain('//  * Crash in worker at line 42');
+    // Ensure no raw line breaks inside comment quotes or comment bodies
+    expect(script).not.toMatch(/\/\/ Click "[^"]*[\r\n\u2028\u2029]/);
+    expect(script).not.toMatch(/\/\/ Marker: "[^"]*[\r\n\u2028\u2029]/);
+    expect(script).not.toMatch(/\/\/ Note: "[^"]*[\r\n\u2028\u2029]/);
+    expect(script).not.toMatch(/\/\/  \* Crash in worker[^\n]*[\r\u2028\u2029]/);
   });
 
-  it('deduplicates chord modifiers when key already includes modifier token', () => {
+  it('normalizes and deduplicates chord modifiers to valid Playwright key names', () => {
     const { session, events } = new SessionBuilder()
       .key('Ctrl+K', ['Control'])
-      .key('s', ['Meta'])
+      .key('Cmd+s')
+      .key('k', ['Control'])
       .build();
 
     const script = buildPlaywrightScript(session, events, { useHar: false });
-    // Should NOT produce Control+Ctrl+K
-    expect(script).not.toContain('Control+Ctrl+K');
-    expect(script).toContain('press("Ctrl+K")');
+    // Must NOT contain Ctrl or duplicate Control
+    expect(script).not.toContain('Ctrl');
+    expect(script).not.toContain('Control+Control');
+    expect(script).toContain('press("Control+K")');
     expect(script).toContain('press("Meta+s")');
+    expect(script).toContain('press("Control+k")');
   });
 });
 
@@ -223,5 +257,25 @@ describe('buildCypressScript', () => {
     expect(script).toContain('cy.get("button.submit").click();');
     expect(script).toContain('cy.get("input[name=\\"email\\"]").clear().type("test@example.com");');
     expect(script).toContain('// Note: "Validation did not trigger"');
+  });
+
+  it('handles empty input values without empty .type() and avoids duplicate initial visit', () => {
+    const { session, events } = new SessionBuilder()
+      .nav('https://example.com/app')
+      .input('search', '')
+      .input('subscribe', 'true', { inputType: 'checkbox' })
+      .input('tier', 'premium', { inputType: 'radio' })
+      .build();
+    session.initialUrl = 'https://example.com/app';
+
+    const script = buildCypressScript(session, events);
+    // Should clear without .type("")
+    expect(script).toContain('.clear();');
+    expect(script).not.toContain('.type("")');
+    // Checkbox and radio
+    expect(script).toContain('.check();');
+    // Deduplicated visit
+    const visitMatches = script.match(/cy\.visit/g) || [];
+    expect(visitMatches.length).toBe(1);
   });
 });
