@@ -22,6 +22,12 @@ const SENSITIVE_RE = /pass|secret|token|cc-|card|cvv|ssn/i;
 const SENSITIVE_WORD_RE =
   /\b(?:(?:api|secret|private|access)\s?)?key\b|\bone\s?time\s?(?:code|pin)\b|\botp\b|\bpin(?:\s?code)?\b|\bcvc\b|\bmnemonic|\bseed\s?phrase\b|\bauth(?:orization)?\b|\bcredentials?\b/i;
 
+/**
+ * Marks a page region the recorder never reads content from: typed values,
+ * visible text, labels and selections inside it stay out of the recording.
+ */
+const REDACTED_REGION_SELECTOR = '[data-sr-redact]';
+
 /** Selector for heading-like elements used by `nearestHeading`. */
 const HEADING_SELECTOR = 'h1,h2,h3,h4,h5,h6,[role="heading"],legend';
 
@@ -62,15 +68,37 @@ function isElement(node: Node | null): node is Element {
 }
 
 // ----------------------------------------------------------------------------
+// isInRedactedRegion
+// ----------------------------------------------------------------------------
+
+/**
+ * True when `el` is, or sits inside, a `[data-sr-redact]` region. The walk
+ * continues from a shadow root to its host, so a region around a web component
+ * covers the fields inside it. A region in a parent frame is not visible from
+ * a child frame's document, so the frame's own markup must opt out.
+ */
+export function isInRedactedRegion(el: Element): boolean {
+  let cur: Element | null = el;
+  while (cur) {
+    if (cur.closest(REDACTED_REGION_SELECTOR)) return true;
+    const root = cur.getRootNode();
+    cur = root instanceof ShadowRoot ? root.host : null;
+  }
+  return false;
+}
+
+// ----------------------------------------------------------------------------
 // visibleText
 // ----------------------------------------------------------------------------
 
 /**
  * Human-visible text for an element: its rendered text content with whitespace
  * collapsed and trimmed, capped at `cap` (default 80). Falls back to form-control
- * value/placeholder and image alt text when there is no text content.
+ * value/placeholder and image alt text when there is no text content. An
+ * element in a `[data-sr-redact]` region has no capturable text.
  */
 export function visibleText(el: Element, cap: number = DEFAULT_TEXT_CAP): string {
+  if (isInRedactedRegion(el)) return '';
   const html = el as HTMLElement & {
     value?: string;
     placeholder?: string;
@@ -131,11 +159,13 @@ function labelTexts(el: Element): string[] {
 }
 
 /**
- * True when an element is likely to hold a secret: `type=password`, or any of
+ * True when an element is likely to hold a secret: `type=password`, any of
  * its name/id/autocomplete/placeholder/aria-label attributes or associated
- * label text matching the sensitive patterns.
+ * label text matching the sensitive patterns, or it sits in a
+ * `[data-sr-redact]` region, which the page author marked as private.
  */
 export function isSensitiveInput(el: Element): boolean {
+  if (isInRedactedRegion(el)) return true;
   const type = (el.getAttribute('type') ?? '').toLowerCase();
   if (type === 'password') return true;
 
@@ -229,7 +259,10 @@ export function bestSelector(el: Element): string {
 // nearestHeading
 // ----------------------------------------------------------------------------
 
-/** Resolve `aria-labelledby` id references to their combined visible text. */
+/**
+ * Resolve `aria-labelledby` id references to their combined visible text. A
+ * reference into a `[data-sr-redact]` region contributes nothing.
+ */
 function resolveLabelledBy(el: Element): string | undefined {
   const ids = el.getAttribute('aria-labelledby');
   if (!ids) return undefined;
@@ -239,7 +272,7 @@ function resolveLabelledBy(el: Element): string | undefined {
   for (const id of ids.split(/\s+/)) {
     if (!id) continue;
     const ref = doc.getElementById(id);
-    if (ref) {
+    if (ref && !isInRedactedRegion(ref)) {
       const text = collapseWhitespace(ref.textContent ?? '');
       if (text) parts.push(text);
     }
@@ -248,8 +281,12 @@ function resolveLabelledBy(el: Element): string | undefined {
   return joined ? capText(joined, DEFAULT_TEXT_CAP) : undefined;
 }
 
-/** A labelling string derived from a container element, if any. */
+/**
+ * A labelling string derived from a container element, if any. A container in
+ * a `[data-sr-redact]` region labels nothing.
+ */
 function containerLabel(el: Element): string | undefined {
+  if (isInRedactedRegion(el)) return undefined;
   const ariaLabel = el.getAttribute('aria-label');
   if (ariaLabel && collapseWhitespace(ariaLabel)) {
     return capText(ariaLabel, DEFAULT_TEXT_CAP);
@@ -320,7 +357,9 @@ function boundingRect(el: Element): Rect | undefined {
 /**
  * Build a serializable `ElementDescriptor` for a live element: tag, id, ARIA
  * role/label, form name, capped visible text, a best-effort selector, and the
- * on-screen rect. Does not mutate the element.
+ * on-screen rect. Does not mutate the element. An element in a
+ * `[data-sr-redact]` region keeps only its structure (tag, id, role, name,
+ * selector, rect): its text and ARIA label are page content.
  */
 export function buildDescriptor(el: Element): ElementDescriptor {
   const descriptor: ElementDescriptor = {
@@ -332,7 +371,9 @@ export function buildDescriptor(el: Element): ElementDescriptor {
   const role = el.getAttribute('role');
   if (role) descriptor.role = role;
 
-  const ariaLabel = el.getAttribute('aria-label') ?? resolveLabelledBy(el);
+  const ariaLabel = isInRedactedRegion(el)
+    ? undefined
+    : (el.getAttribute('aria-label') ?? resolveLabelledBy(el));
   if (ariaLabel) descriptor.ariaLabel = ariaLabel;
 
   const name = el.getAttribute('name');

@@ -10,7 +10,12 @@
 
 import { defineContentScript } from 'wxt/utils/define-content-script';
 
-import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descriptor';
+import {
+  buildDescriptor,
+  bestSelector,
+  isInRedactedRegion,
+  isSensitiveInput,
+} from '@/lib/dom/descriptor';
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import type {
@@ -322,7 +327,7 @@ export default defineContentScript({
         // Never capture selections in sensitive fields or opted-out regions.
         const field = el.closest('input, textarea');
         if (field && isSensitiveInput(field)) return;
-        if (el.closest('[data-sr-redact]')) return;
+        if (isInRedactedRegion(el)) return;
         lastSelectionText = text;
         const capped = text.slice(0, SELECTION_TEXT_CAP);
         post('text-select', {

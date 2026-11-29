@@ -47,6 +47,14 @@ stacks before they are stored. Screenshots, audio, attached files and other
 arbitrary text may still contain sensitive information. This does not scrub
 recordings or reports saved before the fix.
 
+A page can mark private content with the `data-sr-redact` attribute. The
+extension records no content from inside such a region: typed values become
+the redaction marker, selections are skipped, and clicks, keys and hovers keep
+only the element's tag, id, role, name, selector and position, never its text
+or ARIA label. Fields inside open shadow roots under the region are covered.
+This applies whether or not redaction is enabled. It does not mask screenshots
+or video, and an embedded frame must mark its own content.
+
 ## Third-party transcription (optional, off by default)
 
 If you enter an API key on the options page, recorded audio is streamed or

@@ -4,6 +4,7 @@ import {
   buildDescriptor,
   bestSelector,
   visibleText,
+  isInRedactedRegion,
   isSensitiveInput,
   nearestHeading,
 } from './descriptor';
@@ -209,5 +210,89 @@ describe('buildDescriptor', () => {
   it('does surface a non-sensitive input value as text', () => {
     frag('<input type="text" id="city" value="London" />');
     expect(visibleText(document.querySelector('input')!)).toBe('London');
+  });
+});
+
+describe('[data-sr-redact] regions', () => {
+  it('covers the marked element and its descendants, not its neighbours', () => {
+    frag(
+      '<section data-sr-redact id="r"><div><span id="in">x</span></div></section><span id="out">y</span>',
+    );
+    expect(isInRedactedRegion(document.getElementById('r')!)).toBe(true);
+    expect(isInRedactedRegion(document.getElementById('in')!)).toBe(true);
+    expect(isInRedactedRegion(document.getElementById('out')!)).toBe(false);
+  });
+
+  it('crosses open shadow roots to the region around the host', () => {
+    frag('<div data-sr-redact><x-card></x-card></div><x-card id="outside"></x-card>');
+    const [inside, outside] = Array.from(document.querySelectorAll('x-card'));
+    for (const host of [inside!, outside!]) {
+      // A nested component inside the first component's shadow root.
+      const shadow = host.attachShadow({ mode: 'open' });
+      shadow.innerHTML = '<x-field></x-field>';
+      shadow.querySelector('x-field')!.attachShadow({ mode: 'open' }).innerHTML =
+        '<input name="iban">';
+    }
+    const fieldOf = (host: Element) =>
+      host.shadowRoot!.querySelector('x-field')!.shadowRoot!.querySelector('input')!;
+    expect(isInRedactedRegion(fieldOf(inside!))).toBe(true);
+    expect(isSensitiveInput(fieldOf(inside!))).toBe(true);
+    expect(isInRedactedRegion(fieldOf(outside!))).toBe(false);
+    expect(isSensitiveInput(fieldOf(outside!))).toBe(false);
+  });
+
+  it('treats every field in a region as sensitive, whatever its name', () => {
+    frag(
+      '<div data-sr-redact><input name="iban" value="DE89 3704"><textarea>diagnosis</textarea><select><option selected>Plan B</option></select></div>',
+    );
+    for (const field of Array.from(
+      document.querySelectorAll('input, textarea, select'),
+    )) {
+      expect(isSensitiveInput(field)).toBe(true);
+    }
+  });
+
+  it('surfaces no text, value or ARIA label but keeps the structure', () => {
+    frag(
+      '<div data-sr-redact><button id="pay" name="pay" role="button" aria-label="Pay 4,210.00 EUR">Pay 4,210.00 EUR</button><input id="acct" name="account" value="DE89 3704"></div>',
+    );
+    const button = buildDescriptor(document.getElementById('pay')!);
+    expect(button).toMatchObject({
+      tag: 'button',
+      id: 'pay',
+      name: 'pay',
+      role: 'button',
+    });
+    expect(button.selector).toBe('#pay');
+    expect(button.rect).toBeDefined();
+    expect(button.text).toBeUndefined();
+    expect(button.ariaLabel).toBeUndefined();
+    const field = document.getElementById('acct')!;
+    expect(visibleText(field)).toBe('');
+    expect(JSON.stringify(buildDescriptor(field))).not.toContain('3704');
+  });
+
+  it('takes no label text from a region through aria-labelledby', () => {
+    frag(
+      '<p data-sr-redact id="balance">Balance 4,210.00 EUR</p><p id="hint">Transfer</p><button aria-labelledby="balance hint">Go</button>',
+    );
+    const d = buildDescriptor(document.querySelector('button')!);
+    expect(d.ariaLabel).toBe('Transfer');
+  });
+
+  it('labels a redacted field only from context outside the region', () => {
+    frag(
+      '<h2>Payment</h2><div data-sr-redact aria-label="Card ending 4242"><h3>Account DE89 3704</h3><input id="f"></div>',
+    );
+    expect(nearestHeading(document.getElementById('f')!)).toBe('Payment');
+  });
+
+  it('leaves elements outside a region unchanged', () => {
+    frag(
+      '<div data-sr-redact><span>hidden</span></div><button aria-label="Save draft">Save</button>',
+    );
+    const d = buildDescriptor(document.querySelector('button')!);
+    expect(d.text).toBe('Save');
+    expect(d.ariaLabel).toBe('Save draft');
   });
 });
