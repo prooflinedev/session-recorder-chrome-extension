@@ -9,42 +9,46 @@ export interface EvidencePath {
   strength: number;
 }
 
-/**
- * Explore incident edges in descending strength. Multiplication discounts
- * indirect paths; the depth and visit limits bound work and the returned chains.
- */
 export function traverseEvidence(
   graph: EvidenceGraph,
   anchors: readonly string[],
   { maxDepth = 3, maxVisited = 64 } = {},
 ): Map<string, EvidencePath> {
   const paths = new Map<string, EvidencePath>();
-  const visited = new Set<string>();
-  const pending = new Map<string, EvidencePath>();
-  for (const id of anchors) {
-    if (pending.size >= maxVisited) break;
-    if (graph.nodes.has(id)) pending.set(id, { anchorId: id, edges: [], strength: 1 });
+  const states = new Map<string, EvidencePath[]>();
+  const pending: { id: string; path: EvidencePath }[] = [];
+
+  function enqueue(id: string, path: EvidencePath) {
+    const previous = states.get(id) ?? [];
+    const dominates = (a: EvidencePath, b: EvidencePath) =>
+      a.edges.length <= b.edges.length && a.strength >= b.strength;
+    // A stronger path can reach a junction with fewer hops left.
+    if (previous.some((candidate) => dominates(candidate, path))) return;
+    states.set(id, [...previous.filter((candidate) => !dominates(path, candidate)), path]);
+    pending.push({ id, path });
   }
-  while (pending.size && visited.size < maxVisited) {
-    // The frontier is bounded by the visit budget and the per-node fanout.
-    // Settle the strongest path first, even when it takes more hops.
-    const [id, path] = [...pending].sort(([a, x], [b, y]) => y.strength - x.strength ||
-      x.edges.length - y.edges.length ||
-      compareEvents(graph.nodes.get(a)!.event, graph.nodes.get(b)!.event))[0]!;
-    pending.delete(id);
-    visited.add(id);
-    if (path.edges.length) paths.set(id, path);
+
+  for (const id of anchors) {
+    if (pending.length >= maxVisited) break;
+    if (graph.nodes.has(id)) enqueue(id, { anchorId: id, edges: [], strength: 1 });
+  }
+  let visits = 0;
+  while (pending.length && visits < maxVisited) {
+    pending.sort((a, b) => a.path.strength - b.path.strength ||
+      b.path.edges.length - a.path.edges.length ||
+      compareEvents(graph.nodes.get(b.id)!.event, graph.nodes.get(a.id)!.event));
+    const { id, path } = pending.pop()!;
+    if (!states.get(id)?.includes(path)) continue;
+    visits++;
+    if (path.edges.length && !paths.has(id)) paths.set(id, path);
     if (path.edges.length >= maxDepth) continue;
     for (const edges of [graph.incoming.get(id), graph.outgoing.get(id)]) {
       for (const edge of edges?.slice(0, 8) ?? []) {
-        // Navigation edges describe scope, which is already indexed on each
-        // node. Walking through a navigation would turn a page into a hub.
+        // Scope edges would turn the whole page into a traversal hub.
         if (edge.relation === 'same navigation') continue;
         const related = edge.sourceId === id ? edge.targetId : edge.sourceId;
-        if (visited.has(related)) continue;
         const strength = path.strength * edge.weight * (path.edges.length ? 0.8 : 1);
-        if ((pending.get(related)?.strength ?? 0) >= strength) continue;
-        pending.set(related, { anchorId: path.anchorId, edges: [...path.edges, edge], strength });
+        enqueue(related, { anchorId: path.anchorId, edges: [...path.edges, edge], strength });
       }
     }
   }
