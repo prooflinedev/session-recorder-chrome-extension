@@ -20,6 +20,7 @@ import {
 import { isDictatedSpeech } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
+import { buildPlaywrightScript } from '@/lib/export/playwright';
 import { zipFiles } from '@/lib/export/zip';
 import { sessionFolderName } from '@/lib/util/naming';
 import { broadcast, onBroadcast } from '@/lib/messaging';
@@ -42,6 +43,7 @@ const titleEl = document.getElementById('bar-title') as HTMLElement;
 const metaEl = document.getElementById('bar-meta') as HTMLElement;
 const levelsEl = document.getElementById('bar-levels') as HTMLElement;
 const downloadBtn = document.getElementById('download') as HTMLButtonElement;
+const copyTestBtn = document.getElementById('copy-test') as HTMLButtonElement | null;
 
 // Start at Standard — the same default as the side panel's export chooser, so
 // the two surfaces agree the moment a session stops. Selections sync both ways
@@ -545,6 +547,30 @@ downloadBtn.addEventListener('click', async () => {
   } finally {
     downloadBtn.disabled = false;
     downloadBtn.textContent = label;
+  }
+});
+
+copyTestBtn?.addEventListener('click', async () => {
+  if (!sessionId || !copyTestBtn) return;
+  const original = copyTestBtn.textContent;
+  try {
+    const [session, events] = await Promise.all([
+      getSession(sessionId),
+      getEvents(sessionId),
+    ]);
+    if (!session) return;
+    const script = buildPlaywrightScript(session, events);
+    await navigator.clipboard.writeText(script);
+    copyTestBtn.textContent = 'Copied test!';
+    setTimeout(() => {
+      copyTestBtn.textContent = original;
+    }, 2000);
+  } catch (err) {
+    console.error('Failed to copy Playwright script', err);
+    copyTestBtn.textContent = 'Copy failed';
+    setTimeout(() => {
+      copyTestBtn.textContent = original;
+    }, 2000);
   }
 });
 

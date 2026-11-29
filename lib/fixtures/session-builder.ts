@@ -223,6 +223,16 @@ export class SessionBuilder {
     return this;
   }
 
+  key(key: string, modifiers: string[] = [], descriptor?: ElementDescriptor): this {
+    this.push('key', { key, modifiers, descriptor });
+    return this;
+  }
+
+  hover(text: string, dwellMs = 500): this {
+    this.push('hover', { descriptor: descriptorFor(text), dwellMs });
+    return this;
+  }
+
   scroll(): this {
     const from = { x: 0, y: (this.seq % 5) * 200 };
     const payload: ScrollPayload = {

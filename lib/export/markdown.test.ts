@@ -275,6 +275,15 @@ describe('renderReport', () => {
     expect(md).toContain('3 endpoint(s)');
   });
 
+  it('mentions the Playwright reproduction test in the header when present', () => {
+    const md = renderReport({
+      ...buildSession(),
+      playwright: { path: 'reproduce.spec.ts' },
+    });
+    expect(md).toContain('**Reproduction test:** `reproduce.spec.ts`');
+    expect(md).toContain('npx playwright test reproduce.spec.ts');
+  });
+
   it('omits the API-spec header line when no spec was compiled', () => {
     const md = renderReport(buildSession());
     expect(md).not.toContain('API spec');

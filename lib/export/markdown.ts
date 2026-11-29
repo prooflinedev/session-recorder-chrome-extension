@@ -33,6 +33,8 @@ export interface RenderInput {
   assetPath: (assetId: string) => string | undefined;
   /** Set when the bundle includes a compiled OpenAPI spec (captureApiSpec). */
   openapi?: { path: string; endpointCount: number };
+  /** Set when the bundle includes a Playwright reproduction test. */
+  playwright?: { path: string };
 }
 
 // ----------------------------------------------------------------------------
@@ -151,6 +153,11 @@ function renderHeader(
   if (input.openapi) {
     lines.push(
       `- **API spec:** \`${input.openapi.path}\` (${input.openapi.endpointCount} endpoint(s) compiled from captured requests)`,
+    );
+  }
+  if (input.playwright) {
+    lines.push(
+      `- **Reproduction test:** \`${input.playwright.path}\` (run with \`npx playwright test ${input.playwright.path}\`)`,
     );
   }
   lines.push('');

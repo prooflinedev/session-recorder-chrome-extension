@@ -16,6 +16,7 @@ import {
   getSession,
 } from '@/lib/storage';
 import { buildBundle, estimateForLevels } from '@/lib/export/bundle';
+import { buildPlaywrightScript } from '@/lib/export/playwright';
 import { zipFiles } from '@/lib/export/zip';
 import DOMPurify from 'dompurify';
 import { applyLevel } from '@/lib/export/trimmer';
@@ -60,6 +61,21 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
   const [phase, setPhase] = useState('');
   const [buildError, setBuildError] = useState<string | undefined>();
   const [includeHtml, setIncludeHtml] = useState(false);
+  const [copiedTest, setCopiedTest] = useState(false);
+
+  const onCopyPlaywright = async () => {
+    try {
+      const session = await getSession(sessionId);
+      if (!session) return;
+      const events = await getEvents(sessionId);
+      const script = buildPlaywrightScript(session, events);
+      await navigator.clipboard.writeText(script);
+      setCopiedTest(true);
+      setTimeout(() => setCopiedTest(false), 2000);
+    } catch (err) {
+      console.error('Failed to copy Playwright script', err);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -247,6 +263,15 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
         </div>
       )}
       {buildError && <p className="export__error">{buildError}</p>}
+      <button
+        type="button"
+        className="btn export__copy-test"
+        onClick={() => void onCopyPlaywright()}
+        disabled={!estimates}
+      >
+        {copiedTest ? 'Copied Playwright test!' : 'Copy Playwright test'}
+      </button>
+
       <button type="button" className="btn export__share" onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL(`/share.html?session=${encodeURIComponent(sessionId)}&level=${level}`) })}>
         Share report & create issue
       </button>
