@@ -461,3 +461,62 @@ describe('G3: semicolon-separated parameters (issue #97)', () => {
     }
   }, 20000);
 });
+
+// G3 — PR #100 evidence-fidelity regression: taint from a bare sensitive name
+// must cross only `;`, never `&`, and must be spent on exactly one following part.
+describe('G3: bare-name taint scope (PR #100 regression)', () => {
+  it('leaves a benign form field after & literal when a bare sensitive name precedes it', () => {
+    expect(redactBody('token&note=hello&page=2', undefined, EMPTY_RULES)).toEqual({
+      text: 'token&note=hello&page=2',
+      redacted: false,
+    });
+  });
+
+  it('leaves a benign URL param after & literal when a bare sensitive name precedes it', () => {
+    const url = 'https://x.example/p?token&redirect=%2Fhome&page=2';
+    expect(redactUrl(url, EMPTY_RULES)).toBe(url);
+  });
+
+  it('still masks token=SECRET after & and keeps the benign form field literal', () => {
+    expect(redactBody('token=SECRET&note=hello&page=2', undefined, EMPTY_RULES)).toEqual({
+      text: `token=${REDACTED}&note=hello&page=2`,
+      redacted: true,
+    });
+  });
+
+  it('still masks token=SECRET in a URL after & and keeps the benign param literal', () => {
+    expect(redactUrl('https://x.example/p?token=SECRET&redirect=%2Fhome', EMPTY_RULES)).toBe(
+      `https://x.example/p?token=${REDACTED}&redirect=%2Fhome`,
+    );
+  });
+
+  it('masks a ; -carried value only on the next = part and leaves the following ; part literal', () => {
+    expect(redactUrl('https://x.example/p?token;redirect=SECRET;page=2', EMPTY_RULES)).toBe(
+      `https://x.example/p?token;redirect=${REDACTED};page=2`,
+    );
+    expect(redactBody('token;redirect=SECRET;page=2', undefined, EMPTY_RULES)).toEqual({
+      text: `token;redirect=${REDACTED};page=2`,
+      redacted: true,
+    });
+  });
+
+  it('spends the taint on one part so a later ; field stays literal', () => {
+    expect(redactUrl('https://x.example/p?token;foo;safe=KEEPME', EMPTY_RULES)).toBe(
+      'https://x.example/p?token;foo;safe=KEEPME',
+    );
+    expect(redactBody('token;foo;safe=KEEPME', undefined, EMPTY_RULES)).toEqual({
+      text: 'token;foo;safe=KEEPME',
+      redacted: false,
+    });
+  });
+
+  it('still masks a sensitive value carried across a single ; from a bare name', () => {
+    expect(redactUrl('https://x.example/p?token;note=SECRET', EMPTY_RULES)).toBe(
+      `https://x.example/p?token;note=${REDACTED}`,
+    );
+    expect(redactBody('token;note=SECRET', undefined, EMPTY_RULES)).toEqual({
+      text: `token;note=${REDACTED}`,
+      redacted: true,
+    });
+  });
+});

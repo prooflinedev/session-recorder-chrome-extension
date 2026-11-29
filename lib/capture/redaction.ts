@@ -204,18 +204,25 @@ function redactForm(
 ): { text: string; redacted: boolean } {
   let redacted = false;
   let tainted = false;
+  let precedingSeparator = '';
   const parts = splitParamParts(text).map((part) => {
-    if (part === '&' || part === ';') return part;
+    if (part === '&' || part === ';') {
+      precedingSeparator = part;
+      return part;
+    }
+    // A bare sensitive name only taints the value after `;` (which used to be
+    // part of the key before it became a separator). `&` is an ordinary
+    // boundary and must not leak that taint into an unrelated parameter.
+    if (precedingSeparator === '&') tainted = false;
+    const carriedTaint = tainted;
+    tainted = false; // taint is spent on exactly one following part
     const eq = part.indexOf('=');
     if (eq === -1) {
-      // A sensitive bare name (e.g. `token;foo=S`) was matched as part of the
-      // key before `;` became a separator; keep masking the value after it.
       if (matcher(safeDecode(part))) tainted = true;
       return part;
     }
     const rawKey = part.slice(0, eq);
-    if (tainted || matcher(safeDecode(rawKey))) {
-      tainted = false;
+    if (carriedTaint || matcher(safeDecode(rawKey))) {
       redacted = true;
       return `${rawKey}=${REDACTED}`;
     }
@@ -285,18 +292,23 @@ export function redactUrl(url: string, rules: RedactionRules): string {
 
   let changed = false;
   let tainted = false;
+  let precedingSeparator = '';
   const parts = splitParamParts(query).map((part) => {
-    if (part === '&' || part === ';') return part;
+    if (part === '&' || part === ';') {
+      precedingSeparator = part;
+      return part;
+    }
+    // Only `;` carries a bare name's taint forward; `&` is a normal boundary.
+    if (precedingSeparator === '&') tainted = false;
+    const carriedTaint = tainted;
+    tainted = false; // taint is spent on exactly one following part
     const eq = part.indexOf('=');
     if (eq === -1) {
-      // A sensitive bare name (e.g. `token;foo=S`) was matched as part of the
-      // key before `;` became a separator; keep masking the value after it.
       if (matcher(safeDecode(part))) tainted = true;
       return part; // flag param, no value to redact
     }
     const rawKey = part.slice(0, eq);
-    if (tainted || matcher(safeDecode(rawKey))) {
-      tainted = false;
+    if (carriedTaint || matcher(safeDecode(rawKey))) {
       changed = true;
       return `${rawKey}=${REDACTED}`;
     }
