@@ -24,7 +24,10 @@ import type {
 } from '@/lib/session/types';
 import { buildAnchorMap } from './anchor';
 
+import { rangeLabel, type SelectionMetadata } from './report-data';
+
 export interface RenderInput {
+  selection?: SelectionMetadata;
   session: Session;
   events: SessionEvent[];
   assets: AssetMeta[];
@@ -99,6 +102,8 @@ export function renderManifest(input: RenderInput): string {
   );
   lines.push('');
 
+  if (input.selection) renderSelection(input.selection, lines);
+
   const included = input.assets
     .map((a) => ({ asset: a, path: input.assetPath(a.id) }))
     .filter((x): x is { asset: AssetMeta; path: string } => x.path != null)
@@ -129,6 +134,23 @@ export function renderManifest(input: RenderInput): string {
 // Header
 // ----------------------------------------------------------------------------
 
+function renderSelection(selection: SelectionMetadata, lines: string[]): void {
+  lines.push(`**${rangeLabel(selection)}** (start inclusive, end exclusive)`, '');
+  lines.push('### Starting page context', '');
+  if (!selection.startingPages.length) lines.push('_No attributed tabs._');
+  for (const page of selection.startingPages) {
+    const text = page.status === 'unknown'
+      ? 'unknown'
+      : escapeInline(page.url) + (page.title ? ` — ${escapeInline(page.title)}` : '');
+    lines.push(`- Tab ${page.tabId}: ${text}`);
+  }
+  lines.push('', '### Omissions', '', '- Audio and video files are excluded from selected ranges.');
+  const counts = new Map<string, number>();
+  for (const { reason } of selection.omissions) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  for (const [reason, count] of counts) lines.push(`- ${reason.replaceAll('-', ' ')}: ${count}`);
+  lines.push('');
+}
+
 function renderHeader(
   input: RenderInput,
   events: SessionEvent[],
@@ -154,6 +176,11 @@ function renderHeader(
     );
   }
   lines.push('');
+
+  if (input.selection) {
+    renderSelection(input.selection, lines);
+    return;
+  }
 
   // Tab registry.
   lines.push('### Tabs');

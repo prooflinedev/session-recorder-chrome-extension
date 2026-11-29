@@ -89,6 +89,7 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         ...state,
         level: action.level,
         files: [],
+        evidence: '',
         preparing: true,
         error: '',
       };

@@ -31,10 +31,16 @@ import type {
   VerbosityLevel,
 } from '@/lib/session/types';
 
+import { prepareReportFromParams, rangeLabel, type SelectionMetadata } from '@/lib/export/report-data';
+
 const params = new URLSearchParams(location.search);
 const sessionId = params.get('session');
 document.getElementById('share')?.addEventListener('click', () => {
-  if (sessionId) void chrome.tabs.create({ url: `${chrome.runtime.getURL('share.html')}?session=${encodeURIComponent(sessionId)}&level=${level}` });
+  if (sessionId && loaded) {
+    const target = new URLSearchParams(params);
+    target.set('level', level);
+    void chrome.tabs.create({ url: `${chrome.runtime.getURL('share.html')}?${target}` });
+  }
 });
 
 const reportEl = document.getElementById('report') as HTMLElement;
@@ -52,6 +58,7 @@ let loaded: {
   events: SessionEvent[];
   assetsMeta: AssetMeta[];
   mediaUrls: Map<string, string>;
+  selection?: SelectionMetadata;
 } | null = null;
 
 const LEVELS: { id: VerbosityLevel; label: string }[] = [
@@ -95,12 +102,13 @@ function trimForLevel(
 
 async function load(): Promise<void> {
   if (!sessionId) return fail('No session specified.');
-  const session = await getSession(sessionId);
-  if (!session) return fail('Session not found.');
-  const [events, assets] = await Promise.all([
+  const source = await getSession(sessionId);
+  if (!source) return fail('Session not found.');
+  const [storedEvents, storedAssets] = await Promise.all([
     getEvents(sessionId),
     getAssets(sessionId),
   ]);
+  const { session, events, assets, selection } = prepareReportFromParams(source, storedEvents, storedAssets, params);
 
   titleEl.textContent = session.name;
   document.title = `${session.name} — Session report`;
@@ -108,8 +116,8 @@ async function load(): Promise<void> {
     0,
     (session.endedAt ?? session.startedAt) - session.startedAt,
   );
-  const total = Object.values(session.counts).reduce((a, n) => a + (n ?? 0), 0);
-  metaEl.textContent = `${formatClock(duration)} · ${total} events`;
+  const total = selection ? events.length : Object.values(session.counts).reduce((a, n) => a + (n ?? 0), 0);
+  metaEl.textContent = `${selection ? rangeLabel(selection) : formatClock(duration)} · ${total} events`;
 
   // Object URLs for every renderable media asset (images inline as <img>,
   // video segments as <video>).
@@ -125,7 +133,7 @@ async function load(): Promise<void> {
     }
   }
   const assetsMeta: AssetMeta[] = assets.map(({ blob: _b, ...m }) => m);
-  loaded = { session, events, assetsMeta, mediaUrls };
+  loaded = { session, events, assetsMeta, mediaUrls, selection };
   renderLevels();
   render();
 }
@@ -158,9 +166,20 @@ function render(): void {
     settings: session.settings,
   };
   // Dictated speech already appears as the annotation it produced.
-  const trimmed = trimForLevel(events, level, ctx).filter((e) => !isDictatedSpeech(e));
+  const viewEvents = loaded.selection ? applyLevel(events, level, ctx) : trimForLevel(events, level, ctx);
+  const trimmed = viewEvents.filter((e) => !isDictatedSpeech(e));
 
   const root = el('div');
+  if (loaded.selection) {
+    const context = el('section');
+    context.append(el('h2', undefined, 'Starting page context'));
+    for (const page of loaded.selection.startingPages) {
+      const description = page.status === 'unknown' ? 'unknown' : [page.url, page.title].filter(Boolean).join(' — ');
+      context.append(el('p', undefined, `Tab ${page.tabId}: ${description}`));
+    }
+    context.append(el('p', undefined, `Audio and video files omitted. ${loaded.selection.omissions.length} evidence omissions.`));
+    root.append(context);
+  }
 
   // Header
   const appUrls = [...new Set(session.tabs.map((t) => t.url).filter(Boolean))];
@@ -536,8 +555,9 @@ downloadBtn.addEventListener('click', async () => {
       getAssets(sessionId),
     ]);
     if (!session) return;
-    const files = await buildBundle({ session, events, assets, level });
-    const folder = sessionFolderName(session);
+    const data = prepareReportFromParams(session, events, assets, params);
+    const files = await buildBundle({ ...data, level });
+    const folder = sessionFolderName(data.session);
     const bytes = await zipFiles(files, folder);
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
     await chrome.downloads.download({ url, filename: `${folder}.zip` });

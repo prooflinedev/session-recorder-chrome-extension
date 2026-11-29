@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { rangeLabel } from '@/lib/export/report-data';
 import { formatClock } from '@/lib/export/markdown';
 import type { VerbosityLevel } from '@/lib/session/types';
 import {
@@ -23,6 +24,7 @@ import {
   publicationUrl,
   REPORT_LEVELS,
 } from '@/lib/sharing/draft';
+import { ExportPanel } from '../sidepanel/components/ExportPanel';
 import { useShareReport } from './useShareReport';
 import { useReportEvidence, type EvidenceItem } from './useReportEvidence';
 
@@ -33,11 +35,14 @@ const initialLevel =
 type ShareModel = ReturnType<typeof useShareReport>;
 const optionsUrl = (section: string) =>
   chrome.runtime.getURL(`options.html#${section}`);
-const recordingUrl = () =>
-  `${chrome.runtime.getURL('report.html')}?session=${encodeURIComponent(sessionId)}`;
+const recordingUrl = (level: VerbosityLevel) => {
+  const query = new URLSearchParams(params);
+  query.set('level', level);
+  return `${chrome.runtime.getURL('report.html')}?${query}`;
+};
 
 export function App(): React.JSX.Element {
-  const share = useShareReport(sessionId, initialLevel);
+  const share = useShareReport(sessionId, initialLevel, params);
   const { state } = share;
   if (state.operation === 'github') return <FilingProgress share={share} />;
   return (
@@ -53,7 +58,7 @@ export function App(): React.JSX.Element {
         <div className="rail-session" aria-current="page">
           <span>{state.session?.name || 'Current recording'}</span>
           <small>
-            {state.session
+            {share.recording?.selection ? rangeLabel(share.recording.selection) : state.session
               ? formatClock(
                   (state.session.endedAt ?? Date.now()) - state.session.startedAt,
                 )
@@ -96,7 +101,11 @@ export function App(): React.JSX.Element {
             <div className="report-columns">
               <article className="report-document">
                 <IssueDraft share={share} />
-                <Evidence />
+                <Evidence share={share} />
+                <details className="report-disclosure">
+                  <summary>Choose range or download</summary>
+                  <ExportPanel sessionId={sessionId} initialScope={share.recording?.selection?.scope} initialLevel={state.level} />
+                </details>
                 <AdvancedReport share={share} />
               </article>
               <ReportDetails share={share} />
@@ -257,8 +266,9 @@ function IssueDraft({ share }: { share: ShareModel }) {
     </section>
   );
 }
-function Evidence() {
-  const { items, diagnostics, error } = useReportEvidence(sessionId);
+function Evidence({ share }: { share: ShareModel }) {
+  const selection = share.recording?.selection;
+  const { items, diagnostics, error } = useReportEvidence(share.recording, share.state.level);
   const lead = items.find((item) => item.label === 'Annotation') ?? items[0];
   const others = items.filter((item) => item !== lead);
   return (
@@ -267,13 +277,14 @@ function Evidence() {
         <h2 id="evidence-title">Evidence</h2>
         <a
           className="text-action"
-          href={recordingUrl()}
+          href={recordingUrl(share.state.level)}
           target="_blank"
           rel="noreferrer"
         >
-          Full timeline <ExternalLink size={12} />
+          {selection ? 'Selected timeline' : 'Full timeline'} <ExternalLink size={12} />
         </a>
       </div>
+      {selection && <p>Audio and video files are omitted. {selection.omissions.length} evidence omissions.</p>}
       {error && <p role="alert">{error}</p>}
       {lead ? (
         <EvidenceRow item={lead} />
@@ -303,7 +314,7 @@ function Evidence() {
           <pre className="diagnostic-data">
             {JSON.stringify(diagnostics.slice(0, 100), null, 2)}
           </pre>
-          {diagnostics.length > 100 && <a href={recordingUrl()}>View all events</a>}
+          {diagnostics.length > 100 && <a href={recordingUrl(share.state.level)}>View all events</a>}
         </details>
       )}
     </section>

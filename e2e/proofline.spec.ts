@@ -265,11 +265,21 @@ test('files through Proofline with managed AI and private attachment uploads', a
     kind: 'session/start',
     tabId: await tabIdForUrl(background, 'http://localhost:5319'),
   });
+  await dispatch(background, { kind: 'marker/add', name: 'PRIVATE OUTSIDE RANGE' });
+  await new Promise((resolve) => setTimeout(resolve, 25));
   await dispatch(background, {
     kind: 'marker/add',
     name: 'Explain the empty recipes screen',
   });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await dispatch(background, { kind: 'marker/add', name: 'EXCLUDED END MARKER' });
   await dispatch(background, { kind: 'session/stop' });
+  const recorded = await dispatch<{ events: { t: number; payload: { name?: string } }[] }>(background, {
+    kind: 'events/get', sessionId: started.session.id,
+  });
+  const startMs = recorded.events.find((event) => event.payload.name === 'Explain the empty recipes screen')!.t;
+  const endMs = recorded.events.find((event) => event.payload.name === 'EXCLUDED END MARKER')!.t;
+  const scopeQuery = `&scope=range&startMs=${startMs}&endMs=${endMs}`;
   await background.evaluate(
     (settings) => chrome.storage.local.set({ prooflineSettings: settings }),
     connected(),
@@ -284,6 +294,8 @@ test('files through Proofline with managed AI and private attachment uploads', a
     let json: unknown;
     if (path.endsWith('/ai')) {
       const input = request.postDataJSON();
+      expect(JSON.stringify(input.input)).toContain('Explain the empty recipes screen');
+      expect(JSON.stringify(input.input)).not.toMatch(/PRIVATE OUTSIDE RANGE|EXCLUDED END MARKER/);
       expect(input.input.annotations.join('')).not.toContain('test-proofline-token');
       json = {
         id: input.request_id,
@@ -293,12 +305,16 @@ test('files through Proofline with managed AI and private attachment uploads', a
           markdown: 'Explain how to create the first recipe.',
         },
       };
-    } else if (path.endsWith('/reports'))
+    } else if (path.endsWith('/reports')) {
+      const { markdown } = request.postDataJSON() as { markdown: string };
+      expect(markdown).toContain('Selected range');
+      expect(markdown).toContain('Explain the empty recipes screen');
+      expect(markdown).not.toMatch(/PRIVATE OUTSIDE RANGE|EXCLUDED END MARKER/);
       json = {
         id: reportId,
         url: `https://proofline.sh/recorder/reports/${org}/${reportId}`,
       };
-    else if (path.endsWith('/attachments')) {
+    } else if (path.endsWith('/attachments')) {
       if (!attachmentFailed) {
         attachmentFailed = true;
         await route.fulfill({
@@ -324,7 +340,7 @@ test('files through Proofline with managed AI and private attachment uploads', a
     route.fulfill({ body: 'Issue fixture' }),
   );
   const page = await context.newPage();
-  await page.goto(extUrl(extensionId, `share.html?session=${started.session.id}`));
+  await page.goto(extUrl(extensionId, `share.html?session=${started.session.id}${scopeQuery}`));
   await expect(page.getByLabel('Issue repository')).toHaveValue('alice/product');
   await page.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
   await expect(page.getByText('Upload incomplete', { exact: true })).toHaveCount(2);
@@ -341,7 +357,21 @@ test('files through Proofline with managed AI and private attachment uploads', a
     path: 'test-results/recorder-upload-incomplete-dark.png',
     fullPage: true,
   });
-  // Reopening must resume the durable checkpoint through File issue itself.
+  // A saved checkpoint tied to different prepared bytes cannot resume.
+  const draftKey = `shareDraft:${started.session.id}:range:${startMs}:${endMs}`;
+  const checkpoint = await background.evaluate(async (key) => {
+    const draft = (await chrome.storage.local.get(key))[key];
+    await chrome.storage.local.set({ [key]: { ...draft, selectedRevision: 'different-revision' } });
+    return draft;
+  }, draftKey);
+  expect(checkpoint.selectedRevision).toMatch(/^[a-f0-9]{64}$/);
+  const requestsBeforeStaleReload = paths.length;
+  await page.reload();
+  await expect(page.getByText('This selection has changed since publication began.', { exact: false })).toBeVisible();
+  expect(paths.length).toBe(requestsBeforeStaleReload);
+  await background.evaluate(({ key, draft }) => chrome.storage.local.set({ [key]: draft }), { key: draftKey, draft: checkpoint });
+
+  // Reopening the same revision resumes the durable checkpoint.
   await page.reload();
   await expect(page.getByText('Upload incomplete', { exact: true })).toHaveCount(2);
   const expired = connected();
@@ -356,6 +386,7 @@ test('files through Proofline with managed AI and private attachment uploads', a
   });
   expect(paths.filter((path) => path.endsWith('/issue'))).toHaveLength(1);
   expect(paths.some((path) => path.endsWith('/attachments'))).toBe(true);
+  expect(paths.filter((path) => path.endsWith('/reports'))).toHaveLength(1);
   await expect(page.getByLabel('Issue title')).toHaveValue(
     'Clarify the recipes empty state',
   );

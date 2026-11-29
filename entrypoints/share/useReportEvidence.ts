@@ -1,5 +1,7 @@
 import { useEffect, useReducer } from 'react';
-import { getAssets, getEvents } from '@/lib/storage';
+import type { BuildBundleInput } from '@/lib/export/bundle';
+import { applyLevel } from '@/lib/export/trimmer';
+import type { VerbosityLevel } from '@/lib/session/types';
 import type { SessionEvent } from '@/lib/session/types';
 
 export interface EvidenceItem {
@@ -24,14 +26,19 @@ function reducer(state: State, action: Action): State {
     : { ...state, error: action.message };
 }
 /** Owns the lifetime of local attachment URLs; no image leaves this browser. */
-export function useReportEvidence(sessionId: string) {
+export function useReportEvidence(recording: Omit<BuildBundleInput, 'level'> | undefined, level: VerbosityLevel) {
   const [state, dispatch] = useReducer(reducer, initial);
   useEffect(() => {
     let active = true;
     const urls: string[] = [];
-    void Promise.all([getEvents(sessionId), getAssets(sessionId)])
-      .then(([events, assets]) => {
+    if (!recording) return;
+    void Promise.resolve().then(() => {
         if (!active) return;
+        const { assets } = recording;
+        const events = recording.selection ? applyLevel(recording.events, level, {
+          assetsById: new Map(assets.map(({ blob: _blob, ...meta }) => [meta.id, meta])),
+          settings: recording.session.settings,
+        }) : recording.events;
         const images = new Map(
           assets
             .filter((a) => a.mime.startsWith('image/'))
@@ -88,6 +95,6 @@ export function useReportEvidence(sessionId: string) {
       active = false;
       urls.forEach((url) => URL.revokeObjectURL(url));
     };
-  }, [sessionId]);
+  }, [recording, level]);
   return state;
 }

@@ -1,9 +1,14 @@
 import { PROOFLINE_SETTINGS_KEY } from '@/lib/proofline/settings';
 import { publishProoflineReport } from '@/lib/proofline/reports';
+import { ProoflineAiCancelledError, ProoflineAiFailedError } from '@/lib/proofline/ai';
 import { prooflineRequest } from '@/lib/proofline/client';
 import { isProoflinePublication, publicationUrl, publicationReady } from '@/lib/sharing/draft';
 import { useEffect, useReducer, useRef } from 'react';
 import { getAssets, getEvents, getSession } from '@/lib/storage';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { prepareReportFromParams, scopeDraftKey } from '@/lib/export/report-data';
+import { parseReportScope } from '@/lib/export/report-scope';
 import type { BuildBundleInput } from '@/lib/export/bundle';
 import type { VerbosityLevel } from '@/lib/session/types';
 import { buildHostedReport } from '@/lib/sharing/report';
@@ -37,13 +42,15 @@ import { initialShareState, shareReducer, type ShareState } from './reducer';
 
 type Recording = Omit<BuildBundleInput, 'level'>;
 
-export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) {
+export function useShareReport(sessionId: string, initialLevel: VerbosityLevel, params: URLSearchParams) {
   const [state, dispatch] = useReducer(shareReducer, initialLevel, initialShareState);
   const recording = useRef<Recording>();
   const operation = useRef<AbortController>();
   const preparation = useRef(0);
   const writes = useRef<Promise<void>>(Promise.resolve());
-  const draftKey = `shareDraft:${sessionId}`;
+  const draftKey = useRef('');
+  const selectedRevision = useRef<string>();
+  const savedRevision = useRef<string>();
   const progress = (message: string) => dispatch({ type: 'progress', message });
 
   async function prepare(data: Recording, level: VerbosityLevel) {
@@ -52,6 +59,13 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     try {
       const files = await buildHostedReport({ ...data, level });
       if (revision !== preparation.current) return;
+      if (data.selection) {
+        const manifest = files.map(({ path, bytes, text }) => [path, bytesToHex(sha256(bytes ?? utf8ToBytes(text ?? '')))]);
+        selectedRevision.current = bytesToHex(sha256(utf8ToBytes(JSON.stringify(manifest))));
+        if (savedRevision.current && savedRevision.current !== selectedRevision.current) {
+          throw new Error('This selection has changed since publication began. Open a new selection to publish it.');
+        }
+      }
       const evidence = summaryEvidence(
         data.session,
         data.events,
@@ -70,10 +84,9 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     let active = true;
     void (async () => {
       if (!sessionId) throw new Error('Open Share report from a recorded session.');
-      const [session, settings, saved, events, assets] = await Promise.all([
+      const [session, settings, events, assets] = await Promise.all([
         getSession(sessionId),
         loadSharingSettings(),
-        chrome.storage.local.get(draftKey),
         getEvents(sessionId),
         getAssets(sessionId),
       ]);
@@ -81,11 +94,17 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
         throw new Error('This recording is no longer stored in this browser.');
       if (session.status !== 'stopped')
         throw new Error('Stop the recording before sharing it.');
+      const scope = parseReportScope(params, session);
+      const data = prepareReportFromParams(session, events, assets, params);
+      const key = scopeDraftKey(session, scope);
+      const saved = await chrome.storage.local.get(key);
       if (!active) return;
-      const draft = saved[draftKey] as SavedDraft | undefined;
-      recording.current = { session, events, assets };
-      dispatch({ type: 'loaded', session, settings, saved: draft });
-      await prepare(recording.current, draft?.publication?.level ?? initialLevel);
+      draftKey.current = key;
+      const draft = saved[key] as SavedDraft | undefined;
+      savedRevision.current = draft?.selectedRevision;
+      recording.current = data;
+      dispatch({ type: 'loaded', session: data.session, settings, saved: draft });
+      await prepare(data, draft?.publication?.level ?? draft?.selectedLevel ?? initialLevel);
     })().catch((error) => {
       if (active) dispatch({ type: 'error', message: errorMessage(error) });
     });
@@ -113,12 +132,12 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       operation.current?.abort();
       chrome.storage.onChanged.removeListener(changed);
     };
-  }, [sessionId, initialLevel, draftKey]);
+  }, [sessionId, initialLevel, params]);
 
   /** Serialize explicit writes so typing and deployment creation cannot race. */
   function persist(next: SavedDraft): Promise<void> {
     const write = writes.current.then(() =>
-      chrome.storage.local.set({ [draftKey]: next }),
+      chrome.storage.local.set({ [draftKey.current]: next }),
     );
     writes.current = write.catch(() => {});
     return write;
@@ -132,14 +151,16 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       issue: state.issue,
       attempt: state.attempt,
       summaryRequestId: state.summaryRequestId,
+      selectedRevision: savedRevision.current,
+      selectedLevel: savedRevision.current ? state.level : undefined,
       ...patch,
     };
   }
   function persistEdit(next: SavedDraft) {
     const edited = snapshot(next);
     const write = writes.current.then(() =>
-      navigator.locks.request(draftKey, async () => {
-        const stored = (await chrome.storage.local.get(draftKey))[draftKey] as
+      navigator.locks.request(draftKey.current, async () => {
+        const stored = (await chrome.storage.local.get(draftKey.current))[draftKey.current] as
           SavedDraft | undefined;
         // Another share tab may already have filed the issue while this tab was editing.
         const saved = stored
@@ -147,11 +168,14 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
               ...edited,
               repository: stored.attempt?.repository ?? stored.issue?.repository ?? edited.repository,
               publication: stored.publication,
+              summaryRequestId: stored.summaryRequestId,
+              selectedRevision: stored.selectedRevision,
+              selectedLevel: stored.selectedLevel,
               issue: stored.issue,
               attempt: stored.attempt,
             }
           : edited;
-        await chrome.storage.local.set({ [draftKey]: saved });
+        await chrome.storage.local.set({ [draftKey.current]: saved });
       }),
     );
     writes.current = write.catch(() => {});
@@ -189,7 +213,12 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
   }
   async function remember(publication?: Publication) {
     dispatch({ type: 'publication', publication });
-    await persist(snapshot({ publication }));
+    await persist(snapshot({
+      publication,
+      selectedRevision: publication ? selectedRevision.current : undefined,
+      selectedLevel: publication && recording.current?.selection ? state.level : undefined,
+    }));
+    savedRevision.current = publication ? selectedRevision.current : undefined;
   }
   async function run(
     kind: ShareState['operation'],
@@ -200,6 +229,12 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     operation.current = controller;
     dispatch({ type: 'start', operation: kind });
     try {
+      if (recording.current?.selection && ['publish', 'summary', 'github', 'check'].includes(kind)) {
+        if (!state.files.length || state.preparing || !selectedRevision.current) {
+          throw new Error('The selected report is still preparing or could not be prepared.');
+        }
+        if (!(await getSession(sessionId))) throw new Error('This recording is no longer stored in this browser.');
+      }
       await task(controller.signal);
     } catch (error) {
       dispatch({
@@ -225,28 +260,60 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
   }
   function generate() {
     return run('summary', async (signal) => {
-      const config = await loadSharingSettings();
-      progress('Generating issue summary…');
-      const draft = await generateConfiguredSummary(
-        config,
-        state.evidence,
-        signal,
-      );
-      dispatch({ type: 'draft', draft, source: 'generated' });
-      await persist(snapshot({ draft, draftSource: 'generated' }));
-      progress('Summary ready.');
+      const generateDraft = async (base: SavedDraft) => {
+        const config = await loadSharingSettings();
+        const selection = recording.current?.selection;
+        const requestId = selection && config.proofline?.aiMode === 'proofline'
+          ? base.summaryRequestId ?? crypto.randomUUID()
+          : undefined;
+        if (requestId) {
+          base = { ...base, summaryRequestId: requestId, selectedRevision: selectedRevision.current, selectedLevel: state.level };
+          await persist(base);
+          savedRevision.current = base.selectedRevision;
+          dispatch({ type: 'saved', saved: base });
+        }
+        progress('Generating issue summary…');
+        let draft: IssueDraft;
+        try {
+          draft = await generateConfiguredSummary(config, state.evidence, signal, requestId);
+        } catch (error) {
+          if (requestId && (error instanceof ProoflineAiCancelledError || error instanceof ProoflineAiFailedError)) {
+            await saveSummary({ ...base, summaryRequestId: undefined });
+          }
+          throw error;
+        }
+        await saveSummary({ ...base, draft, draftSource: 'generated', summaryRequestId: undefined });
+        progress('Summary ready.');
+      };
+      async function saveSummary(next: SavedDraft) {
+        if (!next.publication && !next.attempt && !next.issue) {
+          next = { ...next, selectedRevision: undefined, selectedLevel: undefined };
+        }
+        await persist(next);
+        savedRevision.current = next.selectedRevision;
+        dispatch({ type: 'saved', saved: next });
+      }
+      if (!recording.current?.selection) return generateDraft(snapshot());
+      await writes.current;
+      await navigator.locks.request(draftKey.current, { signal }, async () => {
+        const stored = (await chrome.storage.local.get(draftKey.current))[draftKey.current] as SavedDraft | undefined;
+        if (stored?.selectedRevision && stored.selectedRevision !== selectedRevision.current) {
+          throw new Error('The selected draft changed in another tab. Reload before generating a summary.');
+        }
+        await generateDraft(stored ?? snapshot());
+      });
     });
   }
   function publish() {
-    return run('publish', async (signal) => {
+    const publishFiles = async (signal: AbortSignal) => {
       if (!state.files.length) throw new Error('The report is still preparing.');
       const settings = await loadSharingSettings();
-      if (settings.proofline?.publishing === 'proofline' || (state.publication && isProoflinePublication(state.publication))) {
+      if (state.publication ? isProoflinePublication(state.publication) : settings.proofline?.publishing === 'proofline') {
         await publishProoflineReport(settings.proofline!, state.files, state.draft.title, state.level, state.publication, remember, progress, signal);
         progress('Private report published.');
         return;
       }
-      const config = settings.cloudflare;
+      const config = state.publication ? await publishedConfig() : settings.cloudflare;
       const { apiToken: _secret, ...destination } = config;
       const deployment = await publishReport(
         config,
@@ -257,6 +324,19 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       );
       await remember({ deployment, destination, level: state.level });
       progress('Report published. File a GitHub issue to share its link.');
+    };
+    return run('publish', async (signal) => {
+      if (!recording.current?.selection) return publishFiles(signal);
+      await writes.current;
+      await navigator.locks.request(draftKey.current, { signal }, async () => {
+        const stored = (await chrome.storage.local.get(draftKey.current))[draftKey.current] as SavedDraft | undefined;
+        if (JSON.stringify(stored?.publication) !== JSON.stringify(state.publication) ||
+            (stored?.selectedRevision && stored.selectedRevision !== selectedRevision.current)) {
+          throw new Error('The selected draft changed in another tab. Reload the page before publishing.');
+        }
+        if (!(await getSession(sessionId))) throw new Error('This recording is no longer stored in this browser.');
+        await publishFiles(signal);
+      });
     });
   }
   function checkDeployment() {
@@ -299,11 +379,17 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     return run('github', async (signal) => {
       await writes.current;
       await navigator.locks.request(
-        draftKey,
+        draftKey.current,
         { mode: 'exclusive', signal },
         async () => {
-          const stored = (await chrome.storage.local.get(draftKey))[draftKey] as
+          const stored = (await chrome.storage.local.get(draftKey.current))[draftKey.current] as
             SavedDraft | undefined;
+          if (recording.current?.selection && stored?.selectedRevision && stored.selectedRevision !== selectedRevision.current) {
+            throw new Error('The selected draft changed in another tab. Reload before filing.');
+          }
+          if (recording.current?.selection && !(await getSession(sessionId))) {
+            throw new Error('This recording is no longer stored in this browser.');
+          }
           const saved = stored ? { ...stored, repository: stored.repository || state.repository } : snapshot();
           await rememberRepository(saved.attempt?.repository ?? saved.repository);
           const result = await fileIssue({
@@ -316,7 +402,11 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
             progress,
             stage: (stage) => dispatch({ type: 'stage', stage }),
             save: async (next) => {
-              await persist(next);
+              const checkpoint = recording.current?.selection && (next.attempt || next.publication || next.summaryRequestId)
+                ? { selectedRevision: selectedRevision.current, selectedLevel: state.level }
+                : {};
+              await persist({ ...next, ...checkpoint });
+              if (checkpoint.selectedRevision) savedRevision.current = checkpoint.selectedRevision;
               dispatch({ type: 'saved', saved: next });
             },
           });
@@ -346,6 +436,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     busy: state.operation !== 'idle',
     ready: publicationReady(state.publication),
     provider: SUMMARY_PROVIDERS.find((p) => p.id === state.settings.provider)!,
+    recording: recording.current,
     totalBytes: state.files.reduce(
       (sum, f) =>
         sum + (f.bytes?.byteLength ?? new TextEncoder().encode(f.text ?? '').length),
@@ -362,7 +453,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       submitIssue,
       copyIssue,
       changeLevel: (level: VerbosityLevel) => {
-        if (recording.current && !state.publication && !operation.current)
+        if (recording.current && !state.publication && !state.attempt && !savedRevision.current && !operation.current)
           void prepare(recording.current, level);
       },
       confirmDelete: (confirming: boolean) =>

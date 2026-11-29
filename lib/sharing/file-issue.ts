@@ -122,8 +122,9 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
   signal.throwIfAborted();
   input.stage?.('publish');
   if (
-    settings.proofline?.publishing === 'proofline' ||
-    (saved.publication && isProoflinePublication(saved.publication))
+    saved.publication
+      ? isProoflinePublication(saved.publication)
+      : settings.proofline?.publishing === 'proofline'
   ) {
     await publishProoflineReport(
       settings.proofline!,

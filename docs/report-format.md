@@ -111,3 +111,16 @@ Follow these steps in order:
 ## Local and hosted reports
 
 ZIP export and hosted report publication share the evidence bundle but have separate storage lifecycles. Internal managed-transcription request IDs and dictionaries are stripped from exported events. The local HTML viewer and hosted page render evidence from this bundle; neither includes API credentials. Deleting the local session does not delete a published report. See [sharing setup](sharing.md).
+
+### Export a selected range
+
+Open a completed recording and expand **Choose range or download**. Choose
+**Selected range**, then enter the elapsed start and end in milliseconds. The
+start is included and the end is excluded. Use **Preview timeline** to inspect
+the selected events, **Download selected range .zip** to save them, or **Share
+selected range** to open an issue draft scoped to those same bounds.
+
+Network requests and transcripts need a recorded interval wholly within the
+range. Audio and video files are omitted. Starting page context comes from
+recorded navigation and shows unknown for tabs with no history at the start.
+Full recording is the default. Each range has its own saved share draft.

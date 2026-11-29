@@ -15,6 +15,8 @@ import {
   getEvents,
   getSession,
 } from '@/lib/storage';
+import { prepareReportData, rangeLabel } from '@/lib/export/report-data';
+import { parseReportScope, serializeReportScope } from '@/lib/export/report-scope';
 import { buildBundle, estimateForLevels } from '@/lib/export/bundle';
 import { zipFiles } from '@/lib/export/zip';
 import DOMPurify from 'dompurify';
@@ -26,6 +28,8 @@ import { fileToDataUrl, sessionFolderName } from '../store';
 
 interface ExportPanelProps {
   sessionId: string;
+  initialScope?: import('@/lib/export/report-scope').SelectedReportScope;
+  initialLevel?: VerbosityLevel;
 }
 
 /** Above this token estimate a level is flagged as risky for model context. */
@@ -39,10 +43,17 @@ const LEVEL_LABELS: Record<VerbosityLevel, string> = {
   L3: 'Minimal',
 };
 
-export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element {
+export function ExportPanel({ sessionId, initialScope, initialLevel = 'L1' }: ExportPanelProps): React.JSX.Element {
+  const [selected, setSelected] = useState(!!initialScope);
+  const [start, setStart] = useState(String(initialScope?.startMs ?? 0));
+  const [end, setEnd] = useState(initialScope ? String(initialScope.endMs) : '');
+  const [duration, setDuration] = useState<number>();
+  const [preview, setPreview] = useState<{ key: string; query: string; label: string; count: number; omissions: number }>();
+  const key = JSON.stringify([sessionId, selected, start, end]);
+  const ready = preview?.key === key;
   const [estimates, setEstimates] = useState<TokenEstimate[] | null>(null);
   const [loadError, setLoadError] = useState<string | undefined>();
-  const [level, setLevel] = useState<VerbosityLevel>('L1');
+  const [level, setLevel] = useState<VerbosityLevel>(initialLevel);
 
   // Follow level changes made in an open report tab, so the two choosers never
   // disagree (the radio onChange broadcasts the same event the other way).
@@ -73,8 +84,25 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
           getEvents(sessionId),
           getAssetsMeta(sessionId),
         ]);
-        const result = estimateForLevels(events, assets, session);
-        if (!cancelled) setEstimates(result);
+        const durationMs = session.endedAt === undefined ? undefined : session.endedAt - session.startedAt;
+        if (!cancelled) setDuration(durationMs);
+        const params = selected
+          ? new URLSearchParams({ scope: 'range', startMs: start, endMs: end })
+          : new URLSearchParams();
+        const scope = parseReportScope(params, session);
+        const data = prepareReportData(session, events, assets, scope);
+        if (data.selection && !data.events.length) throw new Error('The selected range contains no eligible evidence.');
+        const result = estimateForLevels(data.events, data.assets, data.session, data.selection);
+        if (!cancelled) {
+          setEstimates(result);
+          setPreview({
+            key,
+            query: serializeReportScope(scope, session).toString(),
+            label: data.selection ? rangeLabel(data.selection) : '',
+            count: data.events.length,
+            omissions: data.selection?.omissions.length ?? 0,
+          });
+        }
       } catch (err) {
         if (!cancelled) setLoadError(describe(err));
       }
@@ -82,7 +110,7 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
     return () => {
       cancelled = true;
     };
-  }, [sessionId]);
+  }, [sessionId, selected, start, end, key]);
 
   // Once estimates land, if the selected level is over the limit, nudge to L1.
   useEffect(() => {
@@ -93,21 +121,23 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
   }, [estimates]);
 
   const onDownload = async () => {
-    if (building) return;
+    if (building || !ready) return;
     setBuilding(true);
     setBuildError(undefined);
     setPhase('Preparing…');
     let url: string | undefined;
     try {
-      const session = await getSession(sessionId);
-      if (!session) throw new Error('Session not found.');
-      const [events, assets] = await Promise.all([
+      const source = await getSession(sessionId);
+      if (!source) throw new Error('Session not found.');
+      const [storedEvents, storedAssets] = await Promise.all([
         getEvents(sessionId),
         getAssets(sessionId),
       ]);
+      const data = prepareReportData(source, storedEvents, storedAssets, parseReportScope(new URLSearchParams(preview.query), source));
+      const { session, events, assets, selection } = data;
 
       setPhase('Building report…');
-      const files = await buildBundle({ session, events, assets, level });
+      const files = await buildBundle({ ...data, level });
 
       if (includeHtml) {
         setPhase('Rendering HTML…');
@@ -128,6 +158,7 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
         }
         const html = buildReportHtml({
           session,
+          selection,
           events: trimmed,
           assets: meta,
           level,
@@ -173,6 +204,27 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
 
       {loadError && <p className="export__error">{loadError}</p>}
 
+      <fieldset disabled={building}>
+        <legend>Report scope</legend>
+        <label>
+          <select aria-label="Report scope" value={selected ? 'range' : 'full'} onChange={(event) => {
+            if (event.target.value === 'range') {
+              setStart('0');
+              setEnd(duration === undefined ? '' : String(duration));
+            }
+            setSelected(event.target.value === 'range');
+          }}>
+            <option value="full">Full recording</option>
+            <option value="range" disabled={!duration}>Selected range</option>
+          </select>
+        </label>
+        {selected && <>
+          <label>Start (ms) <input type="number" min={0} max={duration} step={1} value={start} onChange={(event) => setStart(event.target.value)} /></label>
+          <label>End (ms) <input type="number" min={1} max={duration} step={1} value={end} onChange={(event) => setEnd(event.target.value)} /></label>
+          <p>Audio and video files are omitted.</p>
+          {ready && <p>{preview.label} · {Number(end) - Number(start)} ms · {preview.count} eligible events · {preview.omissions} omissions</p>}
+        </>}
+      </fieldset>
       {!estimates && !loadError && (
         <p className="export__loading">Estimating…</p>
       )}
@@ -231,9 +283,9 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
         type="button"
         className="btn btn--primary export__download"
         onClick={() => void onDownload()}
-        disabled={building || !estimates}
+        disabled={building || !ready || !estimates}
       >
-        {building ? phase || 'Working…' : 'Download .zip'}
+        {building ? phase || 'Working…' : selected ? 'Download selected range .zip' : 'Download .zip'}
       </button>
 
       {building && (
@@ -247,8 +299,13 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
         </div>
       )}
       {buildError && <p className="export__error">{buildError}</p>}
-      <button type="button" className="btn export__share" onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL(`/share.html?session=${encodeURIComponent(sessionId)}&level=${level}`) })}>
-        Share report & create issue
+      <button type="button" className="btn" disabled={!ready || building} onClick={() => {
+        if (ready) void chrome.tabs.create({ url: chrome.runtime.getURL(`/report.html?session=${encodeURIComponent(sessionId)}&level=${level}${preview.query ? `&${preview.query}` : ''}`) });
+      }}>Preview timeline</button>
+      <button type="button" className="btn export__share" disabled={!ready || building} onClick={() => {
+        if (ready) void chrome.tabs.create({ url: chrome.runtime.getURL(`/share.html?session=${encodeURIComponent(sessionId)}&level=${level}${preview.query ? `&${preview.query}` : ''}`) });
+      }}>
+        {selected ? 'Share selected range' : 'Share full recording'}
       </button>
     </div>
   );
