@@ -11,6 +11,7 @@ import {
   buildKeyMatcher,
   redactBody,
   redactHeaders,
+  redactSecretsInText,
   redactUrl,
   redactUrlsInText,
 } from './redaction';
@@ -100,6 +101,92 @@ describe('redactUrlsInText', () => {
       'Request failed at https://api.test/app.js?token=secret):123:456',
       EMPTY_RULES,
     )).toBe(`Request failed at https://api.test/app.js?token=${REDACTED}`);
+  });
+});
+
+describe('redactSecretsInText', () => {
+  const JWT_SAMPLE =
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+
+  it('redacts Bearer and Basic credentials, keeping the scheme', () => {
+    expect(
+      redactSecretsInText('Authorization: Bearer abcdef0123456789abcdef', EMPTY_RULES),
+    ).toBe(`Authorization: Bearer ${REDACTED}`);
+    expect(
+      redactSecretsInText('sent Bearer abcdef0123456789abcdef to /api', EMPTY_RULES),
+    ).toBe(`sent Bearer ${REDACTED} to /api`);
+    expect(
+      redactSecretsInText('header Basic dXNlcjpwYXNzd29yZDEyMw==', EMPTY_RULES),
+    ).toBe(`header Basic ${REDACTED}`);
+  });
+
+  it('redacts JSON Web Tokens anywhere in the text', () => {
+    expect(
+      redactSecretsInText(`session restored from ${JWT_SAMPLE} ok`, EMPTY_RULES),
+    ).toBe(`session restored from ${REDACTED} ok`);
+  });
+
+  it('redacts values under secret-looking keys in key=value and key: value text', () => {
+    expect(
+      redactSecretsInText('login failed: password=hunter2 user=ali', EMPTY_RULES),
+    ).toBe(`login failed: password=${REDACTED} user=ali`);
+    expect(redactSecretsInText('api_key: sk_live_123, region: eu', EMPTY_RULES)).toBe(
+      `api_key: ${REDACTED}, region: eu`,
+    );
+    expect(
+      redactSecretsInText(`config {apiKey: 'sk_live_123', debug: true}`, EMPTY_RULES),
+    ).toBe(`config {apiKey: '${REDACTED}', debug: true}`);
+  });
+
+  it('redacts a logged JSON string structurally, including nested secrets', () => {
+    const input = JSON.stringify({
+      user: 'ali',
+      accessToken: 'sk_live_123',
+      session: { id: 'abc' },
+    });
+    expect(JSON.parse(redactSecretsInText(input, EMPTY_RULES))).toEqual({
+      user: 'ali',
+      accessToken: REDACTED,
+      session: REDACTED,
+    });
+  });
+
+  it('redacts quoted keys inside text that is not whole JSON', () => {
+    expect(
+      redactSecretsInText('response {"user":"ali","token":"t-123"} (200)', EMPTY_RULES),
+    ).toBe(`response {"user":"ali","token":"${REDACTED}"} (200)`);
+  });
+
+  it('honors custom body key patterns', () => {
+    expect(
+      redactSecretsInText(
+        'ticket=T-99 order=42',
+        rules({ bodyKeyPatterns: ['^ticket$'] }),
+      ),
+    ).toBe(`ticket=${REDACTED} order=42`);
+  });
+
+  it('leaves ordinary diagnostics readable', () => {
+    for (const input of [
+      'token expired, please sign in again',
+      'Missing Bearer token',
+      'Basic setup complete',
+      'password reset email sent',
+      'token: null',
+      'Uncaught TypeError: x is undefined',
+      '    at login (https://app.test/auth.js:12:5)',
+      'GET https://app.test/session/list 500',
+    ]) {
+      expect(redactSecretsInText(input, EMPTY_RULES)).toBe(input);
+    }
+  });
+
+  it('is idempotent on already redacted text', () => {
+    const once = redactSecretsInText(
+      'password=hunter2 Bearer abcdef0123456789abcdef',
+      EMPTY_RULES,
+    );
+    expect(redactSecretsInText(once, EMPTY_RULES)).toBe(once);
   });
 });
 
