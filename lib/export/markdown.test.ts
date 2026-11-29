@@ -275,6 +275,35 @@ describe('renderReport', () => {
     expect(md).toContain('3 endpoint(s)');
   });
 
+  it('mentions the Playwright reproduction test in the header when present before tabs', () => {
+    const md = renderReport({
+      ...buildSession(),
+      playwright: { path: 'reproduce.spec.ts' },
+    });
+    const tabsIdx = md.indexOf('### Tabs');
+    const reproIdx = md.indexOf('- **Reproduction test:** `reproduce.spec.ts` (run with `npx playwright test reproduce.spec.ts`)');
+    expect(reproIdx).toBeGreaterThan(-1);
+    expect(tabsIdx).toBeGreaterThan(reproIdx);
+  });
+
+  it('quotes paths with spaces in the header reproduction command before tabs', () => {
+    const md = renderReport({
+      ...buildSession(),
+      playwright: { path: 'tests/e2e/bug repro.spec.ts' },
+    });
+    const tabsIdx = md.indexOf('### Tabs');
+    const reproIdx = md.indexOf('- **Reproduction test:** `tests/e2e/bug repro.spec.ts` (run with `npx playwright test "tests/e2e/bug repro.spec.ts"`)');
+    expect(reproIdx).toBeGreaterThan(-1);
+    expect(tabsIdx).toBeGreaterThan(reproIdx);
+  });
+
+  it('omits the Playwright reproduction test line when absent', () => {
+    const md = renderReport(buildSession());
+    expect(md).not.toContain('Reproduction test');
+    expect(md).not.toContain('reproduce.spec.ts');
+    expect(md).not.toContain('npx playwright test');
+  });
+
   it('omits the API-spec header line when no spec was compiled', () => {
     const md = renderReport(buildSession());
     expect(md).not.toContain('API spec');

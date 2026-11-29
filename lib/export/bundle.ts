@@ -24,6 +24,7 @@ import type { TrimContext } from './trimmer';
 import { renderManifest, renderReport } from './markdown';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
+import { buildPlaywrightScript } from './playwright';
 import { estimateTokens } from './tokens';
 
 export interface ExportFile {
@@ -346,12 +347,19 @@ export async function buildBundle(
   }
 
   // 3) Text artifacts.
+  const har = buildHar(session, trimmed);
+  const playwright = { path: 'reproduce.spec.ts' };
+  const playwrightSpec = buildPlaywrightScript(session, trimmed, {
+    useHar: Boolean(har),
+  });
+
   const report = renderReport({
     session,
     events: trimmed,
     assets: assetsMeta,
     level,
     assetPath,
+    playwright,
     ...(openapi ? { openapi } : {}),
   });
   const manifest = renderManifest({
@@ -385,9 +393,9 @@ export async function buildBundle(
     { path: 'session.json', text: sessionJson },
     { path: 'MANIFEST.md', text: manifest },
     { path: 'transcript.json', text: JSON.stringify(transcript, null, 2) },
+    { path: 'reproduce.spec.ts', text: playwrightSpec },
   ];
   if (openapiFile) files.push(openapiFile);
-  const har = buildHar(session, trimmed);
   if (har) files.push({ path: 'network.har', text: JSON.stringify(har, null, 2) });
 
   // 4) Every surviving (deduped) asset as raw bytes, written once.

@@ -20,6 +20,7 @@ import {
 import { isDictatedSpeech } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
+import { buildPlaywrightScript } from '@/lib/export/playwright';
 import { zipFiles } from '@/lib/export/zip';
 import { sessionFolderName } from '@/lib/util/naming';
 import { broadcast, onBroadcast } from '@/lib/messaging';
@@ -42,6 +43,7 @@ const titleEl = document.getElementById('bar-title') as HTMLElement;
 const metaEl = document.getElementById('bar-meta') as HTMLElement;
 const levelsEl = document.getElementById('bar-levels') as HTMLElement;
 const downloadBtn = document.getElementById('download') as HTMLButtonElement;
+const copyTestBtn = document.getElementById('copy-test') as HTMLButtonElement | null;
 
 // Start at Standard — the same default as the side panel's export chooser, so
 // the two surfaces agree the moment a session stops. Selections sync both ways
@@ -126,6 +128,7 @@ async function load(): Promise<void> {
   }
   const assetsMeta: AssetMeta[] = assets.map(({ blob: _b, ...m }) => m);
   loaded = { session, events, assetsMeta, mediaUrls };
+  if (copyTestBtn) copyTestBtn.disabled = false;
   renderLevels();
   render();
 }
@@ -545,6 +548,42 @@ downloadBtn.addEventListener('click', async () => {
   } finally {
     downloadBtn.disabled = false;
     downloadBtn.textContent = label;
+  }
+});
+
+const RESTING_COPY_LABEL = 'Copy Playwright test';
+let copyTimer: ReturnType<typeof setTimeout> | undefined;
+let copyInProgress = false;
+
+copyTestBtn?.addEventListener('click', async () => {
+  if (!copyTestBtn || copyInProgress) return;
+  if (copyTimer !== undefined) {
+    clearTimeout(copyTimer);
+    copyTimer = undefined;
+  }
+  if (!loaded || !loaded.session) {
+    copyTestBtn.textContent = 'Copy failed';
+    copyTimer = setTimeout(() => {
+      copyTestBtn.textContent = RESTING_COPY_LABEL;
+    }, 2000);
+    return;
+  }
+  copyInProgress = true;
+  try {
+    const script = buildPlaywrightScript(loaded.session, loaded.events, { useHar: false });
+    await navigator.clipboard.writeText(script);
+    copyTestBtn.textContent = 'Copied test!';
+    copyTimer = setTimeout(() => {
+      copyTestBtn.textContent = RESTING_COPY_LABEL;
+    }, 2000);
+  } catch (err) {
+    console.error('Failed to copy Playwright script', err);
+    copyTestBtn.textContent = 'Copy failed';
+    copyTimer = setTimeout(() => {
+      copyTestBtn.textContent = RESTING_COPY_LABEL;
+    }, 2000);
+  } finally {
+    copyInProgress = false;
   }
 });
 
