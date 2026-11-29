@@ -85,15 +85,44 @@ test('files an issue in one click with an automatic summary and protected report
 }) => {
   const page = await context.newPage();
   await page.goto('/');
+  await context.route('http://localhost:5319/api/order-status', (route) =>
+    route.fulfill({ status: 503, json: { details: 'synthetic-body-excluded-from-summary' } }),
+  );
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
   const started = await dispatch<{ ok: boolean; session: { id: string } }>(background, {
     kind: 'session/start',
-    tabId: await tabIdForUrl(background, 'http://localhost:5319'),
+    tabId,
   });
   expect(started.ok).toBe(true);
-  await dispatch(background, {
-    kind: 'marker/add',
-    name: 'Checkout unexpectedly returns an error',
+  await page.evaluate(async () => {
+    for (let i = 0; i < 8; i++) console.warn(`Unrelated early paint warning ${i}`);
+    await fetch('/api/order-status');
+    setTimeout(() => { throw new TypeError('orderStatus is undefined'); }, 0);
   });
+  await expect.poll(async () => {
+    const { events } = await dispatch<{ events: { type: string; payload: { message?: string } }[] }>(background, {
+      kind: 'events/get', sessionId: started.session.id,
+    });
+    return events.some((event) => event.type === 'error' && event.payload.message?.includes('orderStatus is undefined'));
+  }).toBe(true);
+  await dispatch(background, { kind: 'point-annotation/toggle', on: true }, tabId);
+  const annotation = await dispatch<{ ok: boolean }>(background, {
+    kind: 'point-annotation/save',
+    text: 'Checkout unexpectedly shows a blank order status',
+    rect: { x: 30, y: 30, w: 200, h: 30 },
+    viewport: { w: 1280, h: 720 },
+  }, tabId);
+  expect(annotation.ok).toBe(true);
+  await dispatch(background, { kind: 'point-annotation/toggle', on: false }, tabId);
+  await page.evaluate(() => {
+    for (let i = 0; i < 64; i++) console.warn(`Unrelated late paint warning ${i}`);
+  });
+  await expect.poll(async () => {
+    const { events } = await dispatch<{ events: { type: string; payload: { text?: string } }[] }>(background, {
+      kind: 'events/get', sessionId: started.session.id,
+    });
+    return events.filter((event) => event.type === 'console' && event.payload.text?.startsWith('Unrelated late paint warning')).length;
+  }).toBe(64);
   await dispatch(background, { kind: 'session/stop' });
   const sessionId = started.session.id;
   const accountId = 'a'.repeat(32);
@@ -172,7 +201,12 @@ test('files an issue in one click with an automatic summary and protected report
   );
   await context.route('https://api.openai.com/v1/chat/completions', async (route) => {
     expect(route.request().headers().authorization).toBe('Bearer model-private-key');
-    expect(route.request().postData()).toContain('Checkout unexpectedly');
+    const evidence: string = route.request().postDataJSON().messages[1].content;
+    expect(evidence).toContain('Checkout unexpectedly shows a blank order status');
+    expect(evidence).toContain('orderStatus is undefined');
+    expect(evidence).toContain('GET http://localhost:5319/api/order-status: 503');
+    expect(evidence).not.toContain('synthetic-body-excluded-from-summary');
+    expect(evidence.length).toBeLessThanOrEqual(60_000);
     await route.fulfill({
       json: {
         choices: [
