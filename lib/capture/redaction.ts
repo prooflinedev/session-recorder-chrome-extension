@@ -96,6 +96,13 @@ const CARRIER_ENCODED_BYTE_CAP = 4096;
 const CARRIER_DECODED_BYTE_CAP = 4096;
 const CARRIER_OP_CAP = 65536;
 
+/**
+ * Body JSON is allowed to nest deeper than URL carriers, but not without bound:
+ * the walk and the pretty print both grow with depth. 64 is far below any stack
+ * limit and keeps serialised output small.
+ */
+const JSON_BODY_DEPTH_CAP = 64;
+
 /** Encoded form of the marker, used when a nested value cannot be inspected. */
 const ENCODED_REDACTED = encodeURIComponent(REDACTED);
 
@@ -194,11 +201,18 @@ function buildUrlMatcher(rules: RedactionRules): (name: string) => boolean {
 function redactJsonValue(
   value: unknown,
   matcher: (key: string) => boolean,
+  depth = 0,
+  budget: RedactionBudget = freshBudget(),
 ): { value: unknown; redacted: boolean } {
+  // Fail closed for subtrees we cannot inspect: masking the whole value keeps a
+  // secret below the cap from being returned as clean, and bounds the work.
+  if (depth > JSON_BODY_DEPTH_CAP || !spend(budget, 1)) {
+    return { value: REDACTED, redacted: true };
+  }
   if (Array.isArray(value)) {
     let redacted = false;
     const arr = value.map((item) => {
-      const r = redactJsonValue(item, matcher);
+      const r = redactJsonValue(item, matcher, depth + 1, budget);
       if (r.redacted) redacted = true;
       return r.value;
     });
@@ -212,7 +226,7 @@ function redactJsonValue(
         setOwn(obj, key, REDACTED);
         redacted = true;
       } else {
-        const r = redactJsonValue(val, matcher);
+        const r = redactJsonValue(val, matcher, depth + 1, budget);
         if (r.redacted) redacted = true;
         setOwn(obj, key, r.value);
       }
@@ -245,6 +259,7 @@ function looksLikeJson(text: string): boolean {
 function redactLooseJson(
   text: string,
   matcher: (key: string) => boolean,
+  budget: RedactionBudget = freshBudget(),
 ): { text: string; redacted: boolean } {
   const prefix = XSSI_PREFIX.exec(text)?.[0] ?? '';
   const rest = text.slice(prefix.length);
@@ -252,10 +267,14 @@ function redactLooseJson(
   let redacted = false;
   const out = chunks.map((chunk) => {
     if (!isJson(chunk)) return chunk;
-    const r = redactJsonValue(JSON.parse(chunk), matcher);
+    const r = redactJsonValue(JSON.parse(chunk), matcher, 0, budget);
     if (!r.redacted) return chunk;
     redacted = true;
-    return chunks.length === 1 ? JSON.stringify(r.value, null, 2) : JSON.stringify(r.value);
+    try {
+      return chunks.length === 1 ? JSON.stringify(r.value, null, 2) : JSON.stringify(r.value);
+    } catch {
+      return REDACTED;
+    }
   });
   return redacted ? { text: prefix + out.join('\n'), redacted: true } : { text, redacted: false };
 }
@@ -304,6 +323,7 @@ export function redactBody(
   rules: RedactionRules,
 ): { text: string; redacted: boolean } {
   const matcher = buildKeyMatcher(rules);
+  const budget = freshBudget();
   const m = (mime ?? '').toLowerCase();
 
   const isJsonMime = m.includes('json');
@@ -318,11 +338,15 @@ export function redactBody(
     try {
       parsed = JSON.parse(text);
     } catch {
-      return redactLooseJson(text, matcher);
+      return redactLooseJson(text, matcher, budget);
     }
-    const r = redactJsonValue(parsed, matcher);
+    const r = redactJsonValue(parsed, matcher, 0, budget);
     if (!r.redacted) return { text, redacted: false };
-    return { text: JSON.stringify(r.value, null, 2), redacted: true };
+    try {
+      return { text: JSON.stringify(r.value, null, 2), redacted: true };
+    } catch {
+      return { text: REDACTED, redacted: true };
+    }
   }
 
   return { text, redacted: false };

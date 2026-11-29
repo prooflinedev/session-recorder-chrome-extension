@@ -1038,3 +1038,29 @@ describe('Proofline review regressions', () => {
     expect(out[out.length - 1]!.value).toBe(`https://x/?b=${REDACTED}`);
   });
 });
+
+describe('JSON body resource bound', () => {
+  const deepObjects = (depth: number) =>
+    '{"a":'.repeat(depth) + '{"token":"SECRET"}' + '}'.repeat(depth);
+  const deepArrays = (depth: number) =>
+    '['.repeat(depth) + '{"token":"SECRET"}' + ']'.repeat(depth);
+
+  it('does not throw, leak or amplify a deeply nested object body', () => {
+    const input = deepObjects(5000);
+    const out = redactBody(input, 'application/json', EMPTY_RULES);
+    expect(out.text).not.toContain('SECRET');
+    expect(out.text.length).toBeLessThan(20_000);
+  });
+
+  it('does not throw on a deeply nested array body', () => {
+    const out = redactBody(deepArrays(3000), 'application/json', EMPTY_RULES);
+    expect(out.text).not.toContain('SECRET');
+    expect(out.text.length).toBeLessThan(20_000);
+  });
+
+  it('bounds an XSSI-prefixed reply the same way', () => {
+    const out = redactBody(")]}'\n" + deepObjects(5000), 'application/json', EMPTY_RULES);
+    expect(out.text.startsWith(")]}'")).toBe(true);
+    expect(out.text).not.toContain('SECRET');
+  });
+});
