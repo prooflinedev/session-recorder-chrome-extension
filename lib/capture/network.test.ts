@@ -390,6 +390,42 @@ describe('NetworkCapturer binary bodies', () => {
     expect(body.text).toContain('plain text here');
     expect(body.text).not.toContain('binary body');
   });
+
+  it('preserves text/event-stream responses as readable text instead of binary markers', async () => {
+    const sseText = [
+      'event: message',
+      'data: {"choices":[{"delta":{"content":"Hello world"}}]}',
+      '',
+      'data: [DONE]',
+      '',
+    ].join('\n');
+
+    const { cap, emitted } = makeCapturer({
+      send: vi.fn(async () => ({ body: sseText, base64Encoded: false })),
+    });
+    const rid = 'r-sse';
+    cap.handle(2, 'Network.requestWillBeSent', {
+      requestId: rid,
+      request: { method: 'POST', url: 'https://api.example.com/v1/chat', headers: {} },
+      type: 'Fetch',
+    });
+    cap.handle(2, 'Network.responseReceived', {
+      requestId: rid,
+      response: {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        mimeType: 'text/event-stream',
+      },
+    });
+    cap.handle(2, 'Network.loadingFinished', { requestId: rid });
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+
+    const body = payloadOf(emitted[0]!).responseBody!;
+    expect(body.present).toBe(true);
+    expect(body.text).not.toContain('binary body');
+    expect(body.text).toContain('Hello world');
+    expect(body.text).toContain('data: [DONE]');
+  });
 });
 
 describe('NetworkCapturer redirects', () => {
