@@ -815,8 +815,11 @@ function redactValue(
       } else setOwn(out, key, val);
     } else if (key === 'wsFrames' && Array.isArray(val)) {
       setOwn(out, key, val.map((f) => {
+        const frameOpcode = f !== null && typeof f === 'object'
+          ? (f as { opcode?: unknown }).opcode
+          : undefined;
         if (f !== null && typeof f === 'object' &&
-            (f as { opcode?: unknown }).opcode === 1 &&
+            (frameOpcode === 0 || frameOpcode === 1) &&
             typeof (f as { text?: unknown }).text === 'string') {
           const frame = f as { text: string };
           return { ...frame, text: redactWsText(frame.text, rules) };

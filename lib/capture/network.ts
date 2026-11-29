@@ -436,11 +436,14 @@ export class NetworkCapturer {
       response && typeof response.opcode === 'number' ? response.opcode : 0;
     const payload = (response && asString(response.payloadData)) ?? '';
     const settings = this.deps.getSettings();
-    // Text frames only (opcode 1); binary frames are base64 and have no keys.
+    // Text frames (opcode 1) and continuation frames (opcode 0) can both carry
+    // text; binary frames (opcode 2) are base64 and have no keys. Frames are
+    // stored individually: a credential split across frame boundaries is not
+    // reassembled here and remains a documented limit.
     // redactBody handles JSON/form keys; redactWsText additionally closes
     // scheme-less URL carriers (e.g. {"url":"/cb?code=S"}) in frame text.
     let text =
-      settings.redactionEnabled && opcode === 1
+      settings.redactionEnabled && (opcode === 0 || opcode === 1)
         ? redactWsText(payload, settings.customRedaction)
         : payload;
     let truncated = false;

@@ -497,6 +497,16 @@ describe('structural redaction matrix', () => {
     expect(out.wsFrames[0]!.text).not.toContain('code=S');
   });
 
+  it('scrubs secrets in opcode-0 WebSocket continuation frames', () => {
+    const out = redactEventPayload(
+      'net-request',
+      { wsFrames: [{ opcode: 0, text: '{"token":"SECRET0"}' }] },
+      EMPTY_RULES,
+    ) as { wsFrames: { text: string }[] };
+    expect(out.wsFrames[0]!.text).not.toContain('SECRET0');
+    expect(JSON.parse(out.wsFrames[0]!.text)).toEqual({ token: REDACTED });
+  });
+
   it('F1: scrubs both JSON carriers and embedded URLs in one WS frame', () => {
     const out = redactWsText(
       '{"url":"/cb?code=A","payload":"https://x.test/cb?code=S3CR3T"}',

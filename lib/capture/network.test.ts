@@ -5,6 +5,7 @@ import type {
   RawEvent,
 } from '@/lib/session/types';
 import { NetworkCapturer, type NetworkDeps } from './network';
+import { REDACTED } from './redaction';
 
 const SETTINGS: CaptureSettings = {
   screenshotPolicy: 'key-moments',
@@ -84,6 +85,31 @@ describe('NetworkCapturer WebSockets', () => {
       opcode: 2,
       text: 'AAECAwQF',
     });
+  });
+
+  it('redacts secrets carried by opcode-0 continuation frames', () => {
+    const { cap, emitted } = makeCapturer();
+    const rid = 'ws-0';
+    cap.handle(7, 'Network.webSocketCreated', {
+      requestId: rid,
+      url: 'wss://app.example.com/api/chat',
+      initiator: { type: 'script' },
+    });
+    cap.handle(7, 'Network.webSocketFrameSent', {
+      requestId: rid,
+      response: { opcode: 1, payloadData: '{"n":1}' },
+    });
+    cap.handle(7, 'Network.webSocketFrameSent', {
+      requestId: rid,
+      response: { opcode: 0, payloadData: '{"token":"SECRET0"}' },
+    });
+    cap.flushOpen();
+
+    const frames = payloadOf(emitted[0]!).wsFrames!;
+    const text = frames[1]!.text ?? '';
+    expect(frames[1]).toMatchObject({ dir: 'sent', opcode: 0 });
+    expect(text).not.toContain('SECRET0');
+    expect(JSON.parse(text)).toEqual({ token: REDACTED });
   });
 
   it('does not double-emit: a socket flushed then closed emits exactly once', () => {
