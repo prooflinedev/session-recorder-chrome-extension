@@ -8,7 +8,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { CaptureSettings, SessionEvent } from '@/lib/session/types';
-import { createSession } from '@/lib/storage';
+import { createSession, putAsset } from '@/lib/storage';
 
 const stored: SessionEvent[] = [];
 const broadcastMessages: unknown[] = [];
@@ -368,5 +368,46 @@ describe('capture funnel wiring', () => {
       tabsGet.mockImplementation(originalGet);
       await testHook({ kind: 'session/stop' }, 1);
     }
+  });
+
+  it('file/attach honours fileCapBytes just like capture/fileBlob', async () => {
+    stored.length = 0;
+    broadcastMessages.length = 0;
+    vi.mocked(putAsset).mockClear();
+    await import('../../entrypoints/background');
+    const testHook = (globalThis as Record<string, unknown>).__srTest as (
+      msg: unknown,
+      tabId?: number,
+    ) => Promise<unknown>;
+    const dataUrl =
+      'data:application/octet-stream;base64,' + Buffer.alloc(2048, 0x41).toString('base64');
+
+    await testHook({ kind: 'session/stop' }, 1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await testHook({ kind: 'session/start', tabId: 1, settings: SETTINGS }, 1);
+    await testHook({
+      kind: 'capture/fileBlob',
+      event: {
+        type: 'file-captured',
+        tabId: 1,
+        payload: { fileName: 'big.bin', mime: 'application/octet-stream', size: 2048 },
+      },
+      dataUrl,
+    }, 1);
+    await testHook({
+      kind: 'file/attach',
+      fileName: 'big.bin',
+      mime: 'application/octet-stream',
+      dataUrl,
+      note: 'n',
+    }, 1);
+
+    const captured = stored.find((e) => e.type === 'file-captured');
+    const attached = stored.find((e) => e.type === 'file-attached');
+    expect(captured?.payload.metadataOnly).toBe(true);
+    expect(attached?.payload.metadataOnly).toBe(true);
+    expect(attached?.payload.assetId).toBeUndefined();
+    expect(attached?.payload.size).toBe(2048);
+    expect(vi.mocked(putAsset)).not.toHaveBeenCalled();
   });
 });

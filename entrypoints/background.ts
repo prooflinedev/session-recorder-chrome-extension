@@ -1264,6 +1264,25 @@ class Orchestrator {
   }): Promise<{ ok: boolean; error?: string }> {
     if (!this.current) return { ok: false, error: 'No active session.' };
     const blob = await dataUrlToBlob(msg.dataUrl);
+
+    // Same session cap as capture/fileBlob: oversized attachments are kept as
+    // metadata only, with no stored blob and no assetId.
+    const cap = this.current.settings.fileCapBytes;
+    if (blob.size > cap) {
+      this.recordEvent({
+        type: 'file-attached',
+        payload: {
+          fileName: msg.fileName,
+          mime: msg.mime,
+          size: blob.size,
+          note: msg.note,
+          metadataOnly: true,
+          assetId: undefined,
+        },
+      });
+      return { ok: true };
+    }
+
     const asset = await this.putAssetBlob('file', blob, msg.mime);
     this.recordEvent({
       type: 'file-attached',
