@@ -355,3 +355,109 @@ describe('redactUrl', () => {
     expect(out).toBe(`https://x.com/p?api%5Fkey=${REDACTED}&z=1`);
   });
 });
+
+// G3 — issue #97: `;` is a query/form separator as well as `&`.
+describe('G3: semicolon-separated parameters (issue #97)', () => {
+  it('masks a sensitive URL param after ; while keeping & siblings', () => {
+    const input = 'https://idp.example/cb?a=1;token=SECRET&b=2';
+    expect(redactUrl(input, EMPTY_RULES)).toBe(
+      `https://idp.example/cb?a=1;token=${REDACTED}&b=2`,
+    );
+  });
+
+  it('masks every sensitive URL param after ; and preserves mixed separators', () => {
+    const input = 'https://x.example/p?a=1;secret=S1;access_token=S2&b=2';
+    expect(redactUrl(input, EMPTY_RULES)).toBe(
+      `https://x.example/p?a=1;secret=${REDACTED};access_token=${REDACTED}&b=2`,
+    );
+  });
+
+  it('masks a sensitive URL param after a bare flag separated by ;', () => {
+    const input = 'https://x.example/p?flag;a=1;token=S&b=2';
+    expect(redactUrl(input, EMPTY_RULES)).toBe(
+      `https://x.example/p?flag;a=1;token=${REDACTED}&b=2`,
+    );
+  });
+
+  it('masks a form field after ; by mime type', () => {
+    const input = 'a=1;token=TOK';
+    expect(redactBody(input, 'application/x-www-form-urlencoded', EMPTY_RULES)).toEqual({
+      text: `a=1;token=${REDACTED}`,
+      redacted: true,
+    });
+  });
+
+  it('masks a form field after ; by shape sniffing (no mime)', () => {
+    const input = 'a=1;secret=S';
+    expect(redactBody(input, undefined, EMPTY_RULES)).toEqual({
+      text: `a=1;secret=${REDACTED}`,
+      redacted: true,
+    });
+  });
+
+  it('keeps a sensitive key containing ; masked (splitter regression guard)', () => {
+    expect(redactUrl('https://x.example/?token;foo=SECRET', EMPTY_RULES)).toBe(
+      `https://x.example/?token;foo=${REDACTED}`,
+    );
+    expect(redactBody('secret;z=SECRET', undefined, EMPTY_RULES).text).toBe(
+      `secret;z=${REDACTED}`,
+    );
+  });
+
+  it('a semicolon inside a form value does not disable masking of a later & param', () => {
+    expect(redactBody('note=hello;world&token=SECRET', undefined, EMPTY_RULES).text).toBe(
+      `note=hello;world&token=${REDACTED}`,
+    );
+  });
+
+  it('a # inside a form value does not disable masking of a later ; field', () => {
+    expect(redactBody('color=#fff;token=SECRET', undefined, EMPTY_RULES).text).toBe(
+      `color=#fff;token=${REDACTED}`,
+    );
+  });
+
+  it('preserves a scroll-to-text directive while masking a ; param', () => {
+    const out = redactUrl('https://x.example/p?a=1;token=S#:~:text=foo;bar', EMPTY_RULES);
+    expect(out).toBe(`https://x.example/p?a=1;token=${REDACTED}#:~:text=foo;bar`);
+  });
+
+  it('reports redacted=false when no ; -separated field matches', () => {
+    const out = redactBody('a=1;b=2', 'application/x-www-form-urlencoded', EMPTY_RULES);
+    expect(out).toEqual({ text: 'a=1;b=2', redacted: false });
+  });
+
+  it('masks ; -separated params inside free-text URLs', () => {
+    const input = 'Fetch at "https://x.example/cb?a=1;token=S" failed';
+    expect(redactUrlsInText(input, EMPTY_RULES)).toBe(
+      `Fetch at "https://x.example/cb?a=1;token=${REDACTED}" failed`,
+    );
+  });
+
+  it('G3/ReDoS: long ;a= runs complete linearly on both matching and failed-match inputs', () => {
+    const variants = [
+      // Security-review reproducer: the trailing space forces a failed match,
+      // which is where the old backtracking regex spent seconds.
+      { input: 'a=' + ';a='.repeat(24) + ' ', matches: false },
+      // Same long run that does match, with a sensitive value at the end: it
+      // must be masked without leaking and without re-encoding separators.
+      { input: 'a=' + ';a='.repeat(24) + ';token=SECRET', matches: true },
+    ];
+    for (const { input, matches } of variants) {
+      const started = Date.now();
+      let out: { text: string; redacted: boolean } | undefined;
+      expect(() => {
+        out = redactBody(input, undefined, EMPTY_RULES);
+      }).not.toThrow();
+      expect(Date.now() - started).toBeLessThan(200);
+      if (matches) {
+        expect(out).toEqual({
+          text: `a=${';a='.repeat(24)};token=${REDACTED}`,
+          redacted: true,
+        });
+        expect(out!.text).not.toContain('SECRET');
+      } else {
+        expect(out).toEqual({ text: input, redacted: false });
+      }
+    }
+  }, 20000);
+});
