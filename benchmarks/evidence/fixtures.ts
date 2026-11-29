@@ -144,3 +144,48 @@ export const heldOut = [
       return builder.net('POST', app + '/jobs/dispatch', { status: 422 }).note('jobs dispatch 422');
     })(), [12], 'jobs dispatch 422', [1, 11]),
 ];
+
+const unrelatedExceptions = () => {
+  const builder = new SessionBuilder();
+  for (let i = 0; i < 15; i++) builder.error(`Background worker invariant ${i}`);
+  return builder;
+};
+
+function link(events: SessionEvent[], requestIndex: number, errorIndex: number) {
+  const request = events[requestIndex - 1];
+  const error = events[errorIndex - 1];
+  if (request?.type !== 'net-request' || error?.type !== 'error') throw new Error('Invalid linkage fixture');
+  error.payload.linkedRequestId = request.payload.requestId;
+  return request.payload.requestId;
+}
+
+// Labels describe the failed operation and its recorded evidence before ranking.
+export const graphReview = [
+  fixture('Opaque authorization endpoint behind a named editor exception',
+    unrelatedExceptions().net('GET', app + '/v3/grants', { status: 403 })
+      .error('LedgerEditor cannot initialize').note('LedgerEditor'), [16, 17], 'LedgerEditor',
+    [1, 15], [[17, 16, 'recorded']], (events) => link(events, 16, 17)),
+  fixture('Redirect from an identity service ends at a failed callback',
+    unrelatedExceptions().net('GET', app + '/oidc/start', { status: 302 })
+      .net('GET', app + '/oidc/callback', { status: 401 })
+      .error('WorkspacePicker refused entry').note('WorkspacePicker'), [17, 18], 'WorkspacePicker',
+    [1, 15], [[16, 17, 'recorded'], [18, 17, 'recorded']], (events) => {
+      const redirect = events[15];
+      if (redirect?.type !== 'net-request') throw new Error('Invalid redirect fixture');
+      redirect.payload.requestId = link(events, 17, 18);
+    }),
+  fixture('A second tab uses the same request identifier for an unrelated failure',
+    unrelatedExceptions().net('GET', app + '/replica', { status: 410 })
+      .net('GET', app + '/primary', { status: 403 })
+      .error('OrderInspector cannot open').note('OrderInspector'), [17, 18], 'OrderInspector',
+    [1, 15, 16], [[18, 17, 'recorded']], (events) => {
+      const unrelated = events[15];
+      if (unrelated?.type !== 'net-request') throw new Error('Invalid tab fixture');
+      unrelated.tabId = 2;
+      unrelated.payload.requestId = link(events, 17, 18);
+    }),
+  fixture('Reporter proximity alone is weak evidence after an unrelated authorization failure',
+    new SessionBuilder().net('GET', app + '/metrics', { status: 403 })
+      .error('WorkspacePicker has no matching workspace').note('WorkspacePicker'),
+    [2], 'WorkspacePicker', [1], [[3, 1, 'inferred'], [3, 2, 'inferred']]),
+];

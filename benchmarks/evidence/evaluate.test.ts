@@ -10,7 +10,7 @@ import { evidenceChains, rankEvidence } from '@/lib/evidence/retrieve';
 import { recordedEvidence } from '@/lib/proofline/ai';
 import { SUMMARY_INPUT_LIMIT, summaryEvidence } from '@/lib/sharing/summary';
 import { baselineDiagnostics, baselineEvidence } from './baseline';
-import { development, heldOut, stressRecording, type Fixture } from './fixtures';
+import { development, graphReview, heldOut, stressRecording, type Fixture } from './fixtures';
 
 const strategies = ['original', 'importance', 'bm25', 'bm25_graph', 'optimized'] as const;
 type Strategy = typeof strategies[number];
@@ -21,14 +21,16 @@ const recall = (ids: string[], labels: Set<string>) => ids.filter((id) => labels
 function measure(fixture: Fixture) {
   const { session, events, assets, relevant, irrelevant } = fixture;
   const trimmed = applyLevel(events, 'L3', { settings: session.settings, assetsById: new Map(assets.map((a) => [a.id, a])) });
+  const { graphEvents } = prepareSummaryEvents(session, events);
   const graphStart = performance.now();
-  const graph = buildEvidenceGraph(prepareSummaryEvents(session, events).graphEvents, session.id);
+  const graph = buildEvidenceGraph(graphEvents, session.id);
   const graphMs = performance.now() - graphStart;
   const baseline = baselineDiagnostics(trimmed);
   const original = baselineEvidence(session, events, assets);
   const managedOriginal = recordedEvidence(original).technical_details ?? '';
-  const oldRetained = baseline.ids.filter((_, i) => original.includes(baseline.lines[i]!));
-  const oldManagedRetained = baseline.ids.filter((_, i) => managedOriginal.includes(baseline.lines[i]!));
+  const oldRetained = baseline.ids.filter((_, i) =>
+    original.slice(original.lastIndexOf(DIAGNOSTICS_HEADING)).split('\n').includes(baseline.lines[i]!));
+  const oldManagedRetained = baseline.ids.filter((_, i) => managedOriginal.split('\n').includes(baseline.lines[i]!));
   const commonContext = summaryEvidence(session, events, assets);
   const boundary = commonContext.lastIndexOf(DIAGNOSTICS_HEADING) + DIAGNOSTICS_HEADING.length + 2;
   expect(commonContext.length).toBeLessThanOrEqual(SUMMARY_INPUT_LIMIT);
@@ -141,7 +143,7 @@ function stress(size: number) {
 it('evaluates labelled evidence and measures interactive context preparation', () => {
   expect(development).toHaveLength(8);
   expect(heldOut).toHaveLength(22);
-  for (const fixture of [...development, ...heldOut]) {
+  for (const fixture of [...development, ...heldOut, ...graphReview]) {
     const graph = buildEvidenceGraph(fixture.events, fixture.session.id);
     for (const [source, target, provenance] of fixture.relationships) {
       expect(graph.outgoing.get(`evt_${source}`)?.some((edge) => edge.targetId === `evt_${target}` && edge.provenance === provenance),
@@ -156,11 +158,12 @@ it('evaluates labelled evidence and measures interactive context preparation', (
     configuration: { development: development.length, heldOut: heldOut.length, maxGroups: 12, diagnosticBudget: 6000, stressWarmups: 2, stressSamples: 7 },
     development: developmentResults,
     heldOut: heldOutResults,
+    graphReview: evaluate(graphReview),
     stress: [100, 1_000, 10_000, 50_000].map(stress),
     processPeakRssKiB: process.resourceUsage().maxRSS,
   };
   if (process.env.SHOW_EVIDENCE_CHAINS === '1') {
-    const fixture = heldOut.find(({ name }) => name.startsWith('Recorded error link'))!;
+    const fixture = graphReview[1]!;
     const graph = buildEvidenceGraph(prepareSummaryEvents(fixture.session, fixture.events).graphEvents, fixture.session.id);
     const middle = development[0]!;
     const diagnostics = (context: string) => context.slice(context.lastIndexOf(DIAGNOSTICS_HEADING));
@@ -175,6 +178,6 @@ it('evaluates labelled evidence and measures interactive context preparation', (
   }
   process.stdout.write(JSON.stringify(result, null, 2) + '\n');
   if (process.env.WRITE_EVIDENCE_BENCHMARK === '1') {
-    writeFileSync(new URL('./results.json', import.meta.url), JSON.stringify(result, null, 2) + '\n');
+    writeFileSync(new URL('./review-results.json', import.meta.url), JSON.stringify(result, null, 2) + '\n');
   }
 }, 120_000);
