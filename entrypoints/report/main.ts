@@ -12,6 +12,7 @@
  */
 import { getSession, getEvents, getAssets } from '@/lib/storage';
 import { formatClock } from '@/lib/export/markdown';
+import { reportEventTotal } from '@/lib/export/event-count';
 import {
   applyLevel,
   collapseRepeatedRequests,
@@ -108,7 +109,7 @@ async function load(): Promise<void> {
     0,
     (session.endedAt ?? session.startedAt) - session.startedAt,
   );
-  const total = Object.values(session.counts).reduce((a, n) => a + (n ?? 0), 0);
+  const total = reportEventTotal(session, events);
   metaEl.textContent = `${formatClock(duration)} · ${total} events`;
 
   // Object URLs for every renderable media asset (images inline as <img>,
