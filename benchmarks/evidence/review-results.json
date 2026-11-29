@@ -1,0 +1,380 @@
+{
+  "environment": {
+    "node": "v22.22.3",
+    "system": "darwin 27.2.0 arm64",
+    "cpu": "Apple M1 Pro",
+    "memoryBytes": 17179869184
+  },
+  "configuration": {
+    "development": 8,
+    "heldOut": 22,
+    "maxGroups": 12,
+    "diagnosticBudget": 6000,
+    "stressWarmups": 2,
+    "stressSamples": 7
+  },
+  "development": {
+    "original": {
+      "recall5": 0.5,
+      "recall10": 0.5,
+      "precision5": 0.1,
+      "precision10": 0.05,
+      "mrr": 0.5139,
+      "retained": 0.6667,
+      "managedRetained": 0.6667,
+      "irrelevantRate": 0.3333,
+      "emptyLabelSelections": 0,
+      "duplicateRate": 0,
+      "contextChars": 1447.5,
+      "estimatedTokens": 362.25,
+      "graphMs": 0,
+      "retrievalMs": 0.0119,
+      "selectionMs": 0
+    },
+    "importance": {
+      "recall5": 1,
+      "recall10": 1,
+      "precision5": 0.2,
+      "precision10": 0.1,
+      "mrr": 1,
+      "retained": 1,
+      "managedRetained": 1,
+      "irrelevantRate": 0.25,
+      "emptyLabelSelections": 0,
+      "duplicateRate": 0,
+      "contextChars": 1449,
+      "estimatedTokens": 362.5,
+      "graphMs": 0.0285,
+      "retrievalMs": 0.0084,
+      "selectionMs": 0.0496
+    },
+    "bm25": {
+      "recall5": 1,
+      "recall10": 1,
+      "precision5": 0.2,
+      "precision10": 0.1,
+      "mrr": 1,
+      "retained": 1,
+      "managedRetained": 1,
+      "irrelevantRate": 0.25,
+      "emptyLabelSelections": 0,
+      "duplicateRate": 0,
+      "contextChars": 1449,
+      "estimatedTokens": 362.5,
+      "graphMs": 0.0285,
+      "retrievalMs": 0.0409,
+      "selectionMs": 0.0407
+    },
+    "bm25_graph": {
+      "recall5": 1,
+      "recall10": 1,
+      "precision5": 0.2,
+      "precision10": 0.1,
+      "mrr": 1,
+      "retained": 1,
+      "managedRetained": 1,
+      "irrelevantRate": 0.25,
+      "emptyLabelSelections": 0,
+      "duplicateRate": 0,
+      "contextChars": 1449.375,
+      "estimatedTokens": 362.625,
+      "graphMs": 0.0285,
+      "retrievalMs": 0.2214,
+      "selectionMs": 0.0558
+    },
+    "optimized": {
+      "recall5": 1,
+      "recall10": 1,
+      "precision5": 0.2,
+      "precision10": 0.1,
+      "mrr": 1,
+      "retained": 1,
+      "managedRetained": 1,
+      "irrelevantRate": 0.25,
+      "emptyLabelSelections": 0,
+      "duplicateRate": 0,
+      "contextChars": 1449.375,
+      "estimatedTokens": 362.625,
+      "graphMs": 0.0285,
+      "retrievalMs": 0.2214,
+      "selectionMs": 0.0419
+    }
+  },
+  "heldOut": {
+    "original": {
+      "recall5": 0.7381,
+      "recall10": 0.7857,
+      "precision5": 0.2,
+      "precision10": 0.1048,
+      "mrr": 0.5886,
+      "retained": 0.9286,
+      "managedRetained": 0.881,
+      "irrelevantRate": 0.4167,
+      "emptyLabelSelections": 0,
+      "duplicateRate": 0,
+      "contextChars": 2605.6818,
+      "estimatedTokens": 651.8636,
+      "graphMs": 0,
+      "retrievalMs": 0.2318,
+      "selectionMs": 0
+    },
+    "importance": {
+      "recall5": 0.9762,
+      "recall10": 0.9762,
+      "precision5": 0.2476,
+      "precision10": 0.1238,
+      "mrr": 0.9048,
+      "retained": 0.9762,
+      "managedRetained": 0.9762,
+      "irrelevantRate": 0.3972,
+      "emptyLabelSelections": 0,
+      "duplicateRate": 0.0379,
+      "contextChars": 2563.7727,
+      "estimatedTokens": 641.4091,
+      "graphMs": 1.3259,
+      "retrievalMs": 0.1203,
+      "selectionMs": 0.0993
+    },
+    "bm25": {
+      "recall5": 0.9762,
+      "recall10": 0.9762,
+      "precision5": 0.2476,
+      "precision10": 0.1238,
+      "mrr": 1,
+      "retained": 0.9762,
+      "managedRetained": 0.9762,
+      "irrelevantRate": 0.3972,
+      "emptyLabelSelections": 0,
+      "duplicateRate": 0.0379,
+      "contextChars": 2563.7727,
+      "estimatedTokens": 641.4091,
+      "graphMs": 1.3259,
+      "retrievalMs": 1.2059,
+      "selectionMs": 0.0721
+    },
+    "bm25_graph": {
+      "recall5": 0.9762,
+      "recall10": 0.9762,
+      "precision5": 0.2476,
+      "precision10": 0.1238,
+      "mrr": 1,
+      "retained": 0.9762,
+      "managedRetained": 0.9762,
+      "irrelevantRate": 0.4056,
+      "emptyLabelSelections": 0,
+      "duplicateRate": 0.0379,
+      "contextChars": 2563.8182,
+      "estimatedTokens": 641.4091,
+      "graphMs": 1.3259,
+      "retrievalMs": 1.2168,
+      "selectionMs": 0.0952
+    },
+    "optimized": {
+      "recall5": 0.9762,
+      "recall10": 0.9762,
+      "precision5": 0.2476,
+      "precision10": 0.1238,
+      "mrr": 1,
+      "retained": 0.9762,
+      "managedRetained": 0.9762,
+      "irrelevantRate": 0.3889,
+      "emptyLabelSelections": 0,
+      "duplicateRate": 0.0379,
+      "contextChars": 2560.9545,
+      "estimatedTokens": 640.7273,
+      "graphMs": 1.3259,
+      "retrievalMs": 1.2168,
+      "selectionMs": 0.075
+    }
+  },
+  "graphReview": {
+    "original": {
+      "recall5": 0.25,
+      "recall10": 0.25,
+      "precision5": 0.05,
+      "precision10": 0.025,
+      "mrr": 0.1932,
+      "retained": 1,
+      "managedRetained": 1,
+      "irrelevantRate": 0.2708,
+      "emptyLabelSelections": null,
+      "duplicateRate": 0,
+      "contextChars": 1630.75,
+      "estimatedTokens": 408.25,
+      "graphMs": 0,
+      "retrievalMs": 0.0131,
+      "selectionMs": 0
+    },
+    "importance": {
+      "recall5": 0.25,
+      "recall10": 0.25,
+      "precision5": 0.05,
+      "precision10": 0.025,
+      "mrr": 0.25,
+      "retained": 0.25,
+      "managedRetained": 0.25,
+      "irrelevantRate": 0.1875,
+      "emptyLabelSelections": null,
+      "duplicateRate": 0,
+      "contextChars": 1616,
+      "estimatedTokens": 404.5,
+      "graphMs": 0.024,
+      "retrievalMs": 0.0041,
+      "selectionMs": 0.032
+    },
+    "bm25": {
+      "recall5": 0.625,
+      "recall10": 0.625,
+      "precision5": 0.2,
+      "precision10": 0.1,
+      "mrr": 1,
+      "retained": 0.625,
+      "managedRetained": 0.625,
+      "irrelevantRate": 0.1875,
+      "emptyLabelSelections": null,
+      "duplicateRate": 0,
+      "contextChars": 1614.75,
+      "estimatedTokens": 404,
+      "graphMs": 0.024,
+      "retrievalMs": 0.2179,
+      "selectionMs": 0.0345
+    },
+    "bm25_graph": {
+      "recall5": 1,
+      "recall10": 1,
+      "precision5": 0.35,
+      "precision10": 0.175,
+      "mrr": 1,
+      "retained": 1,
+      "managedRetained": 1,
+      "irrelevantRate": 0.25,
+      "emptyLabelSelections": null,
+      "duplicateRate": 0,
+      "contextChars": 1628,
+      "estimatedTokens": 407.5,
+      "graphMs": 0.024,
+      "retrievalMs": 0.069,
+      "selectionMs": 0.0303
+    },
+    "optimized": {
+      "recall5": 1,
+      "recall10": 1,
+      "precision5": 0.35,
+      "precision10": 0.175,
+      "mrr": 1,
+      "retained": 1,
+      "managedRetained": 1,
+      "irrelevantRate": 0.25,
+      "emptyLabelSelections": null,
+      "duplicateRate": 0,
+      "contextChars": 1628,
+      "estimatedTokens": 407.5,
+      "graphMs": 0.024,
+      "retrievalMs": 0.069,
+      "selectionMs": 0.0329
+    }
+  },
+  "stress": [
+    {
+      "size": 100,
+      "ms": {
+        "graph": {
+          "median": 0.0476,
+          "p95": 0.0519
+        },
+        "retrieval": {
+          "median": 0.2105,
+          "p95": 0.2284
+        },
+        "selection": {
+          "median": 0.0504,
+          "p95": 0.0576
+        },
+        "originalContext": {
+          "median": 2.4303,
+          "p95": 2.4956
+        },
+        "newContext": {
+          "median": 0.3564,
+          "p95": 1.1467
+        }
+      }
+    },
+    {
+      "size": 1000,
+      "ms": {
+        "graph": {
+          "median": 0.4281,
+          "p95": 0.8369
+        },
+        "retrieval": {
+          "median": 1.8287,
+          "p95": 1.9376
+        },
+        "selection": {
+          "median": 0.1099,
+          "p95": 0.1834
+        },
+        "originalContext": {
+          "median": 25.0606,
+          "p95": 25.6608
+        },
+        "newContext": {
+          "median": 2.5575,
+          "p95": 2.6312
+        }
+      }
+    },
+    {
+      "size": 10000,
+      "ms": {
+        "graph": {
+          "median": 5.5296,
+          "p95": 5.7545
+        },
+        "retrieval": {
+          "median": 20.8057,
+          "p95": 24.7146
+        },
+        "selection": {
+          "median": 1.4041,
+          "p95": 1.8655
+        },
+        "originalContext": {
+          "median": 279.067,
+          "p95": 335.0113
+        },
+        "newContext": {
+          "median": 32.3028,
+          "p95": 35.4584
+        }
+      }
+    },
+    {
+      "size": 50000,
+      "ms": {
+        "graph": {
+          "median": 39.9066,
+          "p95": 66.4355
+        },
+        "retrieval": {
+          "median": 117.3617,
+          "p95": 284.9332
+        },
+        "selection": {
+          "median": 6.5245,
+          "p95": 7.9591
+        },
+        "originalContext": {
+          "median": 1694.834,
+          "p95": 2034.5742
+        },
+        "newContext": {
+          "median": 172.5004,
+          "p95": 242.1534
+        }
+      }
+    }
+  ],
+  "processPeakRssKiB": 419008
+}
