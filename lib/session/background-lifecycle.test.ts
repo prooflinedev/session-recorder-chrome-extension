@@ -147,7 +147,14 @@ function fakeChrome() {
   const attached = new Set<number>();
   const attachLog: number[] = [];
   const heldAttaches: (() => void)[] = [];
-  const heldSends: { method: string; answer: (err?: string) => void }[] = [];
+  const heldSends: {
+    tabId: number;
+    method: string;
+    params: any;
+    answer: (err?: string) => void;
+    /** Answer with this result, as a reply Chrome had already sent before a detach. */
+    reply: (result: unknown) => void;
+  }[] = [];
   const holdMethods = new Set<string>();
   /** Methods whose next command only is held. */
   const holdNextMethods = new Set<string>();
@@ -326,12 +333,13 @@ function fakeChrome() {
         attached.delete(tabId);
         queueMicrotask(() => callBack(cb));
       },
-      sendCommand: ({ tabId }: { tabId: number }, method: string, _p: unknown, cb: (r?: unknown) => void) => {
+      sendCommand: ({ tabId }: { tabId: number }, method: string, params: any, cb: (r?: unknown) => void) => {
         calls.push(`send ${tabId} ${method}`);
         const result = method === 'Page.captureScreenshot' ? { data: 'AAAA' } : {};
         const answer = (err?: string) =>
           callBack(cb, err ?? (attached.has(tabId) ? undefined : `Debugger is not attached to the tab with id: ${tabId}.`), result);
-        if (holdNextMethods.delete(method) || holdMethods.has(method)) heldSends.push({ method, answer });
+        const reply = (r: unknown) => callBack(cb, undefined, r);
+        if (holdNextMethods.delete(method) || holdMethods.has(method)) heldSends.push({ tabId, method, params, answer, reply });
         else queueMicrotask(() => answer());
       },
       onEvent: { addListener: (f: any) => debuggerListeners.event.add(f), removeListener: (f: any) => debuggerListeners.event.delete(f) },
@@ -439,6 +447,21 @@ function fakeChrome() {
       const s = heldSends.shift();
       if (!s) throw new Error('no held command');
       s.answer(err);
+    },
+    heldSendCount: (method: string) => heldSends.filter((s) => s.method === method).length,
+    /**
+     * Answer the oldest held `method` command for `tabId` (and `requestId`, if
+     * given) with `result`, whether or not the tab is still attached.
+     */
+    replySend(tabId: number, method: string, result: unknown, requestId?: string) {
+      const i = heldSends.findIndex(
+        (s) =>
+          s.tabId === tabId &&
+          s.method === method &&
+          (requestId === undefined || s.params?.requestId === requestId),
+      );
+      if (i < 0) throw new Error(`no held ${method} for tab ${tabId}`);
+      heldSends.splice(i, 1)[0]!.reply(result);
     },
     heartbeatRunning() {
       const ops = calls.filter((c) => c.startsWith('alarms.'));
@@ -1614,5 +1637,152 @@ describe('background lifecycle: Pause, Resume and late work from an ended sessio
     expect(await stopped).toEqual({ ok: true });
     const pending = h.state.events.filter((e) => e.type === 'net-request' && e.payload?.pending === true);
     expect(pending.map((e) => e.payload.url)).toEqual(['https://app.test/api/slow2']);
+  });
+});
+
+describe('background lifecycle: network requests across tabs and recordings', () => {
+  const BODY = 'Network.getResponseBody';
+  const send = (tabId: number, requestId: string, path: string) =>
+    fake.emitCdp(tabId, 'Network.requestWillBeSent', {
+      requestId,
+      request: { method: 'GET', url: `https://app.test${path}`, headers: {} },
+      type: 'XHR',
+      timestamp: 1,
+      wallTime: Date.now() / 1000,
+    });
+  const respond = (tabId: number, requestId: string, status: number) =>
+    fake.emitCdp(tabId, 'Network.responseReceived', {
+      requestId,
+      type: 'XHR',
+      response: { status, headers: { 'Content-Type': 'application/json' }, mimeType: 'application/json' },
+    });
+  const finish = (tabId: number, requestId: string) =>
+    fake.emitCdp(tabId, 'Network.loadingFinished', { requestId, timestamp: 2 });
+  const json = (o: object) => ({ body: JSON.stringify(o), base64Encoded: false });
+  const netEvents = () => h.state.events.filter((e) => e.type === 'net-request');
+  const sessionId = async () => (await getState()).session.id as string;
+
+  it('concurrent requests on two tabs, stopped mid-flight, stay on their own tab and session once each', async () => {
+    await boot();
+    expect((await start(11)).ok).toBe(true);
+    await drain();
+    fake.emitTabCreated({ id: 31, openerTabId: 11, pendingUrl: 'https://app.test/31' });
+    await until(() => fake.attached.has(31), 'tab 31 adopted');
+    await drain();
+    const a = await sessionId();
+    expect((await getState()).session.tabs.map((t: any) => t.tabId).sort()).toEqual([11, 31]);
+    fake.holdMethods.add(BODY);
+
+    // Six requests overlapping across both tabs, their events interleaved.
+    send(11, 't11-done', '/tab11/done');
+    send(31, 't31-done', '/tab31/done');
+    send(11, 't11-body', '/tab11/body');
+    send(31, 't31-body', '/tab31/body');
+    send(11, 't11-hang', '/tab11/hang');
+    send(31, 't31-hang', '/tab31/hang');
+    respond(31, 't31-done', 200);
+    respond(11, 't11-body', 202);
+    respond(11, 't11-done', 201);
+    respond(31, 't31-body', 203);
+    finish(31, 't31-done');
+    finish(11, 't11-body');
+    finish(11, 't11-done');
+    finish(31, 't31-body');
+    await until(() => fake.heldSendCount(BODY) === 4, 'four body fetches in flight');
+
+    // Two bodies arrive before Stop, in the opposite order to their requests.
+    fake.replySend(11, BODY, json({ from: 'tab11' }), 't11-done');
+    fake.replySend(31, BODY, json({ from: 'tab31' }), 't31-done');
+    await until(() => netEvents().length === 2, 'the two finished requests');
+
+    // Stop with two bodies still being fetched and two requests unanswered.
+    // Hold its last write: the session is flushed but still current.
+    h.state.stoppedWriteGate = h.gate();
+    const stopped = stop();
+    await until(() => stoppedWrites() === 1, "Stop's final write");
+    expect(fake.attached.size).toBe(0);
+    const atStop = netEvents().length;
+    expect(atStop).toBe(6);
+
+    // Chrome's reply for one body lands while Stop finishes, the other after it:
+    // neither records anything new.
+    fake.replySend(11, BODY, json({ from: 'late-tab11' }), 't11-body');
+    await drain();
+    expect(netEvents()).toHaveLength(atStop);
+    h.state.stoppedWriteGate.open();
+    expect(await stopped).toEqual({ ok: true });
+    fake.replySend(31, BODY, json({ from: 'late-tab31' }), 't31-body');
+    await drain();
+    expect(netEvents()).toHaveLength(atStop);
+
+    const rows = netEvents()
+      .map((e) => [
+        e.sessionId,
+        e.tabId,
+        e.payload.requestId,
+        e.payload.url,
+        e.payload.status,
+        e.payload.pending ?? false,
+        e.payload.responseBody?.text ?? e.payload.responseBody?.present,
+      ])
+      .sort((x, y) => String(x[2]).localeCompare(String(y[2])));
+    expect(rows).toEqual([
+      [a, 11, 't11-body', 'https://app.test/tab11/body', 202, false, false],
+      [a, 11, 't11-done', 'https://app.test/tab11/done', 201, false, '{"from":"tab11"}'],
+      [a, 11, 't11-hang', 'https://app.test/tab11/hang', undefined, true, undefined],
+      [a, 31, 't31-body', 'https://app.test/tab31/body', 203, false, false],
+      [a, 31, 't31-done', 'https://app.test/tab31/done', 200, false, '{"from":"tab31"}'],
+      [a, 31, 't31-hang', 'https://app.test/tab31/hang', undefined, true, undefined],
+    ]);
+  });
+
+  it("a body fetch from a stopped recording that resolves during the next one stays out of it", async () => {
+    await boot();
+    expect((await start(11)).ok).toBe(true);
+    await drain();
+    const a = await sessionId();
+    fake.holdMethods.add(BODY);
+
+    // Recording A: the response arrived and its body is still being fetched.
+    send(11, 'shared', '/a/report');
+    respond(11, 'shared', 200);
+    finish(11, 'shared');
+    await until(() => fake.heldSendCount(BODY) === 1, "A's body fetch");
+
+    // Stop drains A: the request is recorded once, without the body it never got.
+    expect(await stop()).toEqual({ ok: true });
+    const aRows = () => netEvents().filter((e) => e.sessionId === a);
+    expect(aRows().map((e) => [e.tabId, e.payload.url, e.payload.status, e.payload.responseBody])).toEqual([
+      [11, 'https://app.test/a/report', 200, { present: false }],
+    ]);
+
+    // Recording B on the same tab, with a request in flight under the same id.
+    expect((await start(11)).ok).toBe(true);
+    await drain();
+    const b = await sessionId();
+    expect(b).not.toBe(a);
+    send(11, 'shared', '/b/fresh');
+
+    // A's body finally arrives, in the middle of recording B.
+    fake.replySend(11, BODY, json({ owner: 'A' }), 'shared');
+    await drain();
+    expect(netEvents()).toHaveLength(1);
+
+    // B's own request completes with its own body.
+    respond(11, 'shared', 201);
+    finish(11, 'shared');
+    await until(() => fake.heldSendCount(BODY) === 1, "B's body fetch");
+    fake.replySend(11, BODY, json({ owner: 'B' }), 'shared');
+    await until(() => netEvents().length === 2, "B's request");
+    expect(await stop()).toEqual({ ok: true });
+
+    const bRows = netEvents().filter((e) => e.sessionId === b);
+    expect(bRows.map((e) => [e.tabId, e.payload.url, e.payload.status, e.payload.responseBody?.text])).toEqual([
+      [11, 'https://app.test/b/fresh', 201, '{"owner":"B"}'],
+    ]);
+    expect(aRows()).toHaveLength(1);
+    expect(aRows()[0].payload.responseBody).toEqual({ present: false });
+    expect(JSON.stringify(h.state.events)).not.toContain('"owner\\":\\"A\\"');
+    expect(netEvents().every((e) => e.sessionId === a || e.sessionId === b)).toBe(true);
   });
 });
