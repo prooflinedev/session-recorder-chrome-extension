@@ -32,6 +32,13 @@ export function issueBody(draft: IssueDraft, reportUrl: string): string {
   return `${draft.body.trim()}\n\n### Recorded session\n[Open the full report](${url.href}) — ${url.hostname === 'proofline.sh' ? 'Proofline' : 'Cloudflare Access'} sign-in required.\n`;
 }
 
+/** First `max` UTF-16 units of `text`, without splitting an emoji in half. */
+function clipTitle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = /[\uD800-\uDBFF]/.test(text[max - 1]!) ? max - 1 : max;
+  return text.slice(0, end);
+}
+
 /** Keep encoded URLs small; the clipboard carries longer reviewed summaries. */
 export function githubIssueLink(
   repository: string,
@@ -39,12 +46,12 @@ export function githubIssueLink(
   body: string,
 ): { url: string; needsPaste: boolean } {
   const base = `https://github.com/${repositoryPath(repository)}/issues/new`;
-  const query = new URLSearchParams({ title: title.slice(0, 120), body });
+  const query = new URLSearchParams({ title: clipTitle(title, 120), body });
   const url = `${base}?${query}`;
   return url.length <= 7500
     ? { url, needsPaste: false }
     : {
-        url: `${base}?${new URLSearchParams({ title: title.slice(0, 120) })}`,
+        url: `${base}?${new URLSearchParams({ title: clipTitle(title, 120) })}`,
         needsPaste: true,
       };
 }
