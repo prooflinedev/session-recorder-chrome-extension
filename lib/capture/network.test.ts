@@ -341,6 +341,23 @@ describe('NetworkCapturer binary bodies', () => {
     expect(body.text).not.toContain('marker-text-payload');
   });
 
+  it('keeps the recorded timing of a failed request', () => {
+    const emitted: RawEvent[] = [];
+    const { cap } = makeCapturer({ emit: (raw) => emitted.push(raw) });
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'failed-timed',
+      wallTime: 1730000000,
+      timestamp: 1,
+      request: { method: 'GET', url: 'https://x/failure', headers: {} },
+    });
+    cap.handle(1, 'Network.loadingFailed', {
+      requestId: 'failed-timed', timestamp: 1.25, errorText: 'net::ERR_FAILED',
+    });
+    expect(payloadOf(emitted[0]!)).toMatchObject({
+      failed: true, timing: { startedAt: 1730000000000, durationMs: 250 },
+    });
+  });
+
   it('flags a Latin-1-decoded compressed beacon (C1 control chars) as binary', () => {
     const emitted: RawEvent[] = [];
     const { cap } = makeCapturer({ emit: (raw) => emitted.push(raw) });

@@ -2,7 +2,7 @@ import { ProoflineBrand } from '@/lib/ui/ProoflineBrand';
 import { FilingProgress } from './FilingProgress';
 import { configuredRepositories } from '@/lib/sharing/settings';
 import { GitHubIcon } from '@/lib/ui/GitHubIcon';
-import React, { useReducer } from 'react';
+import React, { useReducer, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { rangeLabel } from '@/lib/export/report-data';
+import { omissionSummary, rangeLabel } from '@/lib/export/report-data';
 import { formatClock } from '@/lib/export/markdown';
 import type { VerbosityLevel } from '@/lib/session/types';
 import {
@@ -42,6 +42,7 @@ const recordingUrl = (level: VerbosityLevel) => {
 };
 
 export function App(): React.JSX.Element {
+  const [showExport, setShowExport] = useState(false);
   const share = useShareReport(sessionId, initialLevel, params);
   const { state } = share;
   if (state.operation === 'github') return <FilingProgress share={share} />;
@@ -102,9 +103,9 @@ export function App(): React.JSX.Element {
               <article className="report-document">
                 <IssueDraft share={share} />
                 <Evidence share={share} />
-                <details className="report-disclosure">
+                <details className="report-disclosure" onToggle={(event) => { if (event.currentTarget.open) setShowExport(true); }}>
                   <summary>Choose range or download</summary>
-                  <ExportPanel sessionId={sessionId} initialScope={share.recording?.selection?.scope} initialLevel={state.level} />
+                  {showExport && <ExportPanel sessionId={sessionId} initialScope={share.recording?.selection?.scope} initialLevel={state.level} />}
                 </details>
                 <AdvancedReport share={share} />
               </article>
@@ -144,7 +145,7 @@ function FileIssueAction({ share }: { share: ShareModel }) {
         className="btn btn--primary"
         type="button"
         aria-label={state.attempt ? 'Check GitHub issue' : 'File GitHub issue'}
-        disabled={busy || state.preparing || !state.files.length || !!publishLimit}
+        disabled={busy || (!state.attempt && (state.preparing || !state.files.length || !!publishLimit))}
         onClick={() => void actions.submitIssue()}
         autoFocus={!!state.error}
       >
@@ -284,7 +285,10 @@ function Evidence({ share }: { share: ShareModel }) {
           {selection ? 'Selected timeline' : 'Full timeline'} <ExternalLink size={12} />
         </a>
       </div>
-      {selection && <p>Audio and video files are omitted. {selection.omissions.length} evidence omissions.</p>}
+      {selection && <>
+        <p>Audio and video files are omitted.</p>
+        {selection.omissions.length > 0 && <ul>{omissionSummary(selection).map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+      </>}
       {error && <p role="alert">{error}</p>}
       {lead ? (
         <EvidenceRow item={lead} />
@@ -439,7 +443,7 @@ function AdvancedReport({ share }: { share: ShareModel }) {
           <span>Report detail</span>
           <select
             value={state.level}
-            disabled={busy || !!state.publication}
+            disabled={busy || share.levelLocked}
             onChange={(e) => actions.changeLevel(e.target.value as VerbosityLevel)}
           >
             {REPORT_LEVELS.map((level) => (

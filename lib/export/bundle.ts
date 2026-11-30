@@ -25,7 +25,7 @@ import { renderManifest, renderReport } from './markdown';
 import { buildSelectedReportOpenApi } from './selected-report';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
-import type { ReportData, SelectionMetadata } from './report-data';
+import { requireReportEvidence, type ReportData, type SelectionMetadata } from './report-data';
 import { estimateTokens } from './tokens';
 import { rewriteEventAssetReferences } from './event-assets';
 
@@ -253,7 +253,7 @@ export async function buildBundle(
   input: BuildBundleInput,
 ): Promise<ExportFile[]> {
   const { session, events, assets, level, selection } = input;
-  if (selection && !events.length) throw new Error('The selected range contains no eligible evidence.');
+  requireReportEvidence(input);
   const assetsMeta = assets.map(toMeta);
 
   // 1) Trim events for the requested level.

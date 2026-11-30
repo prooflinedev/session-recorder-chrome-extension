@@ -140,7 +140,7 @@ class AnnotationEditor {
   // native<->display scale, for exporting at full resolution
   private multiplier = 1;
 
-  constructor(imageUrl: string, onClose: () => void) {
+  constructor(imageUrl: string, onClose: () => void, private readonly captureId?: string) {
     this.onClose = onClose;
 
     this.host = document.createElement('div');
@@ -664,7 +664,7 @@ class AnnotationEditor {
     });
     const viewport = { w: window.innerWidth, h: window.innerHeight };
     try {
-      await sendMessage({ kind: 'annotation/exit', shapes, viewport, image });
+      await sendMessage({ kind: 'annotation/exit', shapes, viewport, image, captureId: this.captureId });
     } catch {
       /* background gone — still clean up */
     }
@@ -673,7 +673,7 @@ class AnnotationEditor {
 
   cancel(): void {
     const viewport = { w: window.innerWidth, h: window.innerHeight };
-    void sendMessage({ kind: 'annotation/exit', shapes: [], viewport }).catch(
+    void sendMessage({ kind: 'annotation/exit', shapes: [], viewport, captureId: this.captureId }).catch(
       () => {},
     );
     this.teardown();
@@ -714,7 +714,7 @@ export default defineContentScript({
           if (!editor) {
             editor = new AnnotationEditor(msg.image, () => {
               editor = null;
-            });
+            }, msg.captureId);
           }
         } else if (!msg.on && editor) {
           editor.cancel();

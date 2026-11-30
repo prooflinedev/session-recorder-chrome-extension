@@ -40,6 +40,7 @@ export function publicationReady(publication?: Publication): boolean {
 }
 export interface SavedDraft {
   summaryRequestId?: string;
+  summaryOrganizationId?: string;
   selectedRevision?: string;
   selectedLevel?: VerbosityLevel;
 

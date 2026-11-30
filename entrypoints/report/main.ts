@@ -31,7 +31,7 @@ import type {
   VerbosityLevel,
 } from '@/lib/session/types';
 
-import { prepareReportFromParams, rangeLabel, type SelectionMetadata } from '@/lib/export/report-data';
+import { omissionSummary, prepareReportFromParams, rangeLabel, type SelectionMetadata } from '@/lib/export/report-data';
 
 const params = new URLSearchParams(location.search);
 const sessionId = params.get('session');
@@ -48,6 +48,12 @@ const titleEl = document.getElementById('bar-title') as HTMLElement;
 const metaEl = document.getElementById('bar-meta') as HTMLElement;
 const levelsEl = document.getElementById('bar-levels') as HTMLElement;
 const downloadBtn = document.getElementById('download') as HTMLButtonElement;
+const shareBtn = document.getElementById('share') as HTMLButtonElement | null;
+downloadBtn.disabled = true;
+if (shareBtn) shareBtn.disabled = true;
+const downloadError = document.createElement('p');
+downloadError.setAttribute('role', 'alert');
+downloadBtn.after(downloadError);
 
 // Start at Standard — the same default as the side panel's export chooser, so
 // the two surfaces agree the moment a session stops. Selections sync both ways
@@ -80,6 +86,9 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 function fail(message: string): void {
+  loaded = null;
+  downloadBtn.disabled = true;
+  if (shareBtn) shareBtn.disabled = true;
   reportEl.replaceChildren(el('p', 'loading', message));
 }
 
@@ -136,6 +145,8 @@ async function load(): Promise<void> {
   loaded = { session, events, assetsMeta, mediaUrls, selection };
   renderLevels();
   render();
+  downloadBtn.disabled = false;
+  if (shareBtn) shareBtn.disabled = false;
 }
 
 /** Level selector in the sticky header. */
@@ -151,7 +162,7 @@ function renderLevels(): void {
     b.addEventListener('click', () => {
       setLevel(lv.id);
       // Mirror the choice into the side panel's export chooser.
-      if (sessionId) broadcast({ kind: 'report/level', sessionId, level: lv.id });
+      if (sessionId && !loaded?.selection) broadcast({ kind: 'report/level', sessionId, level: lv.id });
     });
     seg.appendChild(b);
   }
@@ -177,7 +188,12 @@ function render(): void {
       const description = page.status === 'unknown' ? 'unknown' : [page.url, page.title].filter(Boolean).join(' — ');
       context.append(el('p', undefined, `Tab ${page.tabId}: ${description}`));
     }
-    context.append(el('p', undefined, `Audio and video files omitted. ${loaded.selection.omissions.length} evidence omissions.`));
+    context.append(el('p', undefined, 'Audio and video files are omitted.'));
+    if (loaded.selection.omissions.length) {
+      const reasons = el('ul');
+      reasons.append(...omissionSummary(loaded.selection).map((reason) => el('li', undefined, reason)));
+      context.append(reasons);
+    }
     root.append(context);
   }
 
@@ -257,6 +273,10 @@ function clockOf(e: SessionEvent): HTMLElement {
 
 function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement {
   const row = el('div', 'r-row');
+  if (loaded?.selection && e.tabId !== undefined &&
+      ['click', 'input', 'key', 'hover', 'scroll', 'text-select'].includes(e.type)) {
+    row.append(el('span', 'r-tab', `Tab ${e.tabId}`));
+  }
   switch (e.type) {
     case 'nav':
     case 'spa-route': {
@@ -544,7 +564,9 @@ function descOf(e: SessionEvent): string {
 // ---- download + live level sync -------------------------------------------
 
 downloadBtn.addEventListener('click', async () => {
-  if (!sessionId) return;
+  if (!sessionId || !loaded || downloadBtn.disabled) return;
+  const downloadLevel = level;
+  downloadError.textContent = '';
   downloadBtn.disabled = true;
   const label = downloadBtn.textContent;
   downloadBtn.textContent = 'Preparing…';
@@ -554,23 +576,28 @@ downloadBtn.addEventListener('click', async () => {
       getEvents(sessionId),
       getAssets(sessionId),
     ]);
-    if (!session) return;
+    if (!session) return fail('Session not found.');
     const data = prepareReportFromParams(session, events, assets, params);
-    const files = await buildBundle({ ...data, level });
+    const files = await buildBundle({ ...data, level: downloadLevel });
     const folder = sessionFolderName(data.session);
     const bytes = await zipFiles(files, folder);
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
-    await chrome.downloads.download({ url, filename: `${folder}.zip` });
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    try {
+      await chrome.downloads.download({ url, filename: `${folder}.zip` });
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    }
+  } catch (error) {
+    downloadError.textContent = error instanceof Error ? error.message : String(error);
   } finally {
-    downloadBtn.disabled = false;
+    downloadBtn.disabled = !loaded;
     downloadBtn.textContent = label;
   }
 });
 
 // Re-render when the side panel changes the export level for this session.
 onBroadcast((evt) => {
-  if (evt.kind === 'report/level' && evt.sessionId === sessionId) {
+  if (evt.kind === 'report/level' && evt.sessionId === sessionId && loaded && !loaded.selection) {
     setLevel(evt.level);
   }
 });

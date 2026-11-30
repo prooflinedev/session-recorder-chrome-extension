@@ -37,7 +37,7 @@ function request(id: string, t: number, start?: number, durationMs?: number, ass
   return event(id, t, 'net-request', {
     requestId: id, method: 'GET', url: 'https://api.example/' + id, resourceType: 'Fetch',
     requestHeaders: [], responseHeaders: [], status: 200,
-    timing: start === undefined ? undefined : { startedAt: epoch + start, durationMs },
+    timing: start === undefined ? undefined : { startedAt: epoch + start, durationMs, precision: 'unrounded' },
     responseBody: { present: true, mime: 'application/json', assetId },
   });
 }
@@ -139,6 +139,42 @@ describe('projectSelectedReport', () => {
     expect(projectSelectedReport(session, events, assets, range(20, 30)).events.map(({ id }) => id)).toEqual(['next']);
   });
 
+  it('keeps annotation text but requires proof that the entire image capture was in range', () => {
+    const annotation = (id: string, screenshotCapture?: { startMs: number; endMs: number }) =>
+      event(id, 16, 'annotation', {
+        shapes: [{ tool: 'text', text: id, color: '#000', strokeWidth: 1 }],
+        viewport: { w: 100, h: 100 }, screenshotAssetId: id, screenshotCapture,
+      });
+    const events = [
+      annotation('unknown'), annotation('early', { startMs: 9, endMs: 11 }),
+      annotation('inside', { startMs: 10, endMs: 19 }),
+      annotation('edge', { startMs: 19, endMs: 20 }),
+    ];
+    const assets = events.map(({ id }) => asset(id, 'screenshot'));
+    const result = projectSelectedReport(session, events, assets, range(10, 20));
+    expect(result.events.map(({ id }) => id)).toEqual(events.map(({ id }) => id));
+    expect(result.assets.map(({ id }) => id)).toEqual(['inside']);
+    expect(result.omissions.map(({ reason }) => reason)).toEqual([
+      'unknown-image-time', 'image-outside-range', 'image-outside-range',
+    ]);
+  });
+
+  it('preserves fractional request bounds and treats rounded or estimated legacy timing conservatively', () => {
+    const legacy = request('legacy-edge', 19, 10, 10);
+    const estimated = request('estimated', 18, 12, 4);
+    if (legacy.type !== 'net-request' || estimated.type !== 'net-request') throw new Error('Expected requests');
+    delete legacy.payload.timing!.precision;
+    estimated.payload.timing!.precision = 'estimated-start';
+    const result = projectSelectedReport(session, [
+      request('outside-span', 12, 2, 3), request('just-over', 14, 10.25, 9.8),
+      request('just-inside', 16, 10.25, 9.75), legacy, estimated,
+    ], [], range(10, 20));
+    expect(result.events.map(({ id }) => id)).toEqual(['just-inside']);
+    expect(result.omissions.filter(({ assetId }) => !assetId).map(({ reason }) => reason)).toEqual([
+      'outside-span', 'crosses-boundary', 'unknown-span', 'crosses-boundary',
+    ]);
+  });
+
   it('clears unavailable and wrong-kind references without mutating source records', () => {
     const source = {
       session, scope: range(10, 20),
@@ -148,13 +184,15 @@ describe('projectSelectedReport', () => {
         event('screenshot', 12, 'screenshot', { assetId: 'shot', width: 1, height: 1, trigger: 'manual' }),
         event('broken', 13, 'screenshot', { assetId: 'missing-shot', width: 1, height: 1, trigger: 'manual' }),
         note('nested', 14),
+        event('wrong-kind', 15, 'file-attached', { assetId: 'json', fileName: 'bad', mime: 'application/json', size: 1 }),
       ],
-      assets: [{ ...asset('wrong', 'file'), mime: 'audio/webm' }, asset('shot', 'screenshot'), asset('unused', 'file')],
+      assets: [{ ...asset('wrong', 'file'), mime: 'audio/webm' }, asset('shot', 'screenshot'), asset('unused', 'file'), asset('json', 'net-body')],
     };
     const snapshot = structuredClone(source);
     const result = projectSelectedReport(source.session, source.events, source.assets, source.scope);
     expect(result.assets.map(({ id }) => id)).toEqual(['shot']);
-    expect(result.events.map(({ id }) => id)).toEqual(['file', 'missing', 'screenshot', 'nested']);
+    expect(result.events.map(({ id }) => id)).toEqual(['file', 'missing', 'screenshot', 'nested', 'wrong-kind']);
+    expect(result.omissions).toContainEqual({ eventId: 'wrong-kind', assetId: 'json', reason: 'asset-unavailable' });
     expect(result.events[0]?.payload).toMatchObject({ assetId: undefined, metadataOnly: true });
     expect(result.events[1]?.payload).toMatchObject({ responseBody: { assetId: undefined } });
     const nested = result.events[3];
@@ -179,8 +217,19 @@ describe('projectSelectedReport', () => {
     expect(insideRead).toHaveBeenCalledOnce();
     expect(outsideRead).not.toHaveBeenCalled();
     expect(compiled?.spec).toMatchObject({ info: { description: expect.stringContaining('Partial observed API description') } });
-    expect(JSON.stringify(compiled)).toContain('/inside');
+    expect(compiled?.spec).toMatchObject({
+      paths: { '/inside': { get: { responses: { '200': { content: {
+        'application/json': { schema: { properties: { inside: { type: 'boolean' } } } },
+      } } } } } },
+    });
     expect(JSON.stringify(compiled)).not.toContain('outside');
+    const noStatus = request('no-status', 15, 12, 3);
+    if (noStatus.type !== 'net-request') throw new Error('Expected network fixture');
+    delete noStatus.payload.status;
+    const unused = asset('no-status', 'net-body');
+    const skippedRead = vi.spyOn(unused.blob, 'text');
+    await buildSelectedReportOpenApi(projectSelectedReport(session, [noStatus], [unused], scope));
+    expect(skippedRead).not.toHaveBeenCalled();
     expect(await buildSelectedReportOpenApi(projectSelectedReport(session, events, assets, range(30, 40)))).toBeNull();
   });
 });
@@ -205,6 +254,13 @@ describe('selected bundle contract', () => {
     expect(texts['MANIFEST.md']).toContain('Selected range: 10–20 ms');
     expect(texts['network.har']).toContain('/observed');
     expect(texts['openapi.json']).toContain('Partial observed API description');
+    const minimal = await buildBundle({ ...prepareReportData(session, events, assets, range(10, 20)), level: 'L3' });
+    const schema = JSON.parse(minimal.find(({ path }) => path === 'openapi.json')!.text!);
+    expect(schema.paths['/observed'].get.responses['200'].content['application/json'].schema.properties)
+      .toEqual({ observed: { type: 'boolean' } });
+    const disabled = { ...session, settings: { ...session.settings, captureApiSpec: false } };
+    const withoutApi = await buildBundle({ ...prepareReportData(disabled, events, assets, range(10, 20)), level: 'L3' });
+    expect(withoutApi.some(({ path }) => path === 'openapi.json')).toBe(false);
     expect(texts['transcript.json']).toContain('eligible-transcript');
     expect(JSON.stringify(texts)).not.toMatch(/after-range|private\.example|Final page|\/unselected/);
     expect(bundle.map(({ path }) => path).some((path) => /^(audio|video)\//.test(path))).toBe(false);

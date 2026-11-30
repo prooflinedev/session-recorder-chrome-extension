@@ -196,6 +196,13 @@ test('records interactions and exports a readable, valid zip', async ({
   expect(JSON.parse(selectedFiles['session.json']!).session).toMatchObject({
     scope: { kind: 'range', startMs: start, endMs: end },
   });
+  await workspace.getByRole('radio', { name: /Compact/ }).check();
+  const previewOpened = context.waitForEvent('page');
+  await workspace.getByRole('button', { name: 'Preview timeline' }).click();
+  const preview = await previewOpened;
+  await expect(preview).toHaveURL(/level=L2/);
+  await expect(preview.getByText('BUG HERE', { exact: true })).toBeVisible();
+  await preview.close();
   const selectedShare = context.waitForEvent('page');
   await workspace.getByRole('button', { name: 'Share selected range' }).click();
   const rangeWorkspace = await selectedShare;
@@ -203,8 +210,32 @@ test('records interactions and exports a readable, valid zip', async ({
   const selectedTimeline = context.waitForEvent('page');
   await rangeWorkspace.getByRole('link', { name: 'Selected timeline' }).click();
   const rangeTimeline = await selectedTimeline;
+  await expect(rangeTimeline).toHaveURL(/level=L2/);
   await expect(rangeTimeline.getByText('BUG HERE', { exact: true })).toBeVisible();
   await expect(rangeTimeline.getByText('AFTER RANGE SENTINEL', { exact: true })).toHaveCount(0);
+
+  await rangeTimeline.evaluate(() => {
+    (window as any).__rangeZip = null;
+    chrome.downloads.download = (async ({ url }) => {
+      const buffer = await fetch(url!).then((response) => response.arrayBuffer());
+      (window as any).__rangeZip = Array.from(new Uint8Array(buffer));
+      return 1;
+    }) as typeof chrome.downloads.download;
+  });
+  await rangeTimeline.getByRole('button', { name: 'Download .zip' }).click();
+  await rangeTimeline.waitForFunction(() => Array.isArray((window as any).__rangeZip));
+  const timelineZip = await rangeTimeline.evaluate(() => (window as any).__rangeZip as number[]);
+  const timelineFiles = unzipSync(Uint8Array.from(timelineZip));
+  const timelineReport = new TextDecoder().decode(timelineFiles[Object.keys(timelineFiles).find((path) => path.endsWith('/report.md'))!]);
+  expect(timelineReport).toContain('BUG HERE');
+  expect(timelineReport).not.toContain('AFTER RANGE SENTINEL');
+
+  const invalid = new URL(rangeTimeline.url());
+  invalid.searchParams.set('endMs', String(start));
+  await rangeTimeline.goto(invalid.toString());
+  await expect(rangeTimeline.locator('#report')).toContainText('Select an increasing range');
+  await expect(rangeTimeline.getByRole('button', { name: 'Download .zip' })).toBeDisabled();
+  await expect(rangeTimeline.getByRole('button', { name: 'Share & create issue' })).toBeDisabled();
 });
 
 test('keeps a value the page clears on Enter, as TodoMVC does', async ({

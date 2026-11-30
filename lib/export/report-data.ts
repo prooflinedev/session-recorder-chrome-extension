@@ -47,11 +47,34 @@ export function prepareReportFromParams<A extends AssetMeta>(
   session: Session, events: SessionEvent[], assets: A[], params: URLSearchParams,
 ): ReportData<A> {
   const data = prepareReportData(session, events, assets, parseReportScope(params, session));
-  if (data.selection && !data.events.length) throw new Error('The selected range contains no eligible evidence.');
+  requireReportEvidence(data);
   return data;
 }
 
-export function scopeDraftKey(session: Session, scope: ReportScope): string {
+export function requireReportEvidence(data: Pick<ReportData<AssetMeta>, 'selection' | 'events'>): void {
+  if (data.selection && !data.events.length) throw new Error('The selected range contains no eligible evidence.');
+}
+
+const omissionLabels: Record<SelectionMetadata['omissions'][number]['reason'], string> = {
+  'unknown-span': 'Evidence with unknown timing',
+  'crosses-boundary': 'Evidence crossing a range boundary',
+  'outside-span': 'Evidence recorded outside the range',
+  media: 'Media omitted',
+  'asset-unavailable': 'Attachments unavailable',
+  'unknown-image-time': 'Annotation images with unknown capture time',
+  'image-outside-range': 'Annotation images captured outside the range',
+};
+
+export function omissionSummary(selection: SelectionMetadata): string[] {
+  const counts = new Map<string, number>();
+  for (const { reason } of selection.omissions) {
+    const label = omissionLabels[reason];
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts].map(([label, count]) => `${label}: ${count}`);
+}
+
+export function scopeDraftKey(session: Pick<Session, 'id'>, scope: ReportScope): string {
   return scope.kind === 'full'
     ? `shareDraft:${session.id}`
     : `shareDraft:${session.id}:range:${scope.startMs}:${scope.endMs}`;

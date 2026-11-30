@@ -8,14 +8,14 @@
  * can be re-exported at any level after the fact.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   getAssets,
   getAssetsMeta,
   getEvents,
   getSession,
 } from '@/lib/storage';
-import { prepareReportData, rangeLabel } from '@/lib/export/report-data';
+import { prepareReportData, rangeLabel, requireReportEvidence } from '@/lib/export/report-data';
 import { parseReportScope, serializeReportScope } from '@/lib/export/report-scope';
 import { buildBundle, estimateForLevels } from '@/lib/export/bundle';
 import { zipFiles } from '@/lib/export/zip';
@@ -51,20 +51,22 @@ export function ExportPanel({ sessionId, initialScope, initialLevel = 'L1' }: Ex
   const [preview, setPreview] = useState<{ key: string; query: string; label: string; count: number; omissions: number }>();
   const key = JSON.stringify([sessionId, selected, start, end]);
   const ready = preview?.key === key;
+  const evidenceCache = useRef<{ sessionId: string; read: Promise<[Awaited<ReturnType<typeof getEvents>>, Awaited<ReturnType<typeof getAssetsMeta>>]> }>();
   const [estimates, setEstimates] = useState<TokenEstimate[] | null>(null);
   const [loadError, setLoadError] = useState<string | undefined>();
   const [level, setLevel] = useState<VerbosityLevel>(initialLevel);
+  useEffect(() => setLevel(initialLevel), [initialLevel]);
 
   // Follow level changes made in an open report tab, so the two choosers never
   // disagree (the radio onChange broadcasts the same event the other way).
   useEffect(
     () =>
       onBroadcast((evt) => {
-        if (evt.kind === 'report/level' && evt.sessionId === sessionId) {
+        if (evt.kind === 'report/level' && evt.sessionId === sessionId && !selected) {
           setLevel(evt.level);
         }
       }),
-    [sessionId],
+    [sessionId, selected],
   );
 
   const [building, setBuilding] = useState(false);
@@ -74,24 +76,30 @@ export function ExportPanel({ sessionId, initialScope, initialLevel = 'L1' }: Ex
 
   useEffect(() => {
     let cancelled = false;
+    setPreview(undefined);
     setEstimates(null);
     setLoadError(undefined);
     (async () => {
       try {
         const session = await getSession(sessionId);
         if (!session) throw new Error('Session not found.');
-        const [events, assets] = await Promise.all([
-          getEvents(sessionId),
-          getAssetsMeta(sessionId),
-        ]);
         const durationMs = session.endedAt === undefined ? undefined : session.endedAt - session.startedAt;
         if (!cancelled) setDuration(durationMs);
         const params = selected
           ? new URLSearchParams({ scope: 'range', startMs: start, endMs: end })
           : new URLSearchParams();
         const scope = parseReportScope(params, session);
+        if (cancelled) return;
+        if (evidenceCache.current?.sessionId !== sessionId) {
+          const read = Promise.all([getEvents(sessionId), getAssetsMeta(sessionId)]);
+          evidenceCache.current = { sessionId, read };
+          void read.catch(() => {
+            if (evidenceCache.current?.read === read) evidenceCache.current = undefined;
+          });
+        }
+        const [events, assets] = await evidenceCache.current.read;
         const data = prepareReportData(session, events, assets, scope);
-        if (data.selection && !data.events.length) throw new Error('The selected range contains no eligible evidence.');
+        requireReportEvidence(data);
         const result = estimateForLevels(data.events, data.assets, data.session, data.selection);
         if (!cancelled) {
           setEstimates(result);
@@ -202,7 +210,7 @@ export function ExportPanel({ sessionId, initialScope, initialLevel = 'L1' }: Ex
     <div className="export">
       <div className="export__head">Export</div>
 
-      {loadError && <p className="export__error">{loadError}</p>}
+      {loadError && <p id="report-range-error" role="alert" className="export__error">{loadError}</p>}
 
       <fieldset disabled={building}>
         <legend>Report scope</legend>
@@ -212,6 +220,7 @@ export function ExportPanel({ sessionId, initialScope, initialLevel = 'L1' }: Ex
               setStart('0');
               setEnd(duration === undefined ? '' : String(duration));
             }
+            setPreview(undefined);
             setSelected(event.target.value === 'range');
           }}>
             <option value="full">Full recording</option>
@@ -219,8 +228,8 @@ export function ExportPanel({ sessionId, initialScope, initialLevel = 'L1' }: Ex
           </select>
         </label>
         {selected && <>
-          <label>Start (ms) <input type="number" min={0} max={duration} step={1} value={start} onChange={(event) => setStart(event.target.value)} /></label>
-          <label>End (ms) <input type="number" min={1} max={duration} step={1} value={end} onChange={(event) => setEnd(event.target.value)} /></label>
+          <label>Start (ms) <input type="number" min={0} max={duration} step={1} value={start} aria-invalid={!!loadError} aria-describedby={loadError ? "report-range-error" : undefined} onChange={(event) => { setPreview(undefined); setStart(event.target.value); }} /></label>
+          <label>End (ms) <input type="number" min={1} max={duration} step={1} value={end} aria-invalid={!!loadError} aria-describedby={loadError ? "report-range-error" : undefined} onChange={(event) => { setPreview(undefined); setEnd(event.target.value); }} /></label>
           <p>Audio and video files are omitted.</p>
           {ready && <p>{preview.label} · {Number(end) - Number(start)} ms · {preview.count} eligible events · {preview.omissions} omissions</p>}
         </>}
@@ -247,7 +256,7 @@ export function ExportPanel({ sessionId, initialScope, initialLevel = 'L1' }: Ex
                   onChange={() => {
                     setLevel(lvl);
                     // Re-render an open report tab for this session at the new level.
-                    broadcast({ kind: 'report/level', sessionId, level: lvl });
+                    if (!selected) broadcast({ kind: 'report/level', sessionId, level: lvl });
                   }}
                 />
                 <span className="level__body">

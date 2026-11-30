@@ -124,3 +124,23 @@ Network requests and transcripts need a recorded interval wholly within the
 range. Audio and video files are omitted. Starting page context comes from
 recorded navigation and shows unknown for tabs with no history at the start.
 Full recording is the default. Each range has its own saved share draft.
+
+### Selected range JSON
+
+A selected export sets `session.scope.kind` to `range` in `session.json`.
+The scope carries `startMs` and `endMs` relative to `session.startedAt`, with
+an inclusive start and exclusive end. The scoped session envelope also lists
+`startingPages` and `omissions`. The `events` array keeps the original elapsed
+timestamps. A request or transcript can be written after its recorded span
+ends, so the event timestamp itself can fall after the selected end. Legacy
+full-recording exports use the full session envelope without a scope.
+
+Selected exports use unrounded request timing when the browser supplies it.
+Older rounded timings are treated conservatively at the selection edges.
+Requests with an estimated start are omitted from selected evidence.
+An annotation image is included only when its capture interval is known and
+inside the range. The annotation text remains available when the image is omitted.
+
+If the recording has been deleted, a scoped share link can still look up an
+already-filed issue or reconcile a saved issue request. It cannot prepare or
+publish new evidence.

@@ -29,6 +29,15 @@ export function validateSelectedReportScope(scope: SelectedReportScope, session:
  * malformed parameters throw so an invalid scoped link cannot open a full report.
  */
 export function parseReportScope(params: URLSearchParams, session: RecordingBounds): ReportScope {
+  const scope = parseReportScopeParams(params);
+  if (scope.kind === 'range') validateSelectedReportScope(scope, session);
+  return scope;
+}
+
+/** Parse an identity without authorizing an export. Used only to locate an
+ * existing issue checkpoint when the recording no longer exists.
+ */
+export function parseReportScopeParams(params: URLSearchParams): ReportScope {
   const kind = params.getAll('scope');
   const start = params.getAll('startMs');
   const end = params.getAll('endMs');
@@ -38,7 +47,10 @@ export function parseReportScope(params: URLSearchParams, session: RecordingBoun
     throw new RangeError('Invalid selected report parameters.');
   }
   const scope: SelectedReportScope = { kind: 'range', startMs: Number(start[0]), endMs: Number(end[0]) };
-  validateSelectedReportScope(scope, session);
+  if (!Number.isSafeInteger(scope.startMs) || !Number.isSafeInteger(scope.endMs) ||
+      scope.startMs < 0 || scope.endMs <= scope.startMs) {
+    throw new RangeError('Select an increasing range within the recording in whole milliseconds.');
+  }
   return scope;
 }
 

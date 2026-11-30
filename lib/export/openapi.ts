@@ -60,9 +60,10 @@ export function apiBodyAssetIds(events: SessionEvent[]): string[] {
   for (const e of events) {
     if (e.type !== 'net-request') continue;
     const p = e.payload;
-    if (!isApiIsh(p)) continue;
-    for (const body of [p.requestBody, p.responseBody]) {
-      if (body?.assetId !== undefined && body.base64 !== true) {
+    if (!isApiIsh(p) || p.collapsed) continue;
+    const response = typeof p.status === 'number' ? p.responseBody : undefined;
+    for (const body of [p.requestBody, response]) {
+      if (body?.present && body.assetId !== undefined && body.base64 !== true) {
         ids.add(body.assetId);
       }
     }
@@ -217,6 +218,7 @@ export interface OpenApiMeta {
   name?: string;
   startedAt?: number;
   partial?: boolean;
+  unreadableBodyCount?: number;
 }
 
 export interface OpenApiResult {
@@ -369,7 +371,8 @@ export function buildOpenApiSpec(
       (meta?.startedAt !== undefined
         ? ` recorded ${new Date(meta.startedAt).toISOString()}`
         : '') +
-      '. Schemas are inferred from observed (redacted) traffic and may be incomplete.',
+      '. Schemas are inferred from observed (redacted) traffic and may be incomplete.' +
+      (meta?.unreadableBodyCount ? ` Stored bodies could not be read for ${meta.unreadableBodyCount} attachment(s).` : ''),
   };
 
   const spec: Record<string, unknown> = {

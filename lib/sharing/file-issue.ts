@@ -23,6 +23,7 @@ export type FilingStage = 'connection' | 'summary' | 'publish' | 'issue';
 
 interface FileIssueInput {
   saved: SavedDraft;
+  scoped?: boolean;
   settings: SharingSettings;
   files: ExportFile[];
   evidence: string;
@@ -88,8 +89,15 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
     ['initial', 'title-edited'].includes(saved.draftSource ?? 'initial')
   ) {
     progress('Generating issue summary…');
-    if (settings.proofline?.aiMode === 'proofline' && !saved.summaryRequestId)
-      await checkpoint({ summaryRequestId: crypto.randomUUID() });
+    const organizationId = settings.proofline?.aiMode === 'proofline'
+      ? settings.proofline.connection?.organizationId : undefined;
+    if (input.scoped && saved.summaryRequestId &&
+        (!organizationId || saved.summaryOrganizationId !== organizationId)) {
+      throw new Error('Reconnect the original Proofline workspace to resume the saved summary.');
+    }
+    if (settings.proofline?.aiMode === 'proofline' && !saved.summaryRequestId) {
+      await checkpoint({ summaryRequestId: crypto.randomUUID(), summaryOrganizationId: organizationId });
+    }
     let draft;
     try {
       draft =
@@ -111,11 +119,11 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
         error instanceof ProoflineAiCancelledError ||
         error instanceof ProoflineAiFailedError
       )
-        await checkpoint({ summaryRequestId: undefined });
+        await checkpoint({ summaryRequestId: undefined, summaryOrganizationId: undefined });
       throw error;
     }
     if (saved.draftSource === 'title-edited') draft.title = saved.draft.title;
-    await checkpoint({ draft, draftSource: 'generated', summaryRequestId: undefined });
+    await checkpoint({ draft, draftSource: 'generated', summaryRequestId: undefined, summaryOrganizationId: undefined });
   }
   if (!saved.draft.title.trim() || !saved.draft.body.trim())
     throw new Error('Add an issue title and summary.');

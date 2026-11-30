@@ -11,7 +11,7 @@ export type StartingPage = { tabId: number } & (
 
 export interface ScopeOmission {
   eventId: string;
-  reason: 'unknown-span' | 'crosses-boundary' | 'media' | 'asset-unavailable';
+  reason: 'unknown-span' | 'crosses-boundary' | 'outside-span' | 'media' | 'asset-unavailable' | 'unknown-image-time' | 'image-outside-range';
   assetId?: string;
 }
 
@@ -36,9 +36,13 @@ function evidenceSpan(event: SessionEvent, startedAt: number): Span | undefined 
   }
   if (event.type === 'net-request') {
     const { timing } = event.payload;
-    if (typeof timing?.startedAt === 'number' && typeof timing.durationMs === 'number') {
+    if (typeof timing?.startedAt === 'number' && typeof timing.durationMs === 'number' && timing.precision !== 'estimated-start') {
       const start = timing.startedAt - startedAt;
-      return { start, end: start + timing.durationMs };
+      if (timing.durationMs < 0) return;
+      if (timing.precision === 'unrounded') return { start, end: start + timing.durationMs };
+      // Old capture rounded the start and duration independently. Require
+      // containment even at the extremes of both rounding errors.
+      return { start: start - 0.5, end: start + timing.durationMs + 1 };
     }
   }
 }
@@ -106,7 +110,8 @@ export function projectSelectedReport<A extends AssetMeta>(
         continue;
       }
       if (!contains(span.start) || span.end > endMs) {
-        if (contains(event.t) || (span.start < endMs && span.end > startMs)) omit('crosses-boundary');
+        if (span.start < endMs && span.end > startMs) omit('crosses-boundary');
+        else if (contains(event.t)) omit('outside-span');
         continue;
       }
     } else if (event.type === 'video-segment') {
@@ -136,6 +141,18 @@ export function projectSelectedReport<A extends AssetMeta>(
     if (copy.type === 'nav' || copy.type === 'spa-route' || copy.type === 'tab-opened') {
       if (copy.payload.url) copy.payload.url = redactUrl(copy.payload.url, rules);
       if (copy.payload.title) copy.payload.title = redactUrlsInText(copy.payload.title, rules);
+    }
+
+    if (copy.type === 'annotation' && copy.payload.screenshotAssetId) {
+      const { screenshotAssetId, screenshotCapture } = copy.payload;
+      const known = screenshotCapture && Number.isFinite(screenshotCapture.startMs) &&
+        Number.isFinite(screenshotCapture.endMs) && screenshotCapture.startMs >= 0 &&
+        screenshotCapture.endMs >= screenshotCapture.startMs;
+      if (!known || !contains(screenshotCapture.startMs) || !contains(screenshotCapture.endMs)) {
+        omit(known ? 'image-outside-range' : 'unknown-image-time', screenshotAssetId);
+        delete copy.payload.screenshotAssetId;
+        delete copy.payload.screenshotCapture;
+      }
     }
 
     if (!rewriteEventAssetReferences(copy, (id, kind) => {
@@ -179,16 +196,18 @@ export async function buildSelectedReportOpenApi(
   if (!evidence.openApiEnabled) return null;
   const bodyIds = new Set(apiBodyAssetIds(evidence.events));
   const bodies = new Map<string, string>();
+  let unreadableBodyCount = 0;
   for (const asset of evidence.assets) {
     if (asset.kind !== 'net-body' || !bodyIds.has(asset.id)) continue;
     try {
       bodies.set(asset.id, await asset.blob.text());
     } catch {
-      // The compiler can still use an intact inline body.
+      unreadableBodyCount++; // The compiler can still use an intact inline body.
     }
   }
   return buildOpenApiSpec(evidence.events, (id) => bodies.get(id), {
     name: 'Selected recording range',
     partial: true,
+    unreadableBodyCount,
   });
 }
