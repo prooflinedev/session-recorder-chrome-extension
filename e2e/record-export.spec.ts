@@ -353,7 +353,13 @@ test('records no content from a [data-sr-redact] region, inside web components t
   });
   const inputs = events.filter((e) => e.type === 'input');
   const inRegion = inputs.filter((e) => e.payload?.descriptor?.id !== 'r-outside');
-  expect(inRegion.length).toBeGreaterThanOrEqual(4);
+  // Every field typed into records its own redacted input event. The shadow-root
+  // field's event reaches the document retargeted to its host.
+  for (const id of ['r-account', 'r-notes', 'r-editable', 'r-host']) {
+    const ev = inRegion.find((e) => e.payload?.descriptor?.id === id);
+    expect(ev, `an input event from #${id}`).toBeTruthy();
+    expect(ev!.payload).toMatchObject({ value: '«redacted»', redacted: true });
+  }
   for (const ev of inRegion) {
     expect(ev.payload?.redacted).toBe(true);
     expect(ev.payload?.value).toBe('«redacted»');
