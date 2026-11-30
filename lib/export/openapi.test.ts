@@ -110,6 +110,23 @@ describe('buildOpenApiSpec', () => {
     expect(op.summary).toContain('3');
   });
 
+  it('names path params after the real noun, not a chopped plural', () => {
+    const cases: Array<[string, string]> = [
+      ['status', 'statusId'],
+      ['address', 'addressId'],
+      ['class', 'classId'],
+      ['categories', 'categoryId'],
+      ['users', 'userId'],
+    ];
+    for (const [segment, param] of cases) {
+      const events = netEvents((b) =>
+        b.net('GET', `https://api.example.com/api/${segment}/12`, { status: 200 }),
+      );
+      const { spec } = buildOpenApiSpec(events, noAssets)!;
+      opAt(spec, `/api/${segment}/{${param}}`, 'get');
+    }
+  });
+
   it('gives multiple id segments in one path unique param names', () => {
     const events = netEvents((b) =>
       b.net('GET', 'https://api.example.com/api/users/12/12', { status: 200 }),
