@@ -97,9 +97,14 @@ function paramNameFor(prev: string | undefined, used: Set<string>): string {
             : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(),
         )
         .join('');
-      // Crude singularization: "users" -> "user".
-      const singular =
-        joined.length > 1 && joined.endsWith('s') ? joined.slice(0, -1) : joined;
+      // Crude singularization: "users" -> "user", "categories" -> "category".
+      // Words that end in "ss", "us" or "is" are already singular
+      // ("address", "status", "analysis").
+      const singular = joined.endsWith('ies') && joined.length > 3
+        ? `${joined.slice(0, -3)}y`
+        : joined.length > 1 && /[^sui]s$/.test(joined)
+          ? joined.slice(0, -1)
+          : joined;
       base = `${singular}Id`;
     }
   }
