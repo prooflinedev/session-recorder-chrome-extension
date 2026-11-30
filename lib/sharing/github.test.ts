@@ -39,4 +39,11 @@ describe('issue handoff', () => {
       { key: 'access', type: 'read' },
     ]);
   });
+
+  it('does not cut an emoji in half when shortening the title', () => {
+    const title = `${'a'.repeat(119)}😀 tail`;
+    const link = githubIssueLink('owner/repo', title, 'Body');
+    expect(link.url).not.toContain('%EF%BF%BD');
+    expect(new URL(link.url).searchParams.get('title')).toBe('a'.repeat(119));
+  });
 });
