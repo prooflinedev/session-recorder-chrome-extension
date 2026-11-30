@@ -217,7 +217,9 @@ export class EventWriter {
   private readonly maxRetryMs: number;
   private readonly write: (events: SessionEvent[]) => Promise<void>;
   private readonly onFlush: ((n: number) => void) | undefined;
-  private readonly onError: ((error: unknown, pending: number) => void) | undefined;
+  private readonly onError:
+    | ((error: unknown, pending: number, retrying: boolean) => void)
+    | undefined;
   /** Serializes flushes so batches are written in order. Never rejects. */
   private chain: Promise<void> = Promise.resolve();
   /** True after a failed write; the retry timer then decides when to write. */
@@ -238,8 +240,11 @@ export class EventWriter {
     /** Persists a batch (default `appendEvents`). */
     write?: (events: SessionEvent[]) => Promise<void>;
     onFlush?: (n: number) => void;
-    /** Called after a failed write with the number of events still waiting. */
-    onError?: (error: unknown, pending: number) => void;
+    /**
+     * Called after a failed write with the number of events still waiting,
+     * and whether a retry is scheduled (false once disposed).
+     */
+    onError?: (error: unknown, pending: number, retrying: boolean) => void;
   }) {
     this.flushMs = opts?.flushMs ?? 1000;
     this.maxBatch = opts?.maxBatch ?? 50;
@@ -332,11 +337,12 @@ export class EventWriter {
       this.failing = true;
       this.buffer = batch.concat(this.buffer);
       this.trimBuffer();
-      if (!this.disposed) {
+      const retrying = !this.disposed;
+      if (retrying) {
         this.schedule(this.retryDelay);
         this.retryDelay = Math.min(this.retryDelay * 2, this.maxRetryMs);
       }
-      this.onError?.(error, this.buffer.length);
+      this.onError?.(error, this.buffer.length, retrying);
       throw error;
     }
     this.failing = false;

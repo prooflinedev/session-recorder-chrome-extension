@@ -88,6 +88,7 @@ describe('EventWriter', () => {
     expect(onError).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'QuotaExceededError' }),
       2,
+      true,
     );
     expect(onFlush).not.toHaveBeenCalled();
 
@@ -186,6 +187,21 @@ describe('EventWriter', () => {
     expect(store.saved).toEqual(['a', 'b']);
   });
 
+  it('tells onError no retry is coming once disposed', async () => {
+    const store = flakyStore();
+    store.failures = 2;
+    const onError = vi.fn();
+    const writer = new EventWriter({ write: store.write, onError });
+
+    writer.add(event('a'));
+    await writer.flush().catch(() => {});
+    expect(onError).toHaveBeenLastCalledWith(expect.anything(), 1, true);
+
+    writer.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onError).toHaveBeenLastCalledWith(expect.anything(), 1, false);
+  });
+
   it('does not keep retrying after dispose', async () => {
     const store = flakyStore();
     store.failures = 100;
@@ -209,7 +225,7 @@ describe('EventWriter', () => {
     await writer.flush().catch(() => {});
 
     expect(writer.dropped).toBe(2);
-    expect(onError).toHaveBeenCalledWith(expect.anything(), 3);
+    expect(onError).toHaveBeenCalledWith(expect.anything(), 3, true);
     await writer.flush();
     expect(store.saved).toEqual(['c', 'd', 'e']);
   });

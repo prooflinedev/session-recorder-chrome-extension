@@ -2184,9 +2184,10 @@ class Orchestrator {
     this.saveError = undefined;
     this.notedDrops = 0;
     const writer = new EventWriter({
-      onError: (error) => {
+      onError: (error, _pending, retrying) => {
         if (this.writer !== writer) return;
-        const message = `Some recording events could not be saved (${errMessage(error)}). Retrying…`;
+        // Only promise a retry the writer has actually scheduled.
+        const message = `Some recording events could not be saved (${errMessage(error)}).${retrying ? ' Retrying…' : ''}`;
         if (this.lastError === message) return;
         this.saveError = message;
         this.lastError = message;
