@@ -51,6 +51,20 @@ export interface SavedDraft {
   issue?: CreatedIssue;
   attempt?: IssueAttempt;
 }
+export function editSavedDraft(base: SavedDraft, edit: { draft?: Partial<IssueDraft>; repository?: string }): SavedDraft {
+  if (edit.draft) {
+    return {
+      ...base,
+      draft: { ...base.draft, ...edit.draft },
+      draftSource: edit.draft.body !== undefined ? 'edited'
+        : base.draftSource === 'initial' ? 'title-edited' : base.draftSource,
+    };
+  }
+  return edit.repository !== undefined && !base.attempt && !base.issue
+    ? { ...base, repository: edit.repository }
+    : base;
+}
+
 export const REPORT_LEVELS: { id: VerbosityLevel; label: string }[] = [
   { id: 'L0', label: 'Full' },
   { id: 'L1', label: 'Standard' },

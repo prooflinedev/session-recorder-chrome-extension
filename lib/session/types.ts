@@ -348,6 +348,8 @@ export type ScreenshotTrigger =
 
 export interface ScreenshotPayload {
   assetId: string;
+  /** Epoch-millisecond bounds of the browser capture call. */
+  capture?: { startedAt: number; endedAt: number };
   width: number;
   height: number;
   trigger: ScreenshotTrigger;

@@ -26,6 +26,7 @@ import {
   SUMMARY_PROVIDERS,
 } from '@/lib/sharing/settings';
 import {
+  editSavedDraft,
   errorMessage,
   REPORT_LEVELS,
   type Publication,
@@ -191,27 +192,13 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel, 
       ...patch,
     };
   }
-  function persistEdit(next: SavedDraft) {
-    const edited = snapshot(next);
+  function persistEdit(edit: Parameters<typeof editSavedDraft>[1]) {
+    const fallback = snapshot();
+    const key = draftKey.current;
     const write = writes.current.then(() =>
-      navigator.locks.request(draftKey.current, async () => {
-        const stored = (await chrome.storage.local.get(draftKey.current))[draftKey.current] as
-          SavedDraft | undefined;
-        // Another share tab may already have filed the issue while this tab was editing.
-        const saved = stored
-          ? {
-              ...edited,
-              repository: stored.attempt?.repository ?? stored.issue?.repository ?? edited.repository,
-              publication: stored.publication,
-              summaryRequestId: stored.summaryRequestId,
-              summaryOrganizationId: stored.summaryOrganizationId,
-              selectedRevision: stored.selectedRevision,
-              selectedLevel: stored.selectedLevel,
-              issue: stored.issue,
-              attempt: stored.attempt,
-            }
-          : edited;
-        await chrome.storage.local.set({ [draftKey.current]: saved });
+      navigator.locks.request(key, async () => {
+        const stored = (await chrome.storage.local.get(key))[key] as SavedDraft | undefined;
+        await chrome.storage.local.set({ [key]: editSavedDraft(stored ?? fallback, edit) });
       }),
     );
     writes.current = write.catch(() => {});
@@ -231,17 +218,12 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel, 
           ? 'title-edited'
           : state.draftSource;
     dispatch({ type: 'draft', draft, source: draftSource });
-    persistEdit({
-      draft,
-      draftSource,
-      repository: state.repository,
-      publication: state.publication,
-    });
+    persistEdit({ draft: patch });
   }
   function editRepository(repository: string) {
     if (operation.current || state.attempt || state.issue) return;
     dispatch({ type: 'repository', repository });
-    persistEdit({ draft: state.draft, repository, publication: state.publication });
+    persistEdit({ repository });
     try {
       const path = repositoryPath(repository);
       void rememberRepository(path).catch(() => dispatch({ type: 'error', message: 'Could not remember the repository selection.' }));
@@ -386,6 +368,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel, 
         selectedRevision: retainRevision ? base.selectedRevision : undefined,
         selectedLevel: retainRevision ? base.selectedLevel : undefined,
       });
+      dispatch({ type: 'confirm-delete', confirming: false });
       progress('Report unpublished. Local recording kept.');
     }));
   }
@@ -407,6 +390,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel, 
           if (!reconciling && (state.attempt || !recording.current))
             throw new Error('The saved issue attempt changed. Reload before continuing.');
           if (recording.current?.selection && !reconciling) {
+            assertCurrentPublication(saved);
             if (!state.files.length || state.preparing || !selectedRevision.current)
               throw new Error('The selected report is still preparing or could not be prepared.');
             if (stored?.selectedRevision && stored.selectedRevision !== selectedRevision.current)

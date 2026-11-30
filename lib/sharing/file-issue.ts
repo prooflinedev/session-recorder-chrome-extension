@@ -90,7 +90,7 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
   ) {
     progress('Generating issue summary…');
     const organizationId = settings.proofline?.aiMode === 'proofline'
-      ? settings.proofline.connection?.organizationId : undefined;
+      ? requireConnection(settings.proofline).organizationId : undefined;
     if (input.scoped && saved.summaryRequestId &&
         (!organizationId || saved.summaryOrganizationId !== organizationId)) {
       throw new Error('Reconnect the original Proofline workspace to resume the saved summary.');

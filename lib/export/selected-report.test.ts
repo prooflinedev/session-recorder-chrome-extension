@@ -159,6 +159,17 @@ describe('projectSelectedReport', () => {
     ]);
   });
 
+  it('does not use a late screenshot event as proof of in-range image capture', () => {
+    const payload = { assetId: 'shot', width: 1, height: 1, trigger: 'manual' as const };
+    const events = [
+      event('legacy-shot', 12, 'screenshot', payload),
+      event('early-shot', 13, 'screenshot', { ...payload, capture: { startedAt: epoch + 8, endedAt: epoch + 9 } }),
+    ];
+    const result = projectSelectedReport(session, events, [asset('shot', 'screenshot')], range(10, 20));
+    expect(result.assets).toEqual([]);
+    expect(result.omissions.map(({ reason }) => reason)).toEqual(['unknown-image-time', 'image-outside-range']);
+  });
+
   it('preserves fractional request bounds and treats rounded or estimated legacy timing conservatively', () => {
     const legacy = request('legacy-edge', 19, 10, 10);
     const estimated = request('estimated', 18, 12, 4);
@@ -171,7 +182,7 @@ describe('projectSelectedReport', () => {
     ], [], range(10, 20));
     expect(result.events.map(({ id }) => id)).toEqual(['just-inside']);
     expect(result.omissions.filter(({ assetId }) => !assetId).map(({ reason }) => reason)).toEqual([
-      'outside-span', 'crosses-boundary', 'unknown-span', 'crosses-boundary',
+      'outside-span', 'crosses-boundary', 'unknown-span', 'unknown-span',
     ]);
   });
 
@@ -181,7 +192,7 @@ describe('projectSelectedReport', () => {
       events: [
         event('file', 10, 'file-attached', { assetId: 'wrong', fileName: 'example', mime: 'text/plain', size: 1 }),
         request('missing', 11, 11, 0),
-        event('screenshot', 12, 'screenshot', { assetId: 'shot', width: 1, height: 1, trigger: 'manual' }),
+        event('screenshot', 12, 'screenshot', { assetId: 'shot', width: 1, height: 1, trigger: 'manual', capture: { startedAt: epoch + 10, endedAt: epoch + 11 } }),
         event('broken', 13, 'screenshot', { assetId: 'missing-shot', width: 1, height: 1, trigger: 'manual' }),
         note('nested', 14),
         event('wrong-kind', 15, 'file-attached', { assetId: 'json', fileName: 'bad', mime: 'application/json', size: 1 }),
@@ -235,6 +246,21 @@ describe('projectSelectedReport', () => {
 });
 
 describe('selected bundle contract', () => {
+  it('exports inline evidence when a retained response blob cannot be read', async () => {
+    const body = asset('broken-body', 'net-body');
+    vi.spyOn(body.blob, 'arrayBuffer').mockRejectedValue(new Error('Blob unavailable'));
+    vi.spyOn(body.blob, 'text').mockRejectedValue(new Error('Blob unavailable'));
+    const response = request('broken-body', 15, 12, 2);
+    if (response.type !== 'net-request') throw new Error('Expected request fixture');
+    response.payload.responseBody!.text = '{"fallback":true}';
+    const bundle = await buildBundle({ ...prepareReportData(session, [response], [body], range(10, 20)), level: 'L0' });
+    const json = JSON.parse(bundle.find(({ path }) => path === 'session.json')!.text!);
+    expect(json.events[0].payload.responseBody.assetId).toBeUndefined();
+    expect(json.session.omissions).toContainEqual({ eventId: 'broken-body', assetId: 'broken-body', reason: 'asset-unavailable' });
+    const spec = JSON.parse(bundle.find(({ path }) => path === 'openapi.json')!.text!);
+    expect(spec.info.description).toContain('Stored bodies could not be read');
+    expect(spec.paths['/broken-body'].get.responses['200'].content['application/json'].schema.properties.fallback.type).toBe('boolean');
+  });
   it('carries one projection into the envelope, manifest, HAR and partial OpenAPI', async () => {
     const events = [
       event('history', 2, 'nav', { url: 'https://example.com/prior' }, 1),

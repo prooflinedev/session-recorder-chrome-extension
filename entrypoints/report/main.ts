@@ -86,6 +86,7 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 function fail(message: string): void {
+  for (const url of loaded?.mediaUrls.values() ?? []) URL.revokeObjectURL(url);
   loaded = null;
   downloadBtn.disabled = true;
   if (shareBtn) shareBtn.disabled = true;

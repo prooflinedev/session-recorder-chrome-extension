@@ -128,6 +128,23 @@ export function ExportPanel({ sessionId, initialScope, initialLevel = 'L1' }: Ex
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [estimates]);
 
+  const openReport = async (page: 'report' | 'share') => {
+    if (!ready || building) return;
+    setBuildError(undefined);
+    try {
+      if (!(await getSession(sessionId))) {
+        setPreview(undefined);
+        throw new Error('Session not found.');
+      }
+      const params = new URLSearchParams(preview.query);
+      params.set('session', sessionId);
+      params.set('level', level);
+      await chrome.tabs.create({ url: chrome.runtime.getURL(`${page}.html?${params}`) });
+    } catch (error) {
+      setBuildError(describe(error));
+    }
+  };
+
   const onDownload = async () => {
     if (building || !ready) return;
     setBuilding(true);
@@ -136,7 +153,7 @@ export function ExportPanel({ sessionId, initialScope, initialLevel = 'L1' }: Ex
     let url: string | undefined;
     try {
       const source = await getSession(sessionId);
-      if (!source) throw new Error('Session not found.');
+      if (!source) { setPreview(undefined); throw new Error('Session not found.'); }
       const [storedEvents, storedAssets] = await Promise.all([
         getEvents(sessionId),
         getAssets(sessionId),
@@ -242,17 +259,17 @@ export function ExportPanel({ sessionId, initialScope, initialLevel = 'L1' }: Ex
         <fieldset className="levels">
           {LEVEL_ORDER.map((lvl) => {
             const est = byLevel.get(lvl);
-            const selected = level === lvl;
+            const checked = level === lvl;
             return (
               <label
                 key={lvl}
-                className={`level ${selected ? 'level--selected' : ''}`}
+                className={`level ${checked ? 'level--selected' : ''}`}
               >
                 <input
                   type="radio"
                   name="verbosity"
                   value={lvl}
-                  checked={selected}
+                  checked={checked}
                   onChange={() => {
                     setLevel(lvl);
                     // Re-render an open report tab for this session at the new level.
@@ -308,12 +325,8 @@ export function ExportPanel({ sessionId, initialScope, initialLevel = 'L1' }: Ex
         </div>
       )}
       {buildError && <p className="export__error">{buildError}</p>}
-      <button type="button" className="btn" disabled={!ready || building} onClick={() => {
-        if (ready) void chrome.tabs.create({ url: chrome.runtime.getURL(`/report.html?session=${encodeURIComponent(sessionId)}&level=${level}${preview.query ? `&${preview.query}` : ''}`) });
-      }}>Preview timeline</button>
-      <button type="button" className="btn export__share" disabled={!ready || building} onClick={() => {
-        if (ready) void chrome.tabs.create({ url: chrome.runtime.getURL(`/share.html?session=${encodeURIComponent(sessionId)}&level=${level}${preview.query ? `&${preview.query}` : ''}`) });
-      }}>
+      <button type="button" className="btn" disabled={!ready || building} onClick={() => void openReport('report')}>Preview timeline</button>
+      <button type="button" className="btn export__share" disabled={!ready || building} onClick={() => void openReport('share')}>
         {selected ? 'Share selected range' : 'Share full recording'}
       </button>
     </div>

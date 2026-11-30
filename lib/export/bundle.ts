@@ -270,12 +270,20 @@ export async function buildBundle(
   // captured several times over a session.
   const assetById = new Map(assets.map((a) => [a.id, a]));
   const bytesByPath = new Map<string, Uint8Array>();
+  const unreadableBodies = new Set<string>();
   const pathByKey = new Map<string, string>();
   const dedupById = new Map<string, string>();
   for (const [id, path] of pathById) {
     const asset = assetById.get(id);
     if (!asset) continue;
-    const bytes = new Uint8Array(await asset.blob.arrayBuffer());
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await asset.blob.arrayBuffer());
+    } catch (error) {
+      if (!selection || asset.kind !== 'net-body') throw error;
+      unreadableBodies.add(id);
+      continue;
+    }
     const key = asset.sha256 ?? contentHash(bytes);
     const survivor = pathByKey.get(key);
     if (survivor === undefined) {
@@ -325,11 +333,22 @@ export async function buildBundle(
     }
   }
 
-  // 3) Text artifacts.
+  // 3) Text artifacts. Drop unreadable body references while keeping intact inline text.
+  const reportSelection = selection && { ...selection, omissions: [...selection.omissions] };
+  const reportEvents = unreadableBodies.size ? trimmed.map((event) => {
+    if (event.type !== 'net-request') return event;
+    const copy = structuredClone(event);
+    rewriteEventAssetReferences(copy, (id) => {
+      if (!unreadableBodies.has(id)) return id;
+      reportSelection?.omissions.push({ eventId: event.id, assetId: id, reason: 'asset-unavailable' });
+      return undefined;
+    });
+    return copy;
+  }) : trimmed;
   const report = renderReport({
     session,
-    selection,
-    events: trimmed,
+    selection: reportSelection,
+    events: reportEvents,
     assets: assetsMeta,
     level,
     assetPath,
@@ -337,16 +356,16 @@ export async function buildBundle(
   });
   const manifest = renderManifest({
     session,
-    selection,
-    events: trimmed,
+    selection: reportSelection,
+    events: reportEvents,
     assets: assetsMeta,
     level,
     assetPath,
   });
 
-  const mappedEvents = trimmed.map((e) => mapEventAssets(e, dedupById));
+  const mappedEvents = reportEvents.map((e) => mapEventAssets(e, dedupById));
   const sessionJson = JSON.stringify(
-    { session: selection ?? session, events: mappedEvents },
+    { session: reportSelection ?? session, events: mappedEvents },
     null,
     2,
   );
@@ -369,7 +388,7 @@ export async function buildBundle(
     { path: 'transcript.json', text: JSON.stringify(transcript, null, 2) },
   ];
   if (openapiFile) files.push(openapiFile);
-  const har = buildHar(session, trimmed);
+  const har = buildHar(session, reportEvents);
   if (har) files.push({ path: 'network.har', text: JSON.stringify(har, null, 2) });
 
   // 4) Every surviving (deduped) asset as raw bytes, written once.

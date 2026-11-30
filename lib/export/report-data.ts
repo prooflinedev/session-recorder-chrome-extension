@@ -61,8 +61,8 @@ const omissionLabels: Record<SelectionMetadata['omissions'][number]['reason'], s
   'outside-span': 'Evidence recorded outside the range',
   media: 'Media omitted',
   'asset-unavailable': 'Attachments unavailable',
-  'unknown-image-time': 'Annotation images with unknown capture time',
-  'image-outside-range': 'Annotation images captured outside the range',
+  'unknown-image-time': 'Images with unknown capture time',
+  'image-outside-range': 'Images captured outside the range',
 };
 
 export function omissionSummary(selection: SelectionMetadata): string[] {

@@ -136,10 +136,10 @@ ends, so the event timestamp itself can fall after the selected end. Legacy
 full-recording exports use the full session envelope without a scope.
 
 Selected exports use unrounded request timing when the browser supplies it.
-Older rounded timings are treated conservatively at the selection edges.
-Requests with an estimated start are omitted from selected evidence.
-An annotation image is included only when its capture interval is known and
-inside the range. The annotation text remains available when the image is omitted.
+Legacy requests without a timing provenance marker and requests with an
+estimated start are omitted from selected evidence.
+An image is included only when its capture interval is known and inside the
+range. Annotation text remains available when its image is omitted.
 
 If the recording has been deleted, a scoped share link can still look up an
 already-filed issue or reconcile a saved issue request. It cannot prepare or

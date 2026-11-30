@@ -36,13 +36,11 @@ function evidenceSpan(event: SessionEvent, startedAt: number): Span | undefined 
   }
   if (event.type === 'net-request') {
     const { timing } = event.payload;
-    if (typeof timing?.startedAt === 'number' && typeof timing.durationMs === 'number' && timing.precision !== 'estimated-start') {
+    // Legacy records used the same field for browser and listener time.
+    if (timing?.precision === 'unrounded' && typeof timing.startedAt === 'number' &&
+        typeof timing.durationMs === 'number' && timing.durationMs >= 0) {
       const start = timing.startedAt - startedAt;
-      if (timing.durationMs < 0) return;
-      if (timing.precision === 'unrounded') return { start, end: start + timing.durationMs };
-      // Old capture rounded the start and duration independently. Require
-      // containment even at the extremes of both rounding errors.
-      return { start: start - 0.5, end: start + timing.durationMs + 1 };
+      return { start, end: start + timing.durationMs };
     }
   }
 }
@@ -87,6 +85,11 @@ export function projectSelectedReport<A extends AssetMeta>(
   validateSelectedReportScope(scope, session);
   const { startMs, endMs } = scope;
   const contains = (t: number) => t >= startMs && t < endMs;
+  function imageOmission(start: number | undefined, end: number | undefined) {
+    if (start === undefined || end === undefined || !Number.isFinite(start) ||
+        !Number.isFinite(end) || start < 0 || end < start) return 'unknown-image-time';
+    return contains(start) && contains(end) ? undefined : 'image-outside-range';
+  }
   const ordered = events.filter((event) =>
     event.sessionId === session.id && Number.isFinite(event.t) && event.t >= 0,
   ).sort((a, b) => a.t - b.t);
@@ -129,6 +132,14 @@ export function projectSelectedReport<A extends AssetMeta>(
       continue;
     }
 
+    if (event.type === 'screenshot') {
+      const capture = event.payload.capture;
+      const reason = capture ? imageOmission(capture.startedAt - session.startedAt, capture.endedAt - session.startedAt) : 'unknown-image-time';
+      if (reason) {
+        omit(reason, event.payload.assetId);
+        continue;
+      }
+    }
     const copy = structuredClone(event);
     if (copy.type === 'voice-segment') {
       const { assetId, transcript } = copy.payload;
@@ -145,11 +156,9 @@ export function projectSelectedReport<A extends AssetMeta>(
 
     if (copy.type === 'annotation' && copy.payload.screenshotAssetId) {
       const { screenshotAssetId, screenshotCapture } = copy.payload;
-      const known = screenshotCapture && Number.isFinite(screenshotCapture.startMs) &&
-        Number.isFinite(screenshotCapture.endMs) && screenshotCapture.startMs >= 0 &&
-        screenshotCapture.endMs >= screenshotCapture.startMs;
-      if (!known || !contains(screenshotCapture.startMs) || !contains(screenshotCapture.endMs)) {
-        omit(known ? 'image-outside-range' : 'unknown-image-time', screenshotAssetId);
+      const reason = imageOmission(screenshotCapture?.startMs, screenshotCapture?.endMs);
+      if (reason) {
+        omit(reason, screenshotAssetId);
         delete copy.payload.screenshotAssetId;
         delete copy.payload.screenshotCapture;
       }
