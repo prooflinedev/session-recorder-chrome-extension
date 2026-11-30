@@ -36,7 +36,9 @@ optional `at` (an explicit ms-epoch timestamp; the funnel defaults to now), and
 - `ElementDescriptor` is a best-effort description of a DOM element, built in a
   content script: `tag` (required), optional `id`, `role`, `ariaLabel`, `name`,
   `text` (visible text, capped at about 80 characters), `selector` (best-effort CSS
-  selector: id, then `[data-testid]`, then a short ancestor path), and `rect`
+  selector: id, then `[data-testid]`, then a short ancestor path), and `rect`.
+  An element in a `[data-sr-redact]` region, including through open shadow
+  roots, has no `text` or `ariaLabel`
 - `NetHeader` is `{ name, value }` (both strings)
 - `NetBody` is described under [net-request](#net-request)
 
@@ -75,7 +77,7 @@ annotation closes.
 | ----------- | ------------------- | ------- |
 | `descriptor`| `ElementDescriptor` | The field. |
 | `value`     | `string`            | The recorded value, or the redaction marker when `redacted` is true. |
-| `redacted`  | `boolean`           | True for sensitive fields, such as passwords or tokens, per `isSensitiveInput`. When true, `value` holds the marker, never the real input. |
+| `redacted`  | `boolean`           | True for sensitive fields, such as passwords or tokens, and for every field in a `[data-sr-redact]` region, per `isSensitiveInput`. When true, `value` holds the marker, never the real input. |
 | `inputType` | `string` (optional) | The `<input type=…>`, for example `password` or `email`. |
 
 ### `scroll`

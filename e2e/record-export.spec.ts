@@ -295,3 +295,85 @@ test('never records secrets typed into key, code, PIN and phrase fields', async 
   }
   expect(JSON.stringify(events)).not.toContain('leak-');
 });
+
+test('records no content from a [data-sr-redact] region, inside web components too', async ({
+  context,
+  background,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Demo');
+  // Plain-named fields and visible text that no name heuristic would catch,
+  // one field inside an open shadow root, and one field outside the region.
+  await page.evaluate(() => {
+    const region = document.createElement('section');
+    region.setAttribute('data-sr-redact', '');
+    region.innerHTML = `
+      <h3>leak-heading</h3>
+      <input id="r-account" name="account">
+      <textarea id="r-notes"></textarea>
+      <div id="r-editable" contenteditable="true"></div>
+      <button id="r-button" aria-label="leak-aria">leak-button</button>
+      <span id="r-host"></span>`;
+    region.querySelector('#r-host')!.attachShadow({ mode: 'open' }).innerHTML =
+      '<input id="r-shadow" name="reference">';
+    const outside = document.createElement('input');
+    outside.id = 'r-outside';
+    outside.name = 'city';
+    document.body.append(region, outside);
+  });
+
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, {
+    kind: 'session/start',
+    tabId,
+  });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+  await page.waitForTimeout(800);
+
+  for (const id of ['r-account', 'r-notes', 'r-editable']) {
+    await page.click(`#${id}`);
+    await page.keyboard.type(`leak-${id}`);
+    await page.press(`#${id}`, 'Tab');
+  }
+  await page.locator('#r-host').locator('#r-shadow').fill('leak-r-shadow');
+  await page.locator('#r-host').locator('#r-shadow').press('Enter');
+  await page.click('#r-button');
+  await page.locator('#r-button').selectText();
+  await page.fill('#r-outside', 'kept-outside');
+  await page.press('#r-outside', 'Enter');
+  await page.waitForTimeout(1200);
+
+  await dispatch(background, { kind: 'session/stop' });
+
+  const { events } = await dispatch<EventsRes>(background, {
+    kind: 'events/get',
+    sessionId,
+  });
+  const inputs = events.filter((e) => e.type === 'input');
+  const inRegion = inputs.filter((e) => e.payload?.descriptor?.id !== 'r-outside');
+  // Every field typed into records its own redacted input event. The shadow-root
+  // field's event reaches the document retargeted to its host.
+  for (const id of ['r-account', 'r-notes', 'r-editable', 'r-host']) {
+    const ev = inRegion.find((e) => e.payload?.descriptor?.id === id);
+    expect(ev, `an input event from #${id}`).toBeTruthy();
+    expect(ev!.payload).toMatchObject({ value: '«redacted»', redacted: true });
+  }
+  for (const ev of inRegion) {
+    expect(ev.payload?.redacted).toBe(true);
+    expect(ev.payload?.value).toBe('«redacted»');
+  }
+  // The click is still recorded, with the element's structure but no content.
+  const click = events.find(
+    (e) => e.type === 'click' && e.payload?.descriptor?.id === 'r-button',
+  );
+  expect(click?.payload?.descriptor?.selector).toBe('#r-button');
+  expect(events.some((e) => e.type === 'text-select' && !e.payload?.cleared)).toBe(
+    false,
+  );
+  expect(JSON.stringify(events)).not.toContain('leak-');
+  // Capture outside the region is unchanged.
+  const outside = inputs.find((e) => e.payload?.descriptor?.id === 'r-outside');
+  expect(outside?.payload).toMatchObject({ value: 'kept-outside', redacted: false });
+});
