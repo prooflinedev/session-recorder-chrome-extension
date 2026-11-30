@@ -173,6 +173,8 @@ class Orchestrator {
   private micOn = false;
   private videoOn = false;
   private annotating = false;
+  private annotationGeneration = 0;
+  private annotationCapture?: { id: string; sessionId: string; tabId: number; startMs: number; endMs: number };
   private pointing = false;
 
   private writer: EventWriter | null = null;
@@ -1058,6 +1060,7 @@ class Orchestrator {
           msg.viewport,
           msg.image,
           sender,
+          msg.captureId,
         );
 
       // --- manual capture actions ---
@@ -1231,8 +1234,15 @@ class Orchestrator {
     viewport: { w: number; h: number },
     image: string | undefined,
     sender: chrome.runtime.MessageSender,
+    captureId?: string,
   ): Promise<{ ok: boolean }> {
+    const session = this.current;
+    const capture = this.annotationCapture;
+    if (!capture || capture.id !== captureId || capture.sessionId !== session?.id ||
+        capture.tabId !== sender.tab?.id || (sender.frameId ?? 0) !== 0) return { ok: false };
+    ++this.annotationGeneration;
     this.annotating = false;
+    this.annotationCapture = undefined;
     broadcast({ kind: 'annotation/state', annotating: false });
 
     // Resume interaction capture in the tab (the editor tore itself down). Use
@@ -1253,7 +1263,7 @@ class Orchestrator {
       : [];
 
     // Cancel: the editor closed without an image. Just reset state, no event.
-    if (!image) {
+    if (!image || !session) {
       this.broadcastState();
       return { ok: true };
     }
@@ -1269,15 +1279,20 @@ class Orchestrator {
     let screenshotAssetId: string | undefined;
     try {
       const blob = await dataUrlToBlob(image);
+      if (this.current !== session) return { ok: false };
       const asset = await this.putAssetBlob('screenshot', blob, blob.type);
       screenshotAssetId = asset.id;
     } catch {
       /* if the image fails to decode, record the shapes without an image */
     }
 
+    if (this.current !== session) return { ok: false };
     const payload: AnnotationPayload = {
       shapes: shapeList,
       screenshotAssetId,
+      screenshotCapture: screenshotAssetId && capture && capture.id === captureId && capture.sessionId === this.current?.id && capture.tabId === senderTab
+        ? { startMs: capture.startMs, endMs: capture.endMs }
+        : undefined,
       viewport,
     };
     this.recordEvent({
@@ -1443,8 +1458,7 @@ class Orchestrator {
   private async setPointing(on: boolean): Promise<{ok:boolean; pointing:boolean; error?:string}> {
     if (on && (!this.current || this.paused)) return {ok:false, pointing:false, error:'Resume recording to annotate the page.'};
     if (on && this.annotating) {
-      for (const tab of this.current!.tabs) await sendToTab(tab.tabId, {kind:'content/annotate',on:false});
-      this.annotating = false;
+      await this.toggleAnnotation();
     }
     this.pointing = on;
     if (!on) this.setDictationTarget(undefined);
@@ -1459,7 +1473,9 @@ class Orchestrator {
     if (!session || this.paused || !this.pointing || tabId === undefined || !this.isSessionTab(tabId) || (sender.frameId ?? 0) !== 0) return {ok:false,error:'Resume recording and turn annotation on to add a comment.'};
     const text = msg.text?.trim().slice(0,4000);
     if (!text || !msg.rect || ![msg.rect.x,msg.rect.y,msg.rect.w,msg.rect.h,msg.viewport?.w,msg.viewport?.h].every(Number.isFinite) || msg.rect.w<=0 || msg.rect.h<=0 || msg.viewport.w<=0 || msg.viewport.h<=0) return {ok:false,error:'Select an element or area and enter a comment.'};
+    const captureStartMs = Date.now() - session.startedAt;
     const image = await this.captureTabImage(tabId).catch(()=>undefined);
+    const captureEndMs = Date.now() - session.startedAt;
     if (this.current !== session || this.paused) return {ok:false,error:'Recording ended before this comment was saved.'};
     let screenshotAssetId: string | undefined;
     if (image) {
@@ -1469,7 +1485,12 @@ class Orchestrator {
       screenshotAssetId = asset.id;
     }
     if (this.current !== session || this.paused) return {ok:false,error:'Recording ended before this comment was saved.'};
-    const payload: AnnotationPayload = {shapes:[{tool:'text', text, color:'#2f6df0', strokeWidth:2, rect:msg.rect, targetDescriptor:msg.descriptor}],screenshotAssetId,viewport:msg.viewport};
+    const payload: AnnotationPayload = {
+      shapes: [{tool:'text', text, color:'#2f6df0', strokeWidth:2, rect:msg.rect, targetDescriptor:msg.descriptor}],
+      screenshotAssetId,
+      screenshotCapture: screenshotAssetId ? { startMs: captureStartMs, endMs: captureEndMs } : undefined,
+      viewport: msg.viewport,
+    };
     this.recordEvent({type:'annotation',tabId,payload});
     await this.writer?.flush();
     this.broadcastState();
@@ -1477,44 +1498,58 @@ class Orchestrator {
   }
 
   private async toggleAnnotation(): Promise<boolean> {
-    if (!this.current || this.paused) return false;
-    if (this.pointing) await this.setPointing(false);
-    this.annotating = !this.annotating;
-    const tabId = await this.activeSessionTabId();
-    if (tabId >= 0) {
-      if (this.annotating) {
-        // Freeze the current view and hand it to the editor to annotate. This
-        // avoids drawing on a moving page and lets the editor work on a stable
-        // image.
+    const session = this.current;
+    if (!session || this.paused) return false;
+    const generation = ++this.annotationGeneration;
+    const opening = !this.annotating;
+    this.annotating = opening;
+    const previous = this.annotationCapture;
+    this.annotationCapture = undefined;
+    if (opening) {
+      if (this.pointing) await this.setPointing(false);
+      const tabId = await this.activeSessionTabId();
+      if (this.current !== session || this.annotationGeneration !== generation) return this.annotating;
+      if (tabId >= 0) {
+        const startMs = Date.now() - session.startedAt;
         const image = await this.captureTabImage(tabId).catch(() => undefined);
-        await sendToTab(tabId, {
-          kind: 'content/annotate',
-          on: true,
-          image,
-        });
+        if (this.current !== session || this.annotationGeneration !== generation) return this.annotating;
+        if (image) {
+          const capture = { id: crypto.randomUUID(), sessionId: session.id, tabId, startMs, endMs: Date.now() - session.startedAt };
+          this.annotationCapture = capture;
+          await sendToTab(tabId, { kind: 'content/annotate', on: true, image, captureId: capture.id });
+        } else {
+          this.annotating = false;
+        }
       } else {
-        await sendToTab(tabId, { kind: 'content/annotate', on: false });
+        this.annotating = false;
       }
+    } else if (previous) {
+      await sendToTab(previous.tabId, { kind: 'content/annotate', on: false, captureId: previous.id });
     }
     broadcast({ kind: 'annotation/state', annotating: this.annotating });
     this.broadcastState();
     return this.annotating;
   }
 
-  /** Grab the current tab view as a JPEG data URL (debugger, else tabs API). */
+  /** Grab the requested tab view. Discard fallback captures if that window switches tabs. */
   private async captureTabImage(tabId: number): Promise<string | undefined> {
     if (this.dbg.isAttached(tabId)) {
       const { data } = await this.dbg.captureScreenshot(tabId, 90);
       return `data:image/jpeg;base64,${data}`;
     }
+    const changedWindows = new Set<number>();
+    const trackActivation = ({ windowId }: chrome.tabs.TabActiveInfo) => changedWindows.add(windowId);
+    chrome.tabs.onActivated.addListener(trackActivation);
     try {
       const tab = await chrome.tabs.get(tabId);
-      return await chrome.tabs.captureVisibleTab(tab.windowId, {
-        format: 'jpeg',
-        quality: 90,
-      });
+      if (!tab.active) return;
+      const data = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 90 });
+      const current = await chrome.tabs.get(tabId);
+      if (current.active && current.windowId === tab.windowId && !changedWindows.has(tab.windowId)) return data;
     } catch {
       return undefined;
+    } finally {
+      chrome.tabs.onActivated.removeListener(trackActivation);
     }
   }
 

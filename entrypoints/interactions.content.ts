@@ -412,6 +412,7 @@ export default defineContentScript({
 
     // -- lifecycle -----------------------------------------------------------
 
+    let annotationCaptureId: string | undefined;
     onContentMessage((msg) => {
       if (msg.kind === 'content/point-annotate') {
         setSuspended(annotating, msg.on);
@@ -419,6 +420,8 @@ export default defineContentScript({
         if (!msg.active) setSuspended(annotating, false);
         setActive(msg.active, msg.hoverDwellMs);
       } else if (msg.kind === 'content/annotate') {
+        if (!msg.on && msg.captureId && msg.captureId !== annotationCaptureId) return;
+        annotationCaptureId = msg.on ? msg.captureId : undefined;
         setSuspended(msg.on, pointing);
       }
     });

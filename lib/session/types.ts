@@ -304,7 +304,7 @@ export interface NetRequestPayload {
   responseHeaders: NetHeader[];
   requestBody?: NetBody;
   responseBody?: NetBody;
-  timing?: { startedAt: number; durationMs?: number };
+  timing?: { startedAt: number; durationMs?: number; precision?: 'unrounded' | 'estimated-start' };
   initiator?: string;
   failed?: boolean;
   failureReason?: string;
@@ -348,6 +348,8 @@ export type ScreenshotTrigger =
 
 export interface ScreenshotPayload {
   assetId: string;
+  /** Epoch-millisecond bounds of the browser capture call. */
+  capture?: { startedAt: number; endedAt: number };
   width: number;
   height: number;
   trigger: ScreenshotTrigger;
@@ -384,6 +386,8 @@ export interface AnnotationShape {
 export interface AnnotationPayload {
   shapes: AnnotationShape[];
   screenshotAssetId?: string;
+  /** Elapsed bounds of the capture call that produced the annotation image. */
+  screenshotCapture?: { startMs: number; endMs: number };
   viewport: { w: number; h: number };
 }
 

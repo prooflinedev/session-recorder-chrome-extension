@@ -22,9 +22,12 @@ import type { TokenEstimate } from '@/lib/messaging';
 import { applyLevel } from './trimmer';
 import type { TrimContext } from './trimmer';
 import { renderManifest, renderReport } from './markdown';
+import { buildSelectedReportOpenApi } from './selected-report';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
+import { requireReportEvidence, type ReportData, type SelectionMetadata } from './report-data';
 import { estimateTokens } from './tokens';
+import { rewriteEventAssetReferences } from './event-assets';
 
 export interface ExportFile {
   path: string;
@@ -32,10 +35,7 @@ export interface ExportFile {
   bytes?: Uint8Array;
 }
 
-export interface BuildBundleInput {
-  session: Session;
-  events: SessionEvent[];
-  assets: Asset[];
+export interface BuildBundleInput extends ReportData<Asset> {
   level: VerbosityLevel;
 }
 
@@ -221,38 +221,11 @@ function mapEventAssets(
   pathById: Map<string, string>,
 ): SessionEvent {
   const clone = structuredClone(e);
-  const map = (id: string | undefined): string | undefined =>
-    id !== undefined ? (pathById.get(id) ?? id) : id;
-
-  switch (clone.type) {
-    case 'screenshot':
-      clone.payload.assetId = map(clone.payload.assetId) as string;
-      break;
-    case 'annotation':
-      clone.payload.screenshotAssetId = map(clone.payload.screenshotAssetId);
-      break;
-    case 'voice-segment':
-      delete clone.payload.transcriptionRequest;
-      delete clone.payload.transcriptionGeneration;
-      delete clone.payload.transcriptionTerminalFailure;
-      clone.payload.assetId = map(clone.payload.assetId) as string;
-      break;
-    case 'video-segment':
-      clone.payload.assetId = map(clone.payload.assetId);
-      break;
-    case 'file-captured':
-    case 'file-attached':
-      clone.payload.assetId = map(clone.payload.assetId);
-      break;
-    case 'net-request': {
-      const req = clone.payload.requestBody;
-      if (req && req.assetId !== undefined) req.assetId = map(req.assetId);
-      const res = clone.payload.responseBody;
-      if (res && res.assetId !== undefined) res.assetId = map(res.assetId);
-      break;
-    }
-    default:
-      break;
+  rewriteEventAssetReferences(clone, (id) => pathById.get(id) ?? id);
+  if (clone.type === 'voice-segment') {
+    delete clone.payload.transcriptionRequest;
+    delete clone.payload.transcriptionGeneration;
+    delete clone.payload.transcriptionTerminalFailure;
   }
   return clone;
 }
@@ -279,7 +252,8 @@ function trimContext(
 export async function buildBundle(
   input: BuildBundleInput,
 ): Promise<ExportFile[]> {
-  const { session, events, assets, level } = input;
+  const { session, events, assets, level, selection } = input;
+  requireReportEvidence(input);
   const assetsMeta = assets.map(toMeta);
 
   // 1) Trim events for the requested level.
@@ -296,12 +270,20 @@ export async function buildBundle(
   // captured several times over a session.
   const assetById = new Map(assets.map((a) => [a.id, a]));
   const bytesByPath = new Map<string, Uint8Array>();
+  const unreadableBodies = new Set<string>();
   const pathByKey = new Map<string, string>();
   const dedupById = new Map<string, string>();
   for (const [id, path] of pathById) {
     const asset = assetById.get(id);
     if (!asset) continue;
-    const bytes = new Uint8Array(await asset.blob.arrayBuffer());
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await asset.blob.arrayBuffer());
+    } catch (error) {
+      if (!selection || asset.kind !== 'net-body') throw error;
+      unreadableBodies.add(id);
+      continue;
+    }
     const key = asset.sha256 ?? contentHash(bytes);
     const survivor = pathByKey.get(key);
     if (survivor === undefined) {
@@ -321,7 +303,13 @@ export async function buildBundle(
   // the asset blobs; they need not survive into the zip themselves.
   let openapiFile: ExportFile | undefined;
   let openapi: { path: string; endpointCount: number } | undefined;
-  if (session.settings.captureApiSpec) {
+  if (selection) {
+    const compiled = await buildSelectedReportOpenApi({ events, assets, openApiEnabled: session.settings.captureApiSpec });
+    if (compiled) {
+      openapiFile = { path: 'openapi.json', text: JSON.stringify(compiled.spec, null, 2) };
+      openapi = { path: 'openapi.json', endpointCount: compiled.endpointCount };
+    }
+  } else if (session.settings.captureApiSpec) {
     const bodyTextById = new Map<string, string>();
     for (const id of apiBodyAssetIds(events)) {
       const asset = assetById.get(id);
@@ -345,10 +333,22 @@ export async function buildBundle(
     }
   }
 
-  // 3) Text artifacts.
+  // 3) Text artifacts. Drop unreadable body references while keeping intact inline text.
+  const reportSelection = selection && { ...selection, omissions: [...selection.omissions] };
+  const reportEvents = unreadableBodies.size ? trimmed.map((event) => {
+    if (event.type !== 'net-request') return event;
+    const copy = structuredClone(event);
+    rewriteEventAssetReferences(copy, (id) => {
+      if (!unreadableBodies.has(id)) return id;
+      reportSelection?.omissions.push({ eventId: event.id, assetId: id, reason: 'asset-unavailable' });
+      return undefined;
+    });
+    return copy;
+  }) : trimmed;
   const report = renderReport({
     session,
-    events: trimmed,
+    selection: reportSelection,
+    events: reportEvents,
     assets: assetsMeta,
     level,
     assetPath,
@@ -356,15 +356,16 @@ export async function buildBundle(
   });
   const manifest = renderManifest({
     session,
-    events: trimmed,
+    selection: reportSelection,
+    events: reportEvents,
     assets: assetsMeta,
     level,
     assetPath,
   });
 
-  const mappedEvents = trimmed.map((e) => mapEventAssets(e, dedupById));
+  const mappedEvents = reportEvents.map((e) => mapEventAssets(e, dedupById));
   const sessionJson = JSON.stringify(
-    { session, events: mappedEvents },
+    { session: reportSelection ?? session, events: mappedEvents },
     null,
     2,
   );
@@ -387,7 +388,7 @@ export async function buildBundle(
     { path: 'transcript.json', text: JSON.stringify(transcript, null, 2) },
   ];
   if (openapiFile) files.push(openapiFile);
-  const har = buildHar(session, trimmed);
+  const har = buildHar(session, reportEvents);
   if (har) files.push({ path: 'network.har', text: JSON.stringify(har, null, 2) });
 
   // 4) Every surviving (deduped) asset as raw bytes, written once.
@@ -461,6 +462,7 @@ export function estimateForLevels(
   events: SessionEvent[],
   assets: AssetMeta[],
   session: Session,
+  selection?: SelectionMetadata,
 ): TokenEstimate[] {
   const enc = new TextEncoder();
   const ctx = trimContext(assets, session);
@@ -491,6 +493,7 @@ export function estimateForLevels(
     const trimmed = applyLevel(events, level, ctx);
     const report = renderReport({
       session,
+      selection,
       events: trimmed,
       assets,
       level,

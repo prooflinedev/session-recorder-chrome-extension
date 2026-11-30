@@ -51,6 +51,7 @@ export type RequestMessage =
   | { kind: 'audio/keyterms'; keyterms: string[] }
   | {
       kind: 'annotation/exit';
+      captureId?: string;
       shapes: unknown;
       viewport: { w: number; h: number };
       /** The rendered annotated image (data URL) when finished, absent on cancel. */
@@ -211,6 +212,7 @@ export type ContentMessage =
   | { kind: 'content/setActive'; active: boolean; hoverDwellMs?: number }
   | {
       kind: 'content/annotate';
+      captureId?: string;
       on: boolean;
       /** Frozen screenshot (data URL) to annotate, sent when turning on. */
       image?: string;

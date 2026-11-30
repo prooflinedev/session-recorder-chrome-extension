@@ -1,6 +1,7 @@
 import { applyLevel } from '@/lib/export/trimmer';
 import { formatClock, renderReport } from '@/lib/export/markdown';
 import type { AssetMeta, Session, SessionEvent } from '@/lib/session/types';
+import type { SelectionMetadata } from '@/lib/export/report-data';
 import { runProoflineAi, recordedEvidence } from '@/lib/proofline/ai';
 import type { SharingSettings } from './settings';
 import type { ModelConfig, SummaryProvider } from './settings';
@@ -27,14 +28,16 @@ export function summaryEvidence(
   session: Session,
   events: SessionEvent[],
   assets: AssetMeta[],
+  selection?: SelectionMetadata,
 ): string {
   const trimmed = applyLevel(events, 'L3', {
     settings: session.settings,
     assetsById: new Map(assets.map((a) => [a.id, a])),
   });
-  const render = (rows: SessionEvent[]) =>
+  const render = (rows: SessionEvent[], context?: SelectionMetadata) =>
     renderReport({
       session,
+      selection: context,
       events: rows,
       assets: [],
       level: 'L3',
@@ -47,10 +50,23 @@ export function summaryEvidence(
   const annotations = trimmed.filter((e) => e.type === 'annotation');
   const notes = trimmed.filter((e) => ['note', 'marker', 'voice-segment'].includes(e.type));
   const timeline = trimmed.filter((e) => !['annotation', 'note', 'marker', 'voice-segment', 'console', 'error', 'net-request', 'session-note'].includes(e.type));
+  const summaryContext = selection && {
+    ...selection,
+    startingPages: selection.startingPages.map((page) => {
+      if (page.status === 'unknown') return page;
+      try {
+        const url = new URL(page.url);
+        if (url.protocol === 'http:' || url.protocol === 'https:') {
+          return { tabId: page.tabId, status: 'recorded' as const, t: page.t, url: url.origin + url.pathname };
+        }
+      } catch { /* unavailable URL */ }
+      return { tabId: page.tabId, status: 'unknown' as const };
+    }),
+  };
   return [
     'ANNOTATIONS — primary reported concerns', excerpt(render(annotations), 24_000),
     'NOTES AND NARRATION — reporter context', excerpt(render(notes), 12_000),
-    'INTERACTION TIMELINE — reproduction context', excerpt(render(timeline), 14_000),
+    'INTERACTION TIMELINE — reproduction context', excerpt(render(timeline, summaryContext), 14_000),
     'BACKGROUND DIAGNOSTICS — include only if related to the reported concern',
     excerpt(compactDiagnostics(trimmed), 6_000),
   ].join('\n\n').slice(0, SUMMARY_INPUT_LIMIT);
