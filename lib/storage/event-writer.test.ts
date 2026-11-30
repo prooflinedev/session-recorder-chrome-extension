@@ -214,6 +214,57 @@ describe('EventWriter', () => {
     expect(store.saved).toEqual(['c', 'd', 'e']);
   });
 
+  it('keeps the cap while writes are failing, between retries', async () => {
+    const store = flakyStore();
+    store.failures = 1;
+    const onFlush = vi.fn();
+    const writer = new EventWriter({ write: store.write, maxPending: 3, onFlush });
+
+    for (const id of ['a', 'b', 'c']) writer.add(event(id));
+    await writer.flush().catch(() => {});
+    const added = Array.from({ length: 100 }, (_, i) => `n${i}`);
+    for (const id of added) writer.add(event(id));
+
+    expect(writer.size()).toBe(3);
+    expect(writer.dropped).toBe(100);
+
+    await vi.advanceTimersByTimeAsync(1000); // the retry succeeds
+    expect(store.saved).toEqual(['n97', 'n98', 'n99']);
+    expect(onFlush).toHaveBeenCalledWith(3);
+    expect(writer.dropped).toBe(100);
+  });
+
+  it('keeps the cap while a write hangs', async () => {
+    let finish: () => void = () => {};
+    const attempts: string[][] = [];
+    const write = vi.fn((events: SessionEvent[]) => {
+      attempts.push(ids(events));
+      // The first write never settles until the test lets it.
+      if (attempts.length === 1) return new Promise<void>((resolve) => (finish = resolve));
+      return Promise.resolve();
+    });
+    const writer = new EventWriter({ write, maxPending: 3 });
+
+    for (const id of ['a', 'b']) writer.add(event(id));
+    const stuck = writer.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    const added = Array.from({ length: 100 }, (_, i) => `n${i}`);
+    for (const id of added) writer.add(event(id));
+    // Idle timers queue more flushes, but they wait behind the stuck one.
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(writer.size()).toBe(3);
+    expect(writer.dropped).toBe(97);
+
+    finish();
+    await stuck;
+    await vi.advanceTimersByTimeAsync(1000);
+    // Queued flushes that find an empty buffer don't touch storage.
+    expect(attempts).toEqual([['a', 'b'], ['n97', 'n98', 'n99']]);
+    expect(writer.size()).toBe(0);
+  });
+
   it('does not leave unhandled rejections from timer or dispose writes', async () => {
     const store = flakyStore();
     store.failures = 100;

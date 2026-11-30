@@ -203,8 +203,10 @@ export async function storageEstimate(): Promise<{
  * A failed write does not stop later writes: its events go back to the front
  * of the buffer and a retry timer writes them again, even if no new events
  * arrive. The wait starts at `flushMs` and doubles after each failure, up to
- * `maxRetryMs`. While writes keep failing, at most `maxPending` events wait;
- * the oldest beyond that are dropped and counted in `dropped`.
+ * `maxRetryMs`. At most `maxPending` events wait in the buffer, even while a
+ * write is failing or hanging; the oldest beyond that are dropped and counted
+ * in `dropped`. A batch being written is not in the buffer, so during a
+ * write up to about twice `maxPending` events can be held in memory.
  */
 export class EventWriter {
   private buffer: SessionEvent[] = [];
@@ -257,6 +259,9 @@ export class EventWriter {
   /** Buffer an event; auto-flush when full, else arm the idle timer. */
   add(e: SessionEvent): void {
     this.buffer.push(e);
+    // Normal flushing keeps the buffer far below the cap; it only matters
+    // while writes are failing or stuck.
+    this.trimBuffer();
     // While failing, the retry timer is already armed and owns the timing.
     if (this.failing) return;
     if (this.buffer.length >= this.maxBatch) {
@@ -308,6 +313,15 @@ export class EventWriter {
     }
   }
 
+  /** Bound the pending buffer to `maxPending`, dropping the oldest events. */
+  private trimBuffer(): void {
+    const excess = this.buffer.length - this.maxPending;
+    if (excess > 0) {
+      this.buffer.splice(0, excess);
+      this.droppedCount += excess;
+    }
+  }
+
   private async writeBuffered(): Promise<void> {
     if (this.buffer.length === 0) return;
     const batch = this.buffer;
@@ -317,11 +331,7 @@ export class EventWriter {
     } catch (error) {
       this.failing = true;
       this.buffer = batch.concat(this.buffer);
-      const excess = this.buffer.length - this.maxPending;
-      if (excess > 0) {
-        this.buffer.splice(0, excess);
-        this.droppedCount += excess;
-      }
+      this.trimBuffer();
       if (!this.disposed) {
         this.schedule(this.retryDelay);
         this.retryDelay = Math.min(this.retryDelay * 2, this.maxRetryMs);
