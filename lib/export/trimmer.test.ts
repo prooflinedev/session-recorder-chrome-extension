@@ -15,6 +15,7 @@ import type {
 import {
   applyLevel,
   collapseRepeatedRequests,
+  truncateBodies,
   type TrimContext,
 } from './trimmer';
 
@@ -235,5 +236,18 @@ describe('trimmer', () => {
       expect(marker.payload.collapsed.count).toBeGreaterThan(0);
       expect(Array.isArray(marker.payload.collapsed.statuses)).toBe(true);
     }
+  });
+});
+
+describe('truncateBodies', () => {
+  it('drops a multi-byte character cut by the byte limit instead of leaving U+FFFD', () => {
+    const b = new SessionBuilder();
+    b.net('POST', 'https://a.example/api/x', { status: 200, resBody: 'مرحبا مرحبا' });
+    const out = truncateBodies(7)(b.build().events, {} as TrimContext);
+    const net = out.find((e) => e.type === 'net-request');
+    const body = net && net.type === 'net-request' ? net.payload.responseBody : undefined;
+    expect(body?.truncated).toBe(true);
+    expect(body?.text).toBe('مرح');
+    expect(body?.text).not.toContain('\uFFFD');
   });
 });
