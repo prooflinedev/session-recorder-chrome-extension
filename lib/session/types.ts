@@ -293,6 +293,21 @@ export interface WsFrame {
   truncated?: boolean;
 }
 
+/**
+ * Where a request's time went before its response body arrived, in ms, named
+ * after HAR 1.2 `timings`. `blocked` runs from the request's start to its first
+ * network activity. -1 marks a phase that did not happen, such as DNS, connect
+ * and TLS on a reused connection. `connect` includes `ssl`.
+ */
+export interface NetTimingPhases {
+  blocked: number;
+  dns: number;
+  connect: number;
+  ssl: number;
+  send: number;
+  wait: number;
+}
+
 export interface NetRequestPayload {
   requestId: string;
   method: string;
@@ -304,7 +319,9 @@ export interface NetRequestPayload {
   responseHeaders: NetHeader[];
   requestBody?: NetBody;
   responseBody?: NetBody;
-  timing?: { startedAt: number; durationMs?: number };
+  timing?: { startedAt: number; durationMs?: number; phases?: NetTimingPhases };
+  /** Response protocol as Chrome reports it, for example `http/1.1`, `h2` or `h3`. */
+  protocol?: string;
   initiator?: string;
   failed?: boolean;
   failureReason?: string;

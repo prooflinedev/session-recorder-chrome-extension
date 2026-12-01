@@ -83,6 +83,60 @@ describe('buildHar', () => {
     });
   });
 
+  it('breaks the duration into the captured phases', () => {
+    const { session, events } = new SessionBuilder()
+      .net('GET', 'https://api.example.com/orders')
+      .build();
+    const p = firstRequest(events);
+    p.protocol = 'h2';
+    p.timing = {
+      ...p.timing!,
+      durationMs: 180,
+      phases: { blocked: 3, dns: 10, connect: 30, ssl: 20, send: 1, wait: 100 },
+    };
+    const [entry] = (buildHar(session, events) as any).log.entries;
+
+    expect(entry.time).toBe(180);
+    expect(entry.timings).toEqual({
+      blocked: 3,
+      dns: 10,
+      connect: 30,
+      ssl: 20,
+      send: 1,
+      wait: 100,
+      receive: 36,
+    });
+    expect(entry.request.httpVersion).toBe('http/2.0');
+    expect(entry.response.httpVersion).toBe('http/2.0');
+  });
+
+  it('keeps skipped phases at -1 and time equal to the sum of the rest', () => {
+    const { session, events } = new SessionBuilder()
+      .net('GET', 'https://api.example.com/orders')
+      .build();
+    const p = firstRequest(events);
+    p.protocol = 'http/1.1';
+    // Phases that outlast the recorded duration leave nothing for receive.
+    p.timing = {
+      ...p.timing!,
+      durationMs: 40,
+      phases: { blocked: 2, dns: -1, connect: -1, ssl: -1, send: 1, wait: 40 },
+    };
+    const [entry] = (buildHar(session, events) as any).log.entries;
+
+    expect(entry.timings).toEqual({
+      blocked: 2,
+      dns: -1,
+      connect: -1,
+      ssl: -1,
+      send: 1,
+      wait: 40,
+      receive: 0,
+    });
+    expect(entry.time).toBe(43);
+    expect(entry.response.httpVersion).toBe('http/1.1');
+  });
+
   it('flags partial bodies and network failures', () => {
     const { session, events } = new SessionBuilder()
       .net('GET', 'https://api.example.com/report')
