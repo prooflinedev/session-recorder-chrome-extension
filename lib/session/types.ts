@@ -272,6 +272,8 @@ export interface NetHeader {
 }
 
 export interface NetBody {
+  /** Transfer failed after streaming capture was enabled. */
+  partial?: boolean;
   present: boolean;
   mime?: string;
   /** Possibly truncated and/or redacted body text. */

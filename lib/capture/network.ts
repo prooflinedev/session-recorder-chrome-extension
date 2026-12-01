@@ -20,6 +20,7 @@ import type {
 } from '@/lib/session/types';
 import { API_SPEC_BODY_CAP_BYTES } from '@/lib/session/settings';
 import { isApiIsh } from '@/lib/export/openapi';
+import { InterruptedStream } from './interrupted-stream';
 import { redactBody, redactHeaders, redactUrl } from './redaction';
 
 /** Injected collaborators; see docs/internal-api.md §lib/capture/network.ts. */
@@ -62,6 +63,7 @@ interface PartialRequest {
   timing?: { startedAt: number; durationMs?: number };
   /** CDP monotonic timestamp (seconds) of request start, for duration calc. */
   startMonotonic?: number;
+  stream?: InterruptedStream;
   websocket?: boolean;
   wsFrames?: WsFrame[];
   hasExtraInfo?: boolean;
@@ -107,6 +109,7 @@ export class NetworkCapturer {
   private readonly emitQueue = new Map<string, Promise<void>>();
   /** Bumped on reset so deferred emits from a previous recording are dropped. */
   private generation = 0;
+  private readonly streaming = new Set<PartialRequest>();
 
   constructor(private readonly deps: NetworkDeps) {}
 
@@ -121,7 +124,12 @@ export class NetworkCapturer {
           this.onRequestExtraInfo(params);
           break;
         case 'Network.responseReceived':
-          this.onResponseReceived(params);
+          this.onResponseReceived(tabId, params);
+          break;
+        case 'Network.dataReceived':
+          if (typeof params.requestId === 'string' && typeof params.data === 'string') {
+            this.pending.get(params.requestId)?.stream?.append(params.data);
+          }
           break;
         case 'Network.responseReceivedExtraInfo':
           this.onResponseExtraInfo(params);
@@ -131,7 +139,7 @@ export class NetworkCapturer {
           void this.onLoadingFinished(tabId, params);
           break;
         case 'Network.loadingFailed':
-          this.onLoadingFailed(tabId, params);
+          void this.onLoadingFailed(tabId, params);
           break;
         case 'Network.webSocketCreated':
           this.onWebSocketCreated(tabId, params);
@@ -155,6 +163,7 @@ export class NetworkCapturer {
 
   /** Drop all in-flight state (e.g. between sessions). */
   reset(): void {
+    this.streaming.clear();
     this.pending.clear();
     this.httpChains.clear();
     this.emitQueue.clear();
@@ -190,6 +199,8 @@ export class NetworkCapturer {
     const redirect = asRecord(params.redirectResponse);
     const prev = this.pending.get(requestId);
     if (redirect && prev) {
+      this.streaming.delete(prev);
+      delete prev.stream;
       applyResponse(prev, redirect);
       if (prev.timing && prev.startMonotonic !== undefined && typeof params.timestamp === 'number') {
         prev.timing.durationMs = Math.max(0, Math.round((params.timestamp - prev.startMonotonic) * 1000));
@@ -235,7 +246,7 @@ export class NetworkCapturer {
     this.drainHttp(requestId);
   }
 
-  private onResponseReceived(params: Record<string, unknown>): void {
+  private onResponseReceived(tabId: number, params: Record<string, unknown>): void {
     const requestId = asString(params.requestId);
     if (!requestId) return;
     const p = this.ensureHttp(requestId);
@@ -243,6 +254,14 @@ export class NetworkCapturer {
 
     const response = asRecord(params.response);
     if (response) applyResponse(p, response);
+    const mime = p.mime?.split(';')[0]?.trim().toLowerCase();
+    const limit = Math.min(1024 * 1024, this.deps.getSettings().inlineBodyCapBytes);
+    if (!p.stream && limit > 0 && this.streaming.size < 8 &&
+        (mime === 'application/x-ndjson' || mime === 'text/event-stream')) {
+      this.streaming.add(p);
+      p.stream = new InterruptedStream(mime, limit,
+        this.deps.send(tabId, 'Network.streamResourceContent', { requestId }));
+    }
     const type = asString(params.type);
     if (type) p.resourceType = type;
     this.drainHttp(requestId);
@@ -268,6 +287,8 @@ export class NetworkCapturer {
       const p = this.pending.get(requestId);
       if (!p) return;
       this.pending.delete(requestId);
+      this.streaming.delete(p);
+      delete p.stream;
 
       if (
         p.timing &&
@@ -310,17 +331,21 @@ export class NetworkCapturer {
     }
   }
 
-  private onLoadingFailed(
+  private async onLoadingFailed(
     tabId: number,
     params: Record<string, unknown>,
-  ): void {
+  ): Promise<void> {
     const requestId = asString(params.requestId);
     if (!requestId) return;
     const p = this.pending.get(requestId);
     if (!p) return;
     this.pending.delete(requestId);
     const failureReason = asString(params.errorText);
-    this.completeHttp(tabId, p, { failed: true, failureReason });
+    const generation = this.generation;
+    const responseBody = p.stream ? await p.stream.body(this.deps.getSettings()).catch(() => undefined) : undefined;
+    this.streaming.delete(p);
+    delete p.stream;
+    if (generation === this.generation) this.completeHttp(tabId, p, { failed: true, failureReason, responseBody });
   }
 
   private httpChain(requestId: string): HttpChain {

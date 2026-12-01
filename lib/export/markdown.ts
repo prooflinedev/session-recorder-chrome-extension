@@ -519,6 +519,7 @@ function renderBody(
   lines: string[],
 ): void {
   if (!body) return;
+  if (body.partial) lines.push('- Partial response body (interrupted transfer)');
   if (!body.present) {
     lines.push(`- ${label}: _(body not captured)_`);
     return;

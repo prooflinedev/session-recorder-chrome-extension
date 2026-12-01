@@ -71,6 +71,7 @@ function entry(session: Session, t: number, p: NetRequestPayload): object {
         ...(response && { text: response.text }),
         ...(response?.base64 && { encoding: 'base64' }),
         ...(response?.partial && { comment: PARTIAL }),
+        ...(p.responseBody?.partial && { _partial: true, comment: 'Partial response body (interrupted transfer).' }),
       },
       redirectURL: header(p.responseHeaders, 'location') ?? '',
       headersSize: -1,
