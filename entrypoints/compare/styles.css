@@ -1,0 +1,659 @@
+/*
+ * Comparison dashboard styles.
+ *
+ * Imports sidepanel/styles.css for base tokens, button classes, and
+ * typography. Only comparison-specific layout and components are defined here.
+ * Sidepanel constraints (.app, .view*, .app__body overflow:hidden) are scoped
+ * to those class selectors and do not affect this entrypoint.
+ *
+ * Rail nav styles (report-brand, rail-link, rail-settings) are defined here
+ * rather than imported from share/styles.css, keeping this entrypoint
+ * self-contained and free of GitHub/filing UI.
+ */
+
+/* ---- Workspace layout ---- */
+
+.cmp-workspace {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  min-height: 100vh;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+/* Remove browser default link underlines across the dashboard. */
+.cmp-workspace a {
+  text-decoration: none;
+}
+
+.cmp-workarea {
+  min-width: 0;
+}
+
+/* ---- Rail nav ---- */
+
+.cmp-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 22px 12px;
+  border-right: 1px solid var(--line);
+  background: var(--surface-2);
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+}
+
+/* Brand link — matches share/ .report-brand conventions */
+.cmp-rail .report-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 10px 24px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+/* Nav links — matches share/ .rail-link conventions */
+.cmp-rail .rail-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 5px;
+  color: var(--ink-2);
+}
+
+.cmp-rail .rail-link:hover {
+  background: var(--line);
+  color: var(--ink);
+}
+
+.cmp-rail .rail-settings {
+  margin-top: auto;
+}
+
+/* ---- Rail session summary ---- */
+
+.cmp-rail-sessions {
+  margin: 6px 8px 0 17px;
+  padding: 10px 10px 10px 14px;
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.cmp-rail-name {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+  padding-left: 2px;
+  margin-bottom: 4px;
+}
+
+.cmp-rail-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  margin-right: 4px;
+}
+
+.cmp-rail-label--b {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  border: 1px solid var(--accent-line);
+}
+
+.cmp-rail-label--c {
+  background: var(--surface);
+  color: var(--ink-2);
+  border: 1px solid var(--line);
+}
+
+/* ---- Toolbar ---- */
+
+.cmp-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 56px;
+  padding: 0 32px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.cmp-toolbar > svg {
+  color: var(--muted);
+}
+
+.cmp-toolbar-ctx {
+  color: var(--muted);
+}
+
+.cmp-back {
+  display: none;
+  color: var(--ink-2);
+}
+
+/* ---- Document ---- */
+
+.cmp-document {
+  padding: 36px clamp(24px, 3.5vw, 60px) 80px;
+}
+
+/* ---- Legend ---- */
+
+.cmp-legend {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin-bottom: 28px;
+  padding: 8px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.cmp-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.cmp-legend__delta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+}
+
+/* ---- Full-page states: loading and error ---- */
+
+.cmp-screen {
+  min-height: 100vh;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.cmp-screen--center {
+  display: grid;
+  place-items: center;
+  padding: 48px 24px;
+}
+
+.cmp-status {
+  color: var(--muted);
+}
+
+.cmp-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+  max-width: 400px;
+}
+
+.cmp-error__msg {
+  color: var(--ink-2);
+  line-height: 1.6;
+  margin: 0;
+}
+
+/* ---- Sections ---- */
+
+.cmp-section {
+  margin-bottom: 44px;
+}
+
+.cmp-section__heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 0 0 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.cmp-section__count {
+  font-weight: 400;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cmp-section__note {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: 0 0 12px;
+  line-height: 1.6;
+  max-width: 90ch;
+}
+
+.cmp-empty {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+}
+
+/* ---- Session overview ---- */
+
+.cmp-overview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 320px));
+  gap: 16px;
+}
+
+.cmp-session-card {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  padding: 16px 20px;
+}
+
+.cmp-session-card__role {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.cmp-session-card__name {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  margin-bottom: 12px;
+}
+
+.cmp-session-card__meta {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.cmp-session-card__meta dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.cmp-session-card__meta dd {
+  margin: 2px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Summary stats grid ---- */
+
+.cmp-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.cmp-stat {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  padding: 14px 16px;
+}
+
+.cmp-stat__label {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 10px;
+  line-height: 1.4;
+}
+
+.cmp-stat__value {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.cmp-stat__row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  flex-wrap: nowrap;
+  color: var(--ink);
+}
+
+.cmp-stat__pair {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+/* ---- B / C inline labels (used in stat rows and table headers) ---- */
+
+.cmp-label--b,
+.cmp-label--c {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.cmp-label--b {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  border: 1px solid var(--accent-line);
+}
+
+.cmp-label--c {
+  background: var(--surface);
+  color: var(--ink-2);
+  border: 1px solid var(--line);
+}
+
+/* ---- Tables ---- */
+
+.cmp-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+
+.cmp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cmp-th {
+  background: var(--surface-2);
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.cmp-th--group {
+  border-left: 1px solid var(--line);
+  text-align: center;
+}
+
+.cmp-th--num {
+  text-align: right;
+}
+
+.cmp-th--endpoint {
+  min-width: 260px;
+}
+
+.cmp-th--codes {
+  min-width: 110px;
+}
+
+.cmp-th--message {
+  min-width: 300px;
+}
+
+.cmp-tr {
+  border-bottom: 1px solid var(--line);
+}
+
+.cmp-tr:last-child {
+  border-bottom: 0;
+}
+
+.cmp-tr:hover {
+  background: var(--surface-2);
+}
+
+.cmp-td {
+  padding: 8px 10px;
+  vertical-align: top;
+  color: var(--ink);
+}
+
+.cmp-td--num {
+  text-align: right;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.cmp-td--muted {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.cmp-td--endpoint {
+  min-width: 260px;
+}
+
+.cmp-endpoint-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmp-td--codes {
+  max-width: 160px;
+}
+
+.cmp-td--message {
+  max-width: 400px;
+}
+
+/* ---- Endpoint cell ---- */
+
+.cmp-method {
+  flex-shrink: 0;
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.cmp-url {
+  font-size: 12px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+/* ---- Error message cell ---- */
+
+.cmp-message {
+  display: block;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-size: 12px;
+}
+
+/* ---- Status codes cell ---- */
+
+.cmp-codes {
+  font-size: 11px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* ---- Error category badge ---- */
+
+.cmp-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.cmp-badge--console {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  border: 1px solid var(--accent-line);
+}
+
+.cmp-badge--runtime {
+  background: var(--danger-tint);
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+}
+
+/* ---- Delta values ---- */
+
+.cmp-delta {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cmp-delta--zero {
+  color: var(--muted);
+}
+
+/* Error-kind deltas: positive = concerning, negative = improvement */
+.cmp-delta--danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.cmp-delta--ok {
+  color: var(--ok);
+}
+
+/* Neutral deltas (request counts, durations) */
+.cmp-delta--up {
+  color: var(--warn);
+}
+
+.cmp-delta--down {
+  color: var(--ink-2);
+}
+
+/* ---- N/A indicator ---- */
+
+.cmp-na {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* ---- Focus and selection ---- */
+
+.cmp-workspace :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.cmp-workspace ::selection {
+  background: var(--accent-tint);
+}
+
+/* ---- Responsive ---- */
+
+@media (max-width: 1050px) {
+  .cmp-workspace {
+    grid-template-columns: 160px minmax(0, 1fr);
+  }
+
+  .cmp-toolbar {
+    padding: 0 22px;
+  }
+
+  .cmp-document {
+    padding: 32px 22px 60px;
+  }
+}
+
+@media (max-width: 760px) {
+  .cmp-workspace {
+    display: block;
+  }
+
+  .cmp-rail {
+    display: none;
+  }
+
+  .cmp-back {
+    display: flex;
+  }
+
+  .cmp-toolbar-ctx {
+    display: none;
+  }
+
+  .cmp-toolbar {
+    height: 50px;
+    padding: 0 18px;
+    gap: 8px;
+  }
+
+  .cmp-document {
+    padding: 24px 16px 40px;
+  }
+
+  .cmp-overview {
+    grid-template-columns: 1fr;
+  }
+
+  .cmp-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cmp-legend {
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 420px) {
+  .cmp-summary {
+    grid-template-columns: 1fr;
+  }
+}
