@@ -69,6 +69,13 @@ const requests = (events: SessionEvent[]): NetRequestPayload[] =>
 const named = (events: SessionEvent[], name: string) =>
   requests(events).filter((p) => p.graphql?.operations.includes(name));
 
+/** The one request for `name`; fails when it is missing or repeated. */
+function single(events: SessionEvent[], name: string): NetRequestPayload {
+  const matches = named(events, name);
+  expect(matches, name).toHaveLength(1);
+  return matches[0] as NetRequestPayload;
+}
+
 describe('GraphQL requests in trimmed exports', () => {
   it('records operations and errors before bodies are reduced', () => {
     const { events, ctx } = checkout();
@@ -89,9 +96,7 @@ describe('GraphQL requests in trimmed exports', () => {
       const { events, ctx } = checkout();
       const out = applyLevel(events, level, ctx);
       for (const name of ['GetUser', 'ApplyCoupon', 'GetRecommendations']) {
-        const [only, ...rest] = named(out, name);
-        expect(only?.collapsed).toBeUndefined();
-        expect(rest).toEqual([]);
+        expect(single(out, name).collapsed).toBeUndefined();
       }
       const carts = named(out, 'GetCart');
       expect(carts).toHaveLength(2);
@@ -105,16 +110,47 @@ describe('GraphQL requests in trimmed exports', () => {
 
   it('keeps the failing operation and its errors through Minimal', () => {
     const { events, ctx } = checkout();
-    const l1 = named(applyLevel(events, 'L1', ctx), 'ApplyCoupon')[0];
-    expect(l1?.responseBody?.text).toContain('Coupon expired');
+    const l1 = single(applyLevel(events, 'L1', ctx), 'ApplyCoupon');
+    expect(l1.responseBody?.text).toContain('Coupon expired');
 
-    const l3 = named(applyLevel(events, 'L3', ctx), 'ApplyCoupon')[0];
-    expect(l3?.graphql?.errors).toBe(1);
+    const l3 = single(applyLevel(events, 'L3', ctx), 'ApplyCoupon');
+    expect(l3.graphql?.errors).toBe(1);
     // Minimal drops bodies except errors; this one keeps its shape summary.
-    expect(l3?.bodyShape?.response).toContain('errors');
-    expect(l3?.bodyShape?.response).toContain('Coupon expired');
-    const ok = named(applyLevel(events, 'L3', ctx), 'GetUser')[0];
-    expect(ok?.bodyShape).toBeUndefined();
+    expect(l3.bodyShape?.response).toContain('errors');
+    expect(l3.bodyShape?.response).toContain('Coupon expired');
+    expect(single(applyLevel(events, 'L3', ctx), 'GetUser').bodyShape).toBeUndefined();
+  });
+
+  it('reads errors before the 4 KB body cap cuts them off', () => {
+    // A large `data` comes first, so the errors start past the 4 KB cap.
+    const items = Array.from({ length: 200 }, (_, id) => ({ id, name: `item-${id}` }));
+    const { events, ctx } = build((b) => {
+      operation(b, 'GetCatalog', { data: { items }, errors: [{ message: 'partial' }] });
+      operation(b, 'GetCatalog', { data: { items } });
+    });
+    const text = requests(events)[0]?.responseBody?.text ?? '';
+    expect(text.indexOf('"errors"')).toBeGreaterThan(4 * 1024);
+
+    for (const level of ['L1', 'L2', 'L3'] as VerbosityLevel[]) {
+      const out = named(applyLevel(events, level, ctx), 'GetCatalog');
+      expect(out, level).toHaveLength(2);
+      expect(out.map((p) => p.graphql?.errors), level).toEqual([1, 0]);
+      expect(out[0]?.collapsed, level).toBeUndefined();
+    }
+  });
+
+  it('copies only the requests it marks and leaves its input unchanged', () => {
+    const { events, ctx } = build((b) => {
+      operation(b, 'GetCart', { data: {} });
+      b.net('GET', 'https://shop.example.com/api/me', { resBody: '{}' });
+    });
+    const snapshot = JSON.stringify(events);
+    const out = markGraphQL()(events, ctx);
+    expect(JSON.stringify(events)).toBe(snapshot);
+    out.forEach((e, i) => {
+      const marked = e.type === 'net-request' && e.payload.graphql !== undefined;
+      expect(e === events[i]).toBe(!marked);
+    });
   });
 
   it('never collapses repeated failing operations', () => {

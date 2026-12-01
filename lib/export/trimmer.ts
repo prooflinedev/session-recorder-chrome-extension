@@ -144,17 +144,18 @@ function isNetRequest(
  * Record each GraphQL request's operations and error count (`payload.graphql`)
  * while its bodies are whole. Later transforms truncate or reduce the bodies,
  * and collapsing and anomaly checks still need to know both.
+ *
+ * It only adds a field, so it copies just the event and payload it marks and
+ * passes every other event through unchanged rather than deep-cloning all of
+ * them. It never mutates its input, and later transforms clone before they
+ * change anything.
  */
 export function markGraphQL(): Transform {
   return (events) =>
     events.map((e) => {
-      const clone = cloneEvent(e);
-      if (isProtected(clone) || !isNetRequest(clone) || clone.payload.graphql) {
-        return clone;
-      }
-      const info = graphqlInfo(clone.payload);
-      if (info) clone.payload.graphql = info;
-      return clone;
+      if (isProtected(e) || !isNetRequest(e) || e.payload.graphql) return e;
+      const graphql = graphqlInfo(e.payload);
+      return graphql ? { ...e, payload: { ...e.payload, graphql } } : e;
     });
 }
 
