@@ -51,7 +51,7 @@ Levels are cumulative transform pipelines, not budget solvers. Each higher level
 | ----- | ------ | ---------------- |
 | L0 (full) | everything | No trimming. Full request and response bodies up to the capture cap, every screenshot, every event. The complete fidelity that lives in IndexedDB. |
 | L1 (standard) | about 150k tokens | Static-asset requests (images, fonts, css, and analytics hosts) collapsed to one summary line; response bodies truncated to the first 4 KB (original size noted); consecutive scrolls coalesced; consecutive duplicate console lines deduped with counts; screenshots thinned to key moments; near-duplicate screenshots already folded. |
-| L2 (compact) | about 50k tokens | Everything in L1, plus JSON bodies reduced to a shape summary (keys, types, and array lengths, for example `{ users: Array(50) of { id, name, email } }`); repeated calls to the same endpoint (method, origin and path, plus the operation for GraphQL) collapsed to the first occurrence plus a `×N similar` marker (failed requests, error statuses and GraphQL responses that report `errors` stay full, because anomalies are signal); screenshots kept only for annotations and errors; video bytes omitted while clip times remain. |
+| L2 (compact) | about 50k tokens | Everything in L1, plus JSON bodies reduced to a shape summary (keys, types, and array lengths, for example `{ users: Array(50) of { id, name, email } }`); repeated calls to the same endpoint (method, origin and path, plus the operation for GraphQL) collapsed to the first occurrence plus a `×N similar` marker (failed requests, error statuses and GraphQL responses that report `errors` are never collapsed, because anomalies are signal; their JSON bodies are reduced to shapes like any other); screenshots kept only for annotations and errors; video bytes omitted while clip times remain. |
 | L3 (minimal) | about 15k tokens | Everything in L2, plus network bodies dropped except those linked to an error, with `status >= 400`, or with GraphQL `errors`; interactions reduced to element tag and text; text-selection events omitted; screenshots reduced to a filename manifest. The result is a narrative skeleton: navigations, clicks, transcript, markers and notes, annotations, and errors with request and response one-liners. |
 
 Pick the lowest level that fits the target model's context window while still containing the bodies and screenshots the question needs. For most debugging, L2 works best: it stays readable and self-sufficient while fitting comfortably in a large context. Drop to L3 only when the session is very long or the model's window is tight. Go to L1 or L0 when you specifically need full response bodies.
@@ -85,9 +85,10 @@ Follow these steps in order:
 > screenshots, and the voice transcript. Section headings (`##`) mark navigations
 > and tab switches. Network requests show method, URL, status, and (depending on
 > verbosity) bodies or a JSON shape summary; GraphQL requests also name their
-> operation, and `⚠ N GraphQL errors` marks one that failed with HTTP 200. A
-> `×N similar` marker means repeated identical calls were collapsed. Errors are
-> prefixed with `⚠`. The user's own
+> operation, and `⚠ N GraphQL errors` marks one whose response reported errors,
+> whatever its HTTP status (often 200); `N+` means at least N, from a response
+> cut short at capture. A `×N similar` marker means repeated identical calls were
+> collapsed. Errors are prefixed with `⚠`. The user's own
 > markers and notes appear as blockquotes and are the most important signal.
 >
 > Please:

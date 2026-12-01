@@ -39,6 +39,9 @@ const NAMED_OPERATION_RE =
 /** A GraphQL Name. Page-supplied text that is not one never becomes a label. */
 const NAME_RE = /^[_A-Za-z][_0-9A-Za-z]*$/;
 const NAME_IN_TEXT_RE = /"operationName"\s*:\s*"([_A-Za-z][_0-9A-Za-z]*)"/;
+/** A cut JSON body that starts a GraphQL document or names a persisted query. */
+const CUT_GRAPHQL_RE =
+  /"query"\s*:\s*"\s*(?:#|\{|(?:query|mutation|subscription|fragment)\b)|"persistedQuery"\s*:/;
 /** A body that starts with its `errors` array, as the spec suggests; ends before `[`. */
 const ERRORS_FIRST_RE = /^\s*(\[)?\s*\{\s*"errors"\s*:\s*(?=\[)/;
 
@@ -70,7 +73,8 @@ export function graphqlErrorText(info: GraphQLInfo): string {
 function requestOperations(p: NetRequestPayload): string[] | undefined {
   const fromBody = bodyOperations(p);
   if (fromBody) return fromBody;
-  // GraphQL over GET puts the request in the query string.
+  // Only GraphQL over GET puts the request in the query string.
+  if (p.method.toUpperCase() !== 'GET') return undefined;
   let params: URLSearchParams;
   try {
     params = new URL(p.url).searchParams;
@@ -106,9 +110,10 @@ function bodyOperations(p: NetRequestPayload): string[] | undefined {
   try {
     value = JSON.parse(text);
   } catch {
-    // A body cut short at capture can still name its operation.
+    // A body cut short at capture can still name its operation, when it also
+    // starts a GraphQL document or carries a persisted-query hash.
     const name = NAME_IN_TEXT_RE.exec(text)?.[1];
-    return name === undefined ? undefined : [name];
+    return name !== undefined && CUT_GRAPHQL_RE.test(text) ? [name] : undefined;
   }
   const requests = Array.isArray(value) ? value : [value];
   const operations: string[] = [];
@@ -121,24 +126,22 @@ function bodyOperations(p: NetRequestPayload): string[] | undefined {
 }
 
 /**
- * The operation of one GraphQL request object. Only `operationName`, a
- * persisted-query hash or a GraphQL document marks it as GraphQL, so a search
- * API's `{ "query": "red shoes" }` is not one.
+ * The operation of one GraphQL request object. Only a GraphQL document or a
+ * persisted-query hash marks it as GraphQL; `operationName` only names it. A
+ * search API's `{ "query": "red shoes" }` or a bare `{ "operationName": … }`
+ * is not one.
  */
 function operation(request: unknown): string | undefined {
   if (!isRecord(request)) return undefined;
   const { operationName, query, extensions } = request;
   const document = typeof query === 'string' && DOCUMENT_RE.test(query);
   const hash = persistedHash(extensions);
+  if (!document && hash === undefined) return undefined;
   if (typeof operationName === 'string' && NAME_RE.test(operationName)) {
-    if (document || hash !== undefined || query === undefined || query === null) {
-      return operationName;
-    }
-    return undefined;
+    return operationName;
   }
   if (document) return documentName(query as string);
-  if (hash !== undefined) return `persisted ${hash.slice(0, 12)}`;
-  return undefined;
+  return `persisted ${(hash as string).slice(0, 12)}`;
 }
 
 function documentName(document: string): string {
@@ -159,7 +162,12 @@ function responseErrors(body: NetBody | undefined): ErrorCount {
   try {
     value = JSON.parse(body.text);
   } catch {
-    return leadingErrors(body.text);
+    // A body cut short whose errors do not come first may still hold some
+    // past the cut, so zero is only a lower bound there.
+    return (
+      leadingErrors(body.text) ??
+      (body.truncated ? { errors: 0, errorsCut: true } : { errors: 0 })
+    );
   }
   const responses = Array.isArray(value) ? value : [value];
   let count = 0;
@@ -176,10 +184,11 @@ function responseErrors(body: NetBody | undefined): ErrorCount {
  * matching brackets outside strings. When the array closes inside the
  * captured text, its count is exact. When it does not, or later responses of
  * a batch are missing, the count is a lower bound and `errorsCut` says so.
+ * Undefined when the body does not start with `errors`.
  */
-function leadingErrors(text: string): ErrorCount {
+function leadingErrors(text: string): ErrorCount | undefined {
   const match = ERRORS_FIRST_RE.exec(text);
-  if (!match) return { errors: 0 };
+  if (!match) return undefined;
   const batch = match[1] !== undefined;
   let depth = 0;
   let entries = 0;

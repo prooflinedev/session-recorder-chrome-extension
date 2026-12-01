@@ -168,6 +168,20 @@ describe('network.har in the export bundle', () => {
     }
   });
 
+  it('joins the collapse note and the GraphQL note on a collapsed operation', async () => {
+    const b = new SessionBuilder();
+    for (let i = 0; i < 3; i += 1)
+      b.net('POST', 'https://shop.example.com/graphql', {
+        reqBody: JSON.stringify({ operationName: 'GetCart', query: 'query GetCart { x }' }),
+        resBody: '{"data":{"cart":null}}',
+      });
+    const entries = harFile(await buildBundle({ ...b.build(), level: 'L2' })).log.entries;
+    expect(entries).toHaveLength(2);
+    expect(entries[1].comment).toBe(
+      'Shown once for 2 similar requests (statuses: 200). GraphQL GetCart.',
+    );
+  });
+
   it('is omitted when no request was captured', async () => {
     const quiet = new SessionBuilder().click('Save').build();
     const files = await buildBundle({ ...quiet, level: 'L0' });

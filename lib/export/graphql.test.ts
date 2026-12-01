@@ -125,11 +125,15 @@ describe('graphqlInfo', () => {
       });
     });
 
-    it('counts nothing when errors do not come first', () => {
-      expect(errors('{"data":{"cart":{"items":[{"id":1}]},"errors":[{"message":"a"}')).toEqual({
-        errors: 0,
-        errorsCut: undefined,
-      });
+    it('marks zero as a lower bound when errors may follow the cut', () => {
+      const res = '{"data":{"cart":{"items":[{"id":1}]},"errors":[{"message":"a"}';
+      // Capture cut it: errors may sit past the cut, so zero only bounds them.
+      const cut = graphqlInfo(
+        request({ req, responseBody: { present: true, truncated: true, text: res } }),
+      );
+      expect(cut).toMatchObject({ errors: 0, errorsCut: true });
+      // Invalid JSON that capture did not cut: nothing more to find.
+      expect(errors(res)).toEqual({ errors: 0, errorsCut: undefined });
     });
   });
 
@@ -178,6 +182,23 @@ describe('graphqlInfo', () => {
       ),
     ).toBeUndefined();
     expect(graphqlInfo(request({ req: body({ items: [1, 2] }) }))).toBeUndefined();
+  });
+
+  it('needs a document or persisted-query hash, not operationName alone', () => {
+    const rest = { errors: [{ message: 'Validation failed' }] };
+    // A JSON API that happens to send operationName is not GraphQL, so its
+    // errors array is not counted as a GraphQL failure.
+    expect(
+      graphqlInfo(request({ req: body({ operationName: 'SaveOrder' }), res: body(rest) })),
+    ).toBeUndefined();
+    expect(
+      graphqlInfo(request({ req: '{"operationName":"SaveOrder","items":[{"sku":"a', res: '' })),
+    ).toBeUndefined();
+    // Only GET carries GraphQL in the query string.
+    const query = encodeURIComponent('query GetCart { cart { id } }');
+    const url = `https://shop.example.com/graphql?operationName=GetCart&query=${query}`;
+    expect(graphqlInfo(request({ method: 'POST', url, req: '{}' }))).toBeUndefined();
+    expect(graphqlInfo(request({ method: 'GET', url }))?.operations).toEqual(['GetCart']);
   });
 
   it('labels only GraphQL names and hex hashes, never other page text', () => {

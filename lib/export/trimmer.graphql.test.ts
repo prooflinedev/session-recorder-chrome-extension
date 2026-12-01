@@ -17,6 +17,7 @@ import { buildAnchorMap } from './anchor';
 import {
   applyLevel,
   collapseRepeatedRequests,
+  dropStaticAssets,
   markGraphQL,
   type TrimContext,
 } from './trimmer';
@@ -139,6 +140,29 @@ describe('GraphQL requests in trimmed exports', () => {
     }
   });
 
+  it('keeps an earlier record when bodies were reduced since', () => {
+    const { events, ctx } = build((b) => operation(b, 'ApplyCoupon', couponExpired));
+    const marked = markGraphQL()(events, ctx);
+    // A later transform reduced the response, so reading it again finds no errors.
+    const reduced = marked.map((e) =>
+      e.type === 'net-request'
+        ? {
+            ...e,
+            payload: {
+              ...e.payload,
+              responseBody: { present: true, text: '{"data":{"applyCoupon":null}}' },
+            },
+          }
+        : e,
+    );
+    const again = markGraphQL()(reduced, ctx);
+    expect(again[1]).toBe(reduced[1]);
+    expect(single(again, 'ApplyCoupon').graphql).toEqual({
+      operations: ['ApplyCoupon'],
+      errors: 1,
+    });
+  });
+
   it('copies only the requests it marks and leaves its input unchanged', () => {
     const { events, ctx } = build((b) => {
       operation(b, 'GetCart', { data: {} });
@@ -171,12 +195,18 @@ describe('GraphQL requests in trimmed exports', () => {
     expect(out.every((p) => p.collapsed === undefined)).toBe(true);
   });
 
-  it('keeps operations apart on unmarked events, as the Full report view does', () => {
+  it('keeps operations apart in the Full report view, which marks before collapsing', () => {
     const { events, ctx } = checkout();
-    const out = requests(collapseRepeatedRequests()(events, ctx));
+    // The pipeline `trimForLevel` in entrypoints/report/main.ts runs for Full.
+    const view = (evts: SessionEvent[]) =>
+      requests(collapseRepeatedRequests()(dropStaticAssets()(evts, ctx), ctx));
+    const out = view(markGraphQL()(events, ctx));
     expect(out.filter((p) => p.collapsed)).toHaveLength(1);
     expect(out[2]?.collapsed).toBeUndefined();
     expect(out[2]?.responseBody?.text).toContain('Coupon expired');
+    // Collapsing reads only the record, so unmarked operations are one endpoint.
+    expect(view(events).filter((p) => p.collapsed)).toHaveLength(1);
+    expect(view(events)).toHaveLength(2);
   });
 
   it('does not collapse the same path on different origins', () => {

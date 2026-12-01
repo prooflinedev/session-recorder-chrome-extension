@@ -11,7 +11,7 @@
  */
 
 import { isProtected } from '@/lib/session/events';
-import { graphqlInfo, graphqlOf, operationLabel } from '@/lib/export/graphql';
+import { graphqlInfo, operationLabel } from '@/lib/export/graphql';
 import { jsonShapeFromText } from '@/lib/export/shape-summary';
 import type {
   AssetMeta,
@@ -66,12 +66,14 @@ const byteLen = (text: string): number => new TextEncoder().encode(text).length;
 /**
  * True if a net-request should never be dropped/collapsed (error-ish). A
  * GraphQL error usually arrives with HTTP 200, so its status alone hides it.
+ * Like collapsing, this reads the record `markGraphQL` leaves rather than
+ * parsing bodies again on every transform.
  */
 function isAnomalous(p: NetRequestPayload): boolean {
   return (
     p.failed === true ||
     (typeof p.status === 'number' && p.status >= 400) ||
-    (graphqlOf(p)?.errors ?? 0) > 0
+    (p.graphql?.errors ?? 0) > 0
   );
 }
 
@@ -224,7 +226,7 @@ function summarizeBody(body: NetBody): void {
  * `label` leaves out the origin for the human-readable note.
  */
 function endpointOf(p: NetRequestPayload): { key: string; label: string } {
-  const gql = graphqlOf(p);
+  const gql = p.graphql;
   const label =
     `${p.method.toUpperCase()} ${normalizePath(p.url)}` +
     (gql ? ` (${operationLabel(gql)})` : '');
@@ -235,7 +237,9 @@ function endpointOf(p: NetRequestPayload): { key: string; label: string } {
  * Group net-requests by endpoint (`endpointOf`). The first request in each
  * group is kept verbatim; subsequent normal ones are replaced by a single
  * `net-request` carrying `payload.collapsed`. Anomalous requests (status>=400 /
- * failed / GraphQL errors) always stay as their own events.
+ * failed / GraphQL errors) always stay as their own events. GraphQL operations
+ * and errors come from `markGraphQL`, which must run first, as it does in
+ * `applyLevel` and the report view.
  */
 export function collapseRepeatedRequests(): Transform {
   return (events) => {
