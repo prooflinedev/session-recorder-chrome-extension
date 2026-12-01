@@ -14,11 +14,13 @@ import type { NetBody, NetRequestPayload } from '@/lib/session/types';
 export interface GraphQLInfo {
   /** Operation names in request order; several for a batched request. */
   operations: string[];
-  /**
-   * Entries in the response's top-level `errors` arrays, summed over a batch.
-   * A response cut short at capture counts 1 when it starts with `errors`.
-   */
+  /** Entries in the response's top-level `errors` arrays, summed over a batch. */
   errors: number;
+  /**
+   * True when the response was cut short at capture before its errors could
+   * all be counted, so `errors` is a lower bound.
+   */
+  errorsCut?: boolean;
 }
 
 /** Name for an operation that has none, such as `{ viewer { id } }`. */
@@ -37,13 +39,16 @@ const NAMED_OPERATION_RE =
 /** A GraphQL Name. Page-supplied text that is not one never becomes a label. */
 const NAME_RE = /^[_A-Za-z][_0-9A-Za-z]*$/;
 const NAME_IN_TEXT_RE = /"operationName"\s*:\s*"([_A-Za-z][_0-9A-Za-z]*)"/;
-const ERRORS_FIRST_RE = /^\s*\[?\s*\{\s*"errors"\s*:\s*\[\s*[^\]\s]/;
+/** A body that starts with its `errors` array, as the spec suggests; ends before `[`. */
+const ERRORS_FIRST_RE = /^\s*(\[)?\s*\{\s*"errors"\s*:\s*(?=\[)/;
+
+type ErrorCount = Pick<GraphQLInfo, 'errors' | 'errorsCut'>;
 
 /** Operations and errors of a GraphQL request, or undefined for any other request. */
 export function graphqlInfo(p: NetRequestPayload): GraphQLInfo | undefined {
   const operations = requestOperations(p);
   if (!operations) return undefined;
-  return { operations, errors: responseErrors(p.responseBody) };
+  return { operations, ...responseErrors(p.responseBody) };
 }
 
 /** The trimmer's record when present; otherwise read from the bodies. */
@@ -56,9 +61,10 @@ export function operationLabel(info: GraphQLInfo): string {
   return info.operations.join(', ');
 }
 
-/** `1 GraphQL error`, `3 GraphQL errors`. */
-export function graphqlErrorText(errors: number): string {
-  return `${errors} GraphQL error${errors === 1 ? '' : 's'}`;
+/** `1 GraphQL error`, `3 GraphQL errors`, or `2+ GraphQL errors` for a lower bound. */
+export function graphqlErrorText(info: GraphQLInfo): string {
+  const plural = info.errors === 1 && !info.errorsCut ? '' : 's';
+  return `${info.errors}${info.errorsCut ? '+' : ''} GraphQL error${plural}`;
 }
 
 function requestOperations(p: NetRequestPayload): string[] | undefined {
@@ -145,14 +151,15 @@ function persistedHash(extensions: unknown): string | undefined {
   return typeof hash === 'string' && /^[0-9a-f]+$/i.test(hash) ? hash : undefined;
 }
 
-function responseErrors(body: NetBody | undefined): number {
-  if (!body?.present || body.base64 || typeof body.text !== 'string') return 0;
+function responseErrors(body: NetBody | undefined): ErrorCount {
+  if (!body?.present || body.base64 || typeof body.text !== 'string') {
+    return { errors: 0 };
+  }
   let value: unknown;
   try {
     value = JSON.parse(body.text);
   } catch {
-    // The spec suggests serializing `errors` first, so a cut body can still show it.
-    return ERRORS_FIRST_RE.test(body.text) ? 1 : 0;
+    return leadingErrors(body.text);
   }
   const responses = Array.isArray(value) ? value : [value];
   let count = 0;
@@ -161,7 +168,42 @@ function responseErrors(body: NetBody | undefined): number {
       count += response.errors.length;
     }
   }
-  return count;
+  return { errors: count };
+}
+
+/**
+ * Counts the `errors` array a body cut short at capture starts with, by
+ * matching brackets outside strings. When the array closes inside the
+ * captured text, its count is exact. When it does not, or later responses of
+ * a batch are missing, the count is a lower bound and `errorsCut` says so.
+ */
+function leadingErrors(text: string): ErrorCount {
+  const match = ERRORS_FIRST_RE.exec(text);
+  if (!match) return { errors: 0 };
+  const batch = match[1] !== undefined;
+  let depth = 0;
+  let entries = 0;
+  let inString = false;
+  for (let i = match[0].length; i < text.length; i += 1) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') i += 1;
+      else if (c === '"') inString = false;
+    } else if (c === '"') {
+      inString = true;
+    } else if (c === '[' || c === '{') {
+      depth += 1;
+    } else if (c === ']' || c === '}') {
+      depth -= 1;
+      if (depth === 1) entries += 1;
+      if (depth === 0) {
+        return batch && entries ? { errors: entries, errorsCut: true } : { errors: entries };
+      }
+    }
+  }
+  // Cut inside the array: count the entry it was cut in, which did begin.
+  const atLeast = entries + (depth > 1 ? 1 : 0);
+  return atLeast ? { errors: atLeast, errorsCut: true } : { errors: 0 };
 }
 
 function header(p: NetRequestPayload, name: string): string | undefined {

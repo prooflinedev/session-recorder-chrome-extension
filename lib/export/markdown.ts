@@ -523,7 +523,7 @@ function renderNetRequest(
 function graphqlSuffix(p: NetRequestPayload): string {
   const gql = graphqlOf(p);
   if (!gql) return '';
-  const errors = gql.errors ? ` ⚠ ${graphqlErrorText(gql.errors)}` : '';
+  const errors = gql.errors ? ` ⚠ ${graphqlErrorText(gql)}` : '';
   return ` (${escapeInline(operationLabel(gql))})${errors}`;
 }
 

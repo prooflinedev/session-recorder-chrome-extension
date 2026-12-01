@@ -148,6 +148,26 @@ describe('network.har in the export bundle', () => {
     expect(entries.some((e: any) => /Shown once for/.test(e.comment))).toBe(true);
   });
 
+  it('names GraphQL operations and flags errors that answered 200', async () => {
+    const b = new SessionBuilder();
+    const op = (name: string, response: unknown) =>
+      b.net('POST', 'https://shop.example.com/graphql', {
+        reqBody: JSON.stringify({ operationName: name, query: `query ${name} { x }` }),
+        resBody: JSON.stringify(response),
+      });
+    op('GetCart', { data: { cart: { total: 1 } } });
+    op('ApplyCoupon', { data: null, errors: [{ message: 'Coupon expired' }] });
+    for (const level of ['L0', 'L2', 'L3'] as const) {
+      const entries = harFile(await buildBundle({ ...b.build(), level })).log.entries;
+      expect(entries.map((e: any) => e._graphql), level).toEqual([
+        { operations: ['GetCart'], errors: 0 },
+        { operations: ['ApplyCoupon'], errors: 1 },
+      ]);
+      expect(entries[1].response.status).toBe(200);
+      expect(entries[1].comment).toBe('GraphQL ApplyCoupon returned 1 GraphQL error.');
+    }
+  });
+
   it('is omitted when no request was captured', async () => {
     const quiet = new SessionBuilder().click('Save').build();
     const files = await buildBundle({ ...quiet, level: 'L0' });

@@ -320,8 +320,9 @@ export interface NetRequestPayload {
   /**
    * Set by the trimmer on a GraphQL request, before bodies are reduced: its
    * operation names and the count of GraphQL errors its response reported.
+   * `errorsCut` marks a count that a body cut short at capture only bounds.
    */
-  graphql?: { operations: string[]; errors: number };
+  graphql?: { operations: string[]; errors: number; errorsCut?: boolean };
 }
 
 export interface ConsolePayload {

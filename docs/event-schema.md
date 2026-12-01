@@ -204,7 +204,7 @@ bodies before emit.
 | `wsFrames`       | `WsFrame[]` (optional)  | WebSocket frames, capped at about 100, each text capped at about 2 KB. |
 | `collapsed`      | `{ count: number; statuses: number[]; note?: string }` (optional) | The trimmer sets this when it folds repeated calls to the same endpoint into this representative request. |
 | `bodyShape`      | `{ request?: string; response?: string }` (optional) | The trimmer sets this when it reduces a body to a JSON shape summary. |
-| `graphql`        | `{ operations: string[]; errors: number }` (optional) | The trimmer sets this on a GraphQL request before it reduces bodies: the operation names (several for a batch) and the number of entries in the response's top-level `errors` arrays. A GraphQL error usually answers HTTP 200, so `errors > 0` marks the request as an anomaly. |
+| `graphql`        | `{ operations: string[]; errors: number; errorsCut?: boolean }` (optional) | The trimmer sets this on a GraphQL request before it reduces bodies: the operation names (several for a batch) and the number of entries in the response's top-level `errors` arrays. A GraphQL error usually answers HTTP 200, so `errors > 0` marks the request as an anomaly. `errorsCut` is true when the body was cut short at capture before every error could be counted, so `errors` is a lower bound. |
 
 `NetBody` is `{ present, mime?, text?, truncated?, originalSize?, assetId?, base64? }`:
 - `present` is whether a body exists. It is false when the CDP body was evicted.

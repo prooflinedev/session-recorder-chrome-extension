@@ -85,7 +85,7 @@ function compactDiagnostics(events: SessionEvent[]): string {
         message = `${p.method} ${diagnosticUrl(p.url)}: ${p.status ?? 'failed'}`;
       } else if (gql?.errors) {
         // A GraphQL error usually answers 200, so the status check misses it.
-        message = `${p.method} ${diagnosticUrl(p.url)} (GraphQL ${operationLabel(gql)}): ${p.status ?? 'no status'} with ${graphqlErrorText(gql.errors)}`;
+        message = `${p.method} ${diagnosticUrl(p.url)} (GraphQL ${operationLabel(gql)}): ${p.status ?? 'no status'} with ${graphqlErrorText(gql)}`;
       } else continue;
     } else continue;
     // CSP messages often differ only in a generated script hash.

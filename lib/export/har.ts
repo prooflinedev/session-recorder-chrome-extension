@@ -11,6 +11,7 @@ import type {
   Session,
   SessionEvent,
 } from '@/lib/session/types';
+import { graphqlErrorText, graphqlOf, operationLabel } from './graphql';
 
 const PARTIAL = 'Body cut short at capture or by the export level.';
 
@@ -38,6 +39,14 @@ function entry(session: Session, t: number, p: NetRequestPayload): object {
     p.collapsed &&
     `Shown once for ${p.collapsed.count} similar requests ` +
       `(statuses: ${p.collapsed.statuses.join(', ')}).`;
+  // A GraphQL failure usually answers 200 and its body may be reduced here,
+  // so name the operation and its errors.
+  const gql = graphqlOf(p);
+  const graphql =
+    gql &&
+    `GraphQL ${operationLabel(gql)}` +
+      (gql.errors ? ` returned ${graphqlErrorText(gql)}.` : '.');
+  const comment = [collapsed, graphql].filter(Boolean).join(' ');
 
   return {
     startedDateTime: new Date(started).toISOString(),
@@ -89,7 +98,8 @@ function entry(session: Session, t: number, p: NetRequestPayload): object {
         data: f.text ?? '',
       })),
     }),
-    ...(collapsed && { comment: collapsed }),
+    ...(gql && { _graphql: gql }),
+    ...(comment && { comment }),
   };
 }
 

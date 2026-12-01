@@ -147,9 +147,17 @@ describe('GraphQL requests in trimmed exports', () => {
     const snapshot = JSON.stringify(events);
     const out = markGraphQL()(events, ctx);
     expect(JSON.stringify(events)).toBe(snapshot);
+    const marked = (e: SessionEvent | undefined) =>
+      e?.type === 'net-request' && e.payload.graphql !== undefined;
+    expect(out.filter(marked)).toHaveLength(1);
     out.forEach((e, i) => {
-      const marked = e.type === 'net-request' && e.payload.graphql !== undefined;
-      expect(e === events[i]).toBe(!marked);
+      const before = events[i];
+      expect(e === before).toBe(!marked(e));
+      // A marked request shares its bodies, the bulk of a GraphQL app's traffic.
+      if (marked(e) && e.type === 'net-request' && before?.type === 'net-request') {
+        expect(e.payload.requestBody).toBe(before.payload.requestBody);
+        expect(e.payload.responseBody).toBe(before.payload.responseBody);
+      }
     });
   });
 

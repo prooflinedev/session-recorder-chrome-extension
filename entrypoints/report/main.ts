@@ -363,7 +363,7 @@ function netRow(p: NetRequestPayload, e: SessionEvent): HTMLElement {
   const status = p.failed ? 'failed' : netMeta(p.status, p.timing?.durationMs);
   if (status) line.appendChild(el('span', 'r-net__status', status));
   if (gql?.errors) {
-    line.appendChild(el('span', 'r-net__status', graphqlErrorText(gql.errors)));
+    line.appendChild(el('span', 'r-net__status', graphqlErrorText(gql)));
   }
   row.appendChild(line);
   if (p.collapsed) {

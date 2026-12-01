@@ -35,7 +35,7 @@ export function briefEventLabel(e: SessionEvent): string | undefined {
       }
       const gql = graphqlOf(p);
       if (gql?.errors) {
-        return `as GraphQL ${operationLabel(gql)} returned ${graphqlErrorText(gql.errors)}`;
+        return `as GraphQL ${operationLabel(gql)} returned ${graphqlErrorText(gql)}`;
       }
       return undefined;
     }

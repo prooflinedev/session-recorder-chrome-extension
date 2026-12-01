@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { NetRequestPayload } from '@/lib/session/types';
-import { ANONYMOUS_OPERATION, graphqlInfo, graphqlOf } from './graphql';
+import {
+  ANONYMOUS_OPERATION,
+  graphqlErrorText,
+  graphqlInfo,
+  graphqlOf,
+} from './graphql';
 
 function request(
   overrides: Partial<NetRequestPayload> & { req?: string; res?: string } = {},
@@ -88,12 +93,52 @@ describe('graphqlInfo', () => {
     expect(graphqlInfo(p)?.operations).toEqual(['GetCart']);
   });
 
-  it('counts errors in a response cut short at capture when they come first', () => {
-    const p = request({
-      req: body({ operationName: 'GetCart', query: 'query GetCart { cart { id } }' }),
-      res: '{"errors":[{"message":"Coupon expired","path":["applyCoupon"]}],"data":{"cart":{"items":[{"id":1',
+  describe('a response cut short at capture', () => {
+    const req = body({ operationName: 'GetCart', query: 'query GetCart { cart { id } }' });
+    const errors = (res: string) => {
+      const info = graphqlInfo(request({ req, res }));
+      return info && { errors: info.errors, errorsCut: info.errorsCut };
+    };
+
+    it('counts a complete leading errors array exactly', () => {
+      expect(
+        errors(
+          '{"errors":[{"message":"a ] } [ \\" {","path":["x"]},{"message":"b"},{"message":"c"}],"data":{"cart":{"items":[{"id":1',
+        ),
+      ).toEqual({ errors: 3, errorsCut: undefined });
+      expect(errors('{"errors":[],"data":{"cart":{"items":[{"id":1')).toEqual({
+        errors: 0,
+        errorsCut: undefined,
+      });
     });
-    expect(graphqlInfo(p)?.errors).toBe(1);
+
+    it('marks a count it can only bound', () => {
+      // Cut inside the third error: two are complete and a third began.
+      expect(errors('{"errors":[{"message":"a"},{"message":"b"},{"message":"c')).toEqual({
+        errors: 3,
+        errorsCut: true,
+      });
+      // A batch: the first response's errors are complete, the rest are missing.
+      expect(errors('[{"errors":[{"message":"a"}],"data":null},{"data":{"cart":')).toEqual({
+        errors: 1,
+        errorsCut: true,
+      });
+    });
+
+    it('counts nothing when errors do not come first', () => {
+      expect(errors('{"data":{"cart":{"items":[{"id":1}]},"errors":[{"message":"a"}')).toEqual({
+        errors: 0,
+        errorsCut: undefined,
+      });
+    });
+  });
+
+  it('describes exact counts and lower bounds', () => {
+    const text = (errors: number, errorsCut?: boolean) =>
+      graphqlErrorText({ operations: ['GetCart'], errors, errorsCut });
+    expect(text(1)).toBe('1 GraphQL error');
+    expect(text(3)).toBe('3 GraphQL errors');
+    expect(text(1, true)).toBe('1+ GraphQL errors');
   });
 
   it('still names the operation of a request body cut short at capture', () => {
