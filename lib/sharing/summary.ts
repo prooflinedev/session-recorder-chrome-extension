@@ -1,4 +1,5 @@
 import { applyLevel } from '@/lib/export/trimmer';
+import { graphqlErrorText, graphqlOf, operationLabel } from '@/lib/export/graphql';
 import { formatClock, renderReport } from '@/lib/export/markdown';
 import type { AssetMeta, Session, SessionEvent } from '@/lib/session/types';
 import { runProoflineAi, recordedEvidence } from '@/lib/proofline/ai';
@@ -56,6 +57,16 @@ export function summaryEvidence(
   ].join('\n\n').slice(0, SUMMARY_INPUT_LIMIT);
 }
 
+/** Origin and path only: query strings can carry personal data. */
+function diagnosticUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return '[invalid URL]';
+  }
+}
+
 function compactDiagnostics(events: SessionEvent[]): string {
   const groups = new Map<string, { t: number; message: string; count: number }>();
   for (const event of events) {
@@ -67,10 +78,15 @@ function compactDiagnostics(events: SessionEvent[]): string {
     } else if (event.type === 'console' && ['error', 'warn', 'warning'].includes(event.payload.level)) {
       message = event.payload.text;
       count = event.payload.repeat ?? 1;
-    } else if (event.type === 'net-request' && (event.payload.failed || (event.payload.status ?? 0) >= 400)) {
-      let url = event.payload.url;
-      try { const parsed = new URL(url); url = `${parsed.origin}${parsed.pathname}`; } catch { url = '[invalid URL]'; }
-      message = `${event.payload.method} ${url}: ${event.payload.status ?? 'failed'}`;
+    } else if (event.type === 'net-request') {
+      const p = event.payload;
+      const gql = graphqlOf(p);
+      if (p.failed || (p.status ?? 0) >= 400) {
+        message = `${p.method} ${diagnosticUrl(p.url)}: ${p.status ?? 'failed'}`;
+      } else if (gql?.errors) {
+        // A GraphQL error usually answers 200, so the status check misses it.
+        message = `${p.method} ${diagnosticUrl(p.url)} (GraphQL ${operationLabel(gql)}): ${p.status ?? 'no status'} with ${graphqlErrorText(gql.errors)}`;
+      } else continue;
     } else continue;
     // CSP messages often differ only in a generated script hash.
     message = message.replace(/sha(?:256|384|512)-[A-Za-z0-9+/=_-]+/g, '[script hash]').replace(/\s+/g, ' ').trim();

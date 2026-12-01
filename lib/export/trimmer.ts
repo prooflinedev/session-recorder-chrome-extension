@@ -11,6 +11,7 @@
  */
 
 import { isProtected } from '@/lib/session/events';
+import { graphqlInfo, graphqlOf, operationLabel } from '@/lib/export/graphql';
 import { jsonShapeFromText } from '@/lib/export/shape-summary';
 import type {
   AssetMeta,
@@ -62,9 +63,26 @@ const STATIC_RESOURCE_TYPES = new Set([
 /** UTF-8 byte length of a string. */
 const byteLen = (text: string): number => new TextEncoder().encode(text).length;
 
-/** True if a net-request should never be dropped/collapsed (error-ish). */
+/**
+ * True if a net-request should never be dropped/collapsed (error-ish). A
+ * GraphQL error usually arrives with HTTP 200, so its status alone hides it.
+ */
 function isAnomalous(p: NetRequestPayload): boolean {
-  return p.failed === true || (typeof p.status === 'number' && p.status >= 400);
+  return (
+    p.failed === true ||
+    (typeof p.status === 'number' && p.status >= 400) ||
+    (graphqlOf(p)?.errors ?? 0) > 0
+  );
+}
+
+/** `https://api.example.com`, or '' for a URL without an origin. */
+function originOf(url: string): string {
+  try {
+    const origin = new URL(url).origin;
+    return origin === 'null' ? '' : origin;
+  } catch {
+    return '';
+  }
 }
 
 /** Deep clone one event; the standard way each transform avoids mutation. */
@@ -121,6 +139,24 @@ function isNetRequest(
 // ----------------------------------------------------------------------------
 // Transforms
 // ----------------------------------------------------------------------------
+
+/**
+ * Record each GraphQL request's operations and error count (`payload.graphql`)
+ * while its bodies are whole. Later transforms truncate or reduce the bodies,
+ * and collapsing and anomaly checks still need to know both.
+ */
+export function markGraphQL(): Transform {
+  return (events) =>
+    events.map((e) => {
+      const clone = cloneEvent(e);
+      if (isProtected(clone) || !isNetRequest(clone) || clone.payload.graphql) {
+        return clone;
+      }
+      const info = graphqlInfo(clone.payload);
+      if (info) clone.payload.graphql = info;
+      return clone;
+    });
+}
 
 /** Cap inline request/response body text to `maxBytes`. */
 export function truncateBodies(maxBytes: number): Transform {
@@ -182,23 +218,38 @@ function summarizeBody(body: NetBody): void {
 }
 
 /**
- * Group net-requests by `method + normalized-path`. The first request in each
+ * The endpoint a request calls, for collapsing: method, origin and normalized
+ * path, plus the operation for GraphQL, whose operations share one path.
+ * `label` leaves out the origin for the human-readable note.
+ */
+function endpointOf(p: NetRequestPayload): { key: string; label: string } {
+  const gql = graphqlOf(p);
+  const label =
+    `${p.method.toUpperCase()} ${normalizePath(p.url)}` +
+    (gql ? ` (${operationLabel(gql)})` : '');
+  return { key: `${originOf(p.url)} ${label}`, label };
+}
+
+/**
+ * Group net-requests by endpoint (`endpointOf`). The first request in each
  * group is kept verbatim; subsequent normal ones are replaced by a single
  * `net-request` carrying `payload.collapsed`. Anomalous requests (status>=400 /
- * failed) always stay as their own events.
+ * failed / GraphQL errors) always stay as their own events.
  */
 export function collapseRepeatedRequests(): Transform {
   return (events) => {
     // First pass: bucket the indices of collapsible net-requests per group.
     const groupIndices = new Map<string, number[]>();
+    const labels = new Map<string, string>();
     events.forEach((e, i) => {
       if (isProtected(e) || !isNetRequest(e)) return;
-      const key = `${e.payload.method.toUpperCase()} ${normalizePath(
-        e.payload.url,
-      )}`;
+      const { key, label } = endpointOf(e.payload);
       const arr = groupIndices.get(key);
       if (arr) arr.push(i);
-      else groupIndices.set(key, [i]);
+      else {
+        groupIndices.set(key, [i]);
+        labels.set(key, label);
+      }
     });
 
     // For each group, decide which indices to drop and where the marker lands.
@@ -231,7 +282,7 @@ export function collapseRepeatedRequests(): Transform {
       markerAtIndex.set(markerIndex, {
         count: collapsible.length,
         statuses: [...statusSet].sort((a, b) => a - b),
-        note: `${collapsible.length} more ${key} request(s) collapsed`,
+        note: `${collapsible.length} more ${labels.get(key) ?? key} request(s) collapsed`,
       });
     }
 
@@ -563,6 +614,7 @@ export function interactionsToTextOnly(): Transform {
 // Text selections survive L0–L2 (they signal what the user was reading);
 // deselection markers are L0-only; L3 drops selections entirely.
 const L1_TRANSFORMS: Transform[] = [
+  markGraphQL(),
   dropStaticAssets(),
   dropHovers(),
   dropClearedTextSelections(),
