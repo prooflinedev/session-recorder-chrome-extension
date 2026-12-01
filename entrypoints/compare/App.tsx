@@ -116,17 +116,23 @@ function ComparisonDashboard({ data }: { data: ComparisonData }): React.JSX.Elem
 
 function Legend(): React.JSX.Element {
   return (
-    <div className="cmp-legend" aria-label="Table legend">
+    <div className="cmp-legend">
       <span className="cmp-legend__item">
-        <span className="cmp-label--b" aria-hidden="true">B</span>
+        <span className="cmp-label--b" aria-hidden="true">
+          B
+        </span>
         Baseline
       </span>
       <span className="cmp-legend__item">
-        <span className="cmp-label--c" aria-hidden="true">C</span>
+        <span className="cmp-label--c" aria-hidden="true">
+          C
+        </span>
         Comparison
       </span>
       <span className="cmp-legend__item">
-        <span className="cmp-legend__delta" aria-hidden="true">Δ</span>
+        <span className="cmp-legend__delta" aria-hidden="true">
+          Δ
+        </span>
         Difference (C − B)
       </span>
     </div>
