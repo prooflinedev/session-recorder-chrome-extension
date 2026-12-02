@@ -42,7 +42,7 @@ describe('ConsoleCapturer', () => {
     const p = e.payload as import('@/lib/session/types').ConsolePayload;
     expect(p.level).toBe('warn');
     expect(p.text).toBe('hi 3');
-    expect(p.source).toBe('https://x/app.js:40');
+    expect(p.source).toBe('https://x/app.js:41');
     expect(e.tabId).toBe(1);
   });
 
@@ -100,7 +100,39 @@ describe('ConsoleCapturer', () => {
     const p = e.payload as import('@/lib/session/types').ErrorPayload;
     expect(p.origin).toBe('exception');
     expect(p.message).toBe('TypeError: boom');
-    expect(p.stack).toContain('at foo (https://x/app.js:5:9)');
+    expect(p.stack).toContain('at foo (https://x/app.js:6:10)');
+  });
+
+  it('reports CDP 0-based frame positions as 1-based, like DevTools and Error.stack', () => {
+    cap.handle(2, 'Runtime.exceptionThrown', {
+      exceptionDetails: {
+        exception: { type: 'object', subtype: 'error', description: 'TypeError: boom' },
+        stackTrace: {
+          callFrames: [
+            { functionName: 'n', url: 'https://x/app.min.js', lineNumber: 0, columnNumber: 74 },
+            { functionName: 'r', url: 'https://x/app.min.js', lineNumber: 0 },
+            { functionName: '', url: 'https://x/app.min.js' },
+          ],
+        },
+      },
+    });
+    const p = emitted[0]!.payload as import('@/lib/session/types').ErrorPayload;
+    expect(p.stack).toBe([
+      '    at n (https://x/app.min.js:1:75)',
+      '    at r (https://x/app.min.js:1)',
+      '    at <anonymous> (https://x/app.min.js)',
+    ].join('\n'));
+  });
+
+  it('keeps console source as a 1-based url:line without the column', () => {
+    cap.handle(1, 'Runtime.consoleAPICalled', {
+      type: 'error',
+      args: [{ type: 'string', value: 'stale price' }],
+      stackTrace: { callFrames: [{ url: 'https://x/app.min.js', lineNumber: 0, columnNumber: 246 }] },
+    });
+    vi.advanceTimersByTime(1000);
+    const p = emitted[0]!.payload as import('@/lib/session/types').ConsolePayload;
+    expect(p.source).toBe('https://x/app.min.js:1');
   });
 
   it('flushes pending console before an exception (ordering)', () => {
@@ -182,6 +214,6 @@ describe('ConsoleCapturer', () => {
     expect(JSON.stringify(emitted)).not.toContain('token=secret');
     expect(JSON.stringify(emitted)).toContain('token=«redacted»');
     expect((emitted[0]!.payload as import('@/lib/session/types').ConsolePayload).source)
-      .toBe('https://api.example.test/data?token=«redacted»:12');
+      .toBe('https://api.example.test/data?token=«redacted»:13');
   });
 });
