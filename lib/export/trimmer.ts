@@ -421,6 +421,8 @@ export function dedupConsole(): Transform {
       if (e.type === 'console' && !isProtected(e)) {
         if (
           pending &&
+          pending.tabId === e.tabId &&
+          pending.payload.source === e.payload.source &&
           pending.payload.level === e.payload.level &&
           pending.payload.text === e.payload.text
         ) {
