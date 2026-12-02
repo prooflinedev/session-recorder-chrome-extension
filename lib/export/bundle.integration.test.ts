@@ -86,7 +86,7 @@ describe('export pipeline (integration)', () => {
     expectRedacted(JSON.stringify(events));
     expect(JSON.stringify(events)).toContain('blocked by CORS policy');
     expect(events[0]!.payload).toMatchObject({
-      stack: '    at load (https://api.example.test/data?token=«redacted»&ticket=«redacted»&page=2:5:9)',
+      stack: '    at load (https://api.example.test/data?token=«redacted»&ticket=«redacted»&page=2:6:10)',
     });
     expectRedacted(summaryEvidence(fixture.session, events, []));
     for (const level of ['L0', 'L1', 'L2', 'L3'] as VerbosityLevel[]) {

@@ -327,11 +327,15 @@ export interface ConsolePayload {
   repeat?: number;
   stack?: string;
   source?: string; // url:line
+  /** Frames of a stack in `text`, resolved through source maps at stop. */
+  sourceStack?: string;
 }
 
 export interface ErrorPayload {
   message: string;
   stack?: string;
+  /** `stack` resolved through source maps at stop; absent when no map applied. */
+  sourceStack?: string;
   origin: 'exception' | 'console' | 'network' | 'log';
   linkedRequestId?: string;
   /** Consecutive-duplicate collapse count (set by the trimmer). */
