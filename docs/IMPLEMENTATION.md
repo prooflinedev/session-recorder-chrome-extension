@@ -96,6 +96,8 @@ on Network.loadingFinished(e):
     recordEvent(event); delete pending[...]
 on Network.loadingFailed(e):
     record as net-request with failure reason (high importance)
+    # NDJSON/SSE: bytes streamed since responseReceived become a partial body
+    #   (complete records only when redacting; see event-schema.md)
 ```
 
 - websockets: `webSocketCreated`, `FrameSent`, and `FrameReceived` produce one `net-request` event per socket with an appended frame log (frames capped)

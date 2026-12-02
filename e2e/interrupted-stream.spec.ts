@@ -64,6 +64,8 @@ for (const [format, fixture] of Object.entries(fixtures)) {
         await dispatch(background, { kind: 'session/stop' });
         const report = await context.newPage();
         await report.goto(extUrl(extensionId, 'report.html?session=' + sessionId + '&level=L0'));
+        // The report page labels the body as partial, like report.md and the HAR.
+        await expect(report.locator('.r-net__note', { hasText: 'Partial response body' })).toBeVisible();
         // Use the normal export button and read its blob before handing it to the OS.
         await report.evaluate(() => {
           chrome.downloads.download = async ({ url }) => {
