@@ -12,6 +12,7 @@
  * are cloned before sorting), no global mutable state.
  */
 
+import { partialBodyNote } from './partial-body';
 import { isDictatedSpeech } from '@/lib/session/events';
 import type {
   AnnotationShape,
@@ -519,7 +520,7 @@ function renderBody(
   lines: string[],
 ): void {
   if (!body) return;
-  if (body.partial) lines.push('- Partial response body (interrupted transfer)');
+  if (body.partial) lines.push('- ' + partialBodyNote(body));
   if (!body.present) {
     lines.push(`- ${label}: _(body not captured)_`);
     return;

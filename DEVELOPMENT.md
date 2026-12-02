@@ -48,6 +48,12 @@ pnpm exec playwright test e2e/proofline.spec.ts
 
 Personal credentials belong in the extension settings. Local `.env*` and `local.env` files are ignored; do not commit keys or embed them in the browser bundle. Managed credentials belong on the Proofline server. The extension stores only its expiring, workspace-scoped connection token.
 
+To replay interrupted network capture in isolation, run `pnpm build` followed by
+`pnpm exec playwright test e2e/interrupted-stream.spec.ts`. The test serves the
+same interrupted bytes twice per format. It checks full ZIP and storage redaction
+with default and custom keys, then compares the decoded unredacted export against
+the original bytes. It needs no service credentials.
+
 ## Code map
 
 | Path | Responsibility |

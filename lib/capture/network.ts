@@ -64,6 +64,7 @@ interface PartialRequest {
   /** CDP monotonic timestamp (seconds) of request start, for duration calc. */
   startMonotonic?: number;
   stream?: InterruptedStream;
+  streamUnavailable?: boolean;
   websocket?: boolean;
   wsFrames?: WsFrame[];
   hasExtraInfo?: boolean;
@@ -101,6 +102,9 @@ function applyResponse(p: PartialRequest, response: Record<string, unknown>): vo
 const WS_FRAME_TEXT_CAP = 2 * 1024;
 /** Max WebSocket frames retained per socket. */
 const WS_FRAME_CAP = 100;
+// Bound transient buffering independently of potentially many long-lived tabs/feeds.
+const MAX_STREAMS = 8;
+const MAX_STREAM_PREFIX_BYTES = 1024 * 1024;
 
 export class NetworkCapturer {
   private readonly pending = new Map<string, PartialRequest>();
@@ -255,12 +259,16 @@ export class NetworkCapturer {
     const response = asRecord(params.response);
     if (response) applyResponse(p, response);
     const mime = p.mime?.split(';')[0]?.trim().toLowerCase();
-    const limit = Math.min(1024 * 1024, this.deps.getSettings().inlineBodyCapBytes);
-    if (!p.stream && limit > 0 && this.streaming.size < 8 &&
-        (mime === 'application/x-ndjson' || mime === 'text/event-stream')) {
-      this.streaming.add(p);
-      p.stream = new InterruptedStream(mime, limit,
-        this.deps.send(tabId, 'Network.streamResourceContent', { requestId }));
+    if (!p.stream && (mime === 'application/x-ndjson' || mime === 'text/event-stream')) {
+      const limit = Math.min(MAX_STREAM_PREFIX_BYTES, this.deps.getSettings().inlineBodyCapBytes);
+      if (limit > 0 && this.streaming.size < MAX_STREAMS) {
+        this.streaming.add(p);
+        p.stream = new InterruptedStream(
+          mime, limit, this.deps.send(tabId, 'Network.streamResourceContent', { requestId }),
+        );
+      } else {
+        p.streamUnavailable = true;
+      }
     }
     const type = asString(params.type);
     if (type) p.resourceType = type;
@@ -342,10 +350,18 @@ export class NetworkCapturer {
     this.pending.delete(requestId);
     const failureReason = asString(params.errorText);
     const generation = this.generation;
-    const responseBody = p.stream ? await p.stream.body(this.deps.getSettings()).catch(() => undefined) : undefined;
+    let responseBody: NetBody | undefined;
+    if (p.stream || p.streamUnavailable) {
+      const unavailable: NetBody = { present: false, partial: true, mime: p.mime };
+      responseBody = p.stream
+        ? await p.stream.body(this.deps.getSettings()).catch(() => unavailable)
+        : unavailable;
+    }
     this.streaming.delete(p);
     delete p.stream;
-    if (generation === this.generation) this.completeHttp(tabId, p, { failed: true, failureReason, responseBody });
+    if (generation === this.generation) {
+      this.completeHttp(tabId, p, { failed: true, failureReason, responseBody });
+    }
   }
 
   private httpChain(requestId: string): HttpChain {
