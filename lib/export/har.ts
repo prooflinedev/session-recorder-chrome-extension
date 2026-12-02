@@ -3,6 +3,7 @@
  * `session.json`, so it never shows more than the rest of the zip.
  */
 
+import { partialBodyNote } from './partial-body';
 import { version } from '@/package.json';
 import type {
   NetBody,
@@ -71,6 +72,12 @@ function entry(session: Session, t: number, p: NetRequestPayload): object {
         ...(response && { text: response.text }),
         ...(response?.base64 && { encoding: 'base64' }),
         ...(response?.partial && { comment: PARTIAL }),
+        ...(p.responseBody?.partial && {
+          _partial: true,
+          comment: partialBodyNote(p.responseBody),
+          ...(p.responseBody.streamOmissions && { _streamOmissions: p.responseBody.streamOmissions }),
+          ...(p.responseBody.truncated && { _truncated: true }),
+        }),
       },
       redirectURL: header(p.responseHeaders, 'location') ?? '',
       headersSize: -1,
