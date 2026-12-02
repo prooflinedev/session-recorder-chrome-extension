@@ -42,6 +42,7 @@ const titleEl = document.getElementById('bar-title') as HTMLElement;
 const metaEl = document.getElementById('bar-meta') as HTMLElement;
 const levelsEl = document.getElementById('bar-levels') as HTMLElement;
 const downloadBtn = document.getElementById('download') as HTMLButtonElement;
+const exportStatus = document.getElementById('export-status') as HTMLElement;
 
 // Start at Standard — the same default as the side panel's export chooser, so
 // the two surfaces agree the moment a session stops. Selections sync both ways
@@ -524,27 +525,60 @@ function descOf(e: SessionEvent): string {
 
 // ---- download + live level sync -------------------------------------------
 
+let exportController: AbortController | undefined;
+
 downloadBtn.addEventListener('click', async () => {
-  if (!sessionId) return;
-  downloadBtn.disabled = true;
+  if (!sessionId || downloadBtn.getAttribute('aria-disabled') === 'true') return;
+  if (exportController) {
+    exportController.abort();
+    downloadBtn.setAttribute('aria-disabled', 'true');
+    downloadBtn.textContent = 'Cancelling…';
+    return;
+  }
+  const controller = new AbortController();
+  exportController = controller;
+  const { signal } = controller;
+  const exportLevel = level;
   const label = downloadBtn.textContent;
-  downloadBtn.textContent = 'Preparing…';
+  downloadBtn.textContent = 'Cancel export';
+  downloadBtn.dataset.preparing = '';
+  exportStatus.textContent = 'Preparing ZIP…';
   try {
     const [session, events, assets] = await Promise.all([
       getSession(sessionId),
       getEvents(sessionId),
       getAssets(sessionId),
     ]);
-    if (!session) return;
-    const files = await buildBundle({ session, events, assets, level });
+    signal.throwIfAborted();
+    if (!session) {
+      exportStatus.textContent = 'Recording no longer available.';
+      return;
+    }
+    const files = await buildBundle({ session, events, assets, level: exportLevel, signal });
     const folder = sessionFolderName(session);
-    const bytes = await zipFiles(files, folder);
+    const bytes = await zipFiles(files, folder, signal);
+    signal.throwIfAborted();
+
+    // Once Chrome owns the download, its own download controls handle cancellation.
+    downloadBtn.setAttribute('aria-disabled', 'true');
+    downloadBtn.textContent = 'Starting download…';
+    delete downloadBtn.dataset.preparing;
+    exportStatus.textContent = '';
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
-    await chrome.downloads.download({ url, filename: `${folder}.zip` });
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    try {
+      await chrome.downloads.download({ url, filename: `${folder}.zip` });
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      throw error;
+    }
+  } catch {
+    exportStatus.textContent = signal.aborted ? '' : 'ZIP export failed. Try again.';
   } finally {
-    downloadBtn.disabled = false;
+    exportController = undefined;
+    downloadBtn.removeAttribute('aria-disabled');
     downloadBtn.textContent = label;
+    delete downloadBtn.dataset.preparing;
   }
 });
 
