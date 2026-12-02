@@ -135,4 +135,55 @@ for (const [format, fixture] of Object.entries(fixtures)) {
       }
     });
   }
+
+  // Streaming is enabled at responseReceived for every NDJSON/SSE response.
+  // A response that completes must still go through the ordinary body path.
+  test(`completed ${format} keeps the ordinary body`, async ({ context, background }) => {
+    const wire = Buffer.from(format === 'sse' ? `data: ${json}\n\ndata: {"n":2}\n\n` : `${json}\n{"n":2}\n`);
+    const server = createServer((req, res) => {
+      if (req.url !== '/stream') {
+        res.setHeader('content-type', 'text/html');
+        res.end('<title>Completed stream</title>');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': fixture.mime });
+      res.write(wire.subarray(0, 10));
+      setTimeout(() => res.end(wire.subarray(10)), 100);
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+      const page = await context.newPage();
+      await page.goto(origin);
+      const tabId = await tabIdForUrl(background, origin);
+      const started = await dispatch<{ ok: boolean; session: { id: string } }>(background, {
+        kind: 'session/start', tabId, settings: { redactionEnabled: false },
+      });
+      expect(started.ok).toBe(true);
+      const sessionId = started.session.id;
+      await page.evaluate(async () => { await (await fetch('/stream')).arrayBuffer(); });
+      const url = origin + '/stream';
+      let event: SessionEvent | undefined;
+      await expect.poll(async () => {
+        const { events } = await dispatch<{ events: SessionEvent[] }>(background, { kind: 'events/get', sessionId });
+        event = events.find(e => e.type === 'net-request' && e.payload.url === url);
+        return !!event;
+      }).toBe(true);
+      await dispatch(background, { kind: 'session/stop' });
+      if (event?.type !== 'net-request') throw Error('Missing stream');
+      expect(event.payload.failed).toBeFalsy();
+      const body = event.payload.responseBody!;
+      expect(body.present).toBe(true);
+      expect(body.partial).toBeUndefined();
+      expect(body.streamOmissions).toBeUndefined();
+      // SSE bodies are currently shown as a binary marker; how they are
+      // represented belongs to the ordinary path, so only NDJSON is compared.
+      if (format === 'ndjson') {
+        expect(Buffer.from(body.text!, body.base64 ? 'base64' : 'utf8')).toEqual(wire);
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
 }
