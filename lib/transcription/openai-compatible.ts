@@ -1,19 +1,22 @@
 /**
  * OpenAI-compatible speech-to-text provider.
  *
- * POSTs the audio as multipart/form-data to `${baseUrl}/audio/transcriptions`
- * (Whisper-style API) and parses the `verbose_json` response, including
- * per-word / per-segment timings when the server returns them.
+ * POSTs the audio as multipart/form-data to `${baseUrl}/audio/transcriptions`.
+ * Whisper models request `verbose_json` for word/segment timings; `gpt-4o-*`
+ * transcription models use `json` (since they reject `verbose_json`).
  */
 
-import type {
-  TranscriptionConfig,
-  TranscriptionProvider,
-  TranscriptionResult,
+import {
+  audioFileMeta,
+  type TranscriptionConfig,
+  type TranscriptionProvider,
+  type TranscriptionResult,
 } from './provider';
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
-const DEFAULT_MODEL = 'whisper-1';
+const DEFAULT_MODEL = 'gpt-4o-transcribe';
+
+type OpenAiResponseFormat = 'json' | 'verbose_json';
 
 interface OpenAiWord {
   word?: unknown;
@@ -31,29 +34,79 @@ interface OpenAiResponse {
   segments?: unknown;
 }
 
+function supportsVerboseJson(model: string): boolean {
+  return /whisper/i.test(model);
+}
+
+async function postTranscription(
+  url: string,
+  apiKey: string,
+  audio: Blob,
+  filename: string,
+  model: string,
+  responseFormat: OpenAiResponseFormat,
+  language?: string,
+): Promise<Response> {
+  const form = new FormData();
+  form.append('file', audio, filename);
+  form.append('model', model);
+  form.append('response_format', responseFormat);
+  if (language) form.append('language', language);
+
+  return fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+  });
+}
+
 export class OpenAiCompatibleProvider implements TranscriptionProvider {
   async transcribe(
     audio: Blob,
     config: TranscriptionConfig,
   ): Promise<TranscriptionResult> {
-    const baseUrl = (config.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
+    const baseUrl = (config.baseUrl?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, '');
     const url = `${baseUrl}/audio/transcriptions`;
+    const model = config.model?.trim() || DEFAULT_MODEL;
+    const language = config.language?.trim() || undefined;
+    const { filename } = audioFileMeta(audio);
 
-    const form = new FormData();
-    form.append('file', audio, 'audio.webm');
-    form.append('model', config.model || DEFAULT_MODEL);
-    form.append('response_format', 'verbose_json');
-    if (config.language) form.append('language', config.language);
-
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${config.apiKey}` },
-      body: form,
-    });
+    const initialFormat: OpenAiResponseFormat = supportsVerboseJson(model)
+      ? 'verbose_json'
+      : 'json';
+    let res = await postTranscription(
+      url,
+      config.apiKey,
+      audio,
+      filename,
+      model,
+      initialFormat,
+      language,
+    );
 
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      throw new Error(`openai STT failed: ${res.status} ${body}`);
+      if (
+        initialFormat === 'verbose_json' &&
+        res.status === 400 &&
+        /response_format|verbose_json/i.test(body)
+      ) {
+        res = await postTranscription(
+          url,
+          config.apiKey,
+          audio,
+          filename,
+          model,
+          'json',
+          language,
+        );
+        if (!res.ok) {
+          const retryBody = await res.text().catch(() => '');
+          throw new Error(`openai STT failed: ${res.status} ${retryBody}`);
+        }
+      } else {
+        throw new Error(`openai STT failed: ${res.status} ${body}`);
+      }
     }
 
     const json = (await res.json()) as OpenAiResponse;
