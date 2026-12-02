@@ -349,6 +349,7 @@ function renderEvent(
       lines.push('```');
       lines.push(p.text);
       lines.push('```');
+      pushSourceStack(p.sourceStack, lines);
       break;
     }
     case 'error': {
@@ -361,6 +362,7 @@ function renderEvent(
         lines.push(p.stack);
         lines.push('```');
       }
+      pushSourceStack(p.sourceStack, lines);
       lines.push('');
       break;
     }
@@ -694,6 +696,15 @@ function tabSuffix(tabId: number | undefined): string {
 
 function titlePart(title: string | undefined): string {
   return title ? ` — ${escapeInline(oneLine(title))}` : '';
+}
+
+/** The stack resolved through source maps, after the recorded one it explains. */
+function pushSourceStack(sourceStack: string | undefined, lines: string[]): void {
+  if (!sourceStack) return;
+  lines.push('Source-mapped stack:');
+  lines.push('```');
+  lines.push(sourceStack);
+  lines.push('```');
 }
 
 function fenceLang(mime: string | undefined): string {
