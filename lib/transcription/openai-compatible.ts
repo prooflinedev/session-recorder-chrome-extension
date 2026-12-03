@@ -37,6 +37,10 @@ interface OpenAiResponse {
   segments?: unknown;
 }
 
+export function normalizeOpenAiBaseUrl(baseUrl?: string): string {
+  return (baseUrl?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, '');
+}
+
 function isOfficialOpenAiBase(baseUrl: string): boolean {
   try {
     return new URL(baseUrl).origin === 'https://api.openai.com';
@@ -45,8 +49,8 @@ function isOfficialOpenAiBase(baseUrl: string): boolean {
   }
 }
 
-function defaultModelForBase(baseUrl: string): string {
-  return isOfficialOpenAiBase(baseUrl)
+export function defaultOpenAiModel(baseUrl?: string): string {
+  return isOfficialOpenAiBase(normalizeOpenAiBaseUrl(baseUrl))
     ? DEFAULT_OPENAI_MODEL
     : DEFAULT_COMPATIBLE_MODEL;
 }
@@ -57,7 +61,7 @@ function supportsVerboseJson(model: string, baseUrl: string): boolean {
 }
 
 function isUnsupportedVerboseJsonError(status: number, body: string): boolean {
-  if (status !== 400) return false;
+  if (status !== 400 && status !== 422) return false;
   let text = body;
   try {
     const parsed = JSON.parse(body) as {
@@ -74,15 +78,16 @@ function isUnsupportedVerboseJsonError(status: number, body: string): boolean {
     /* non-JSON body: inspect raw error text */
   }
   return (
-    /(?:response_format(?:\s+['"]?verbose_json['"]?)?|['"]?verbose_json['"]?)\s+is\s+(?:not compatible|not supported|unsupported)/i.test(
+    /(?:response_format(?:\s+['"]?verbose_json['"]?)?|['"]?verbose_json['"]?)\s+is\s+(?:not compatible|not supported|unsupported|not allowed|not one of)/i.test(
       text,
     ) ||
     /(?:unsupported|unknown|unrecognized)\s+(?:response_format|format\s+['"]?verbose_json['"]?)/i.test(
       text,
     ) ||
-    /response_format[^.\n]{0,40}\b(?:must be|only supports|supported values)\b/i.test(
+    /response_format(?:\s+['"]?verbose_json['"]?)?(?:\s*:\s*|\s+)(?:must be|only supports|supported values)\b/i.test(
       text,
-    )
+    ) ||
+    /supported values\s+(?:for|of)\s+response_format\b/i.test(text)
   );
 }
 
@@ -113,9 +118,9 @@ export class OpenAiCompatibleProvider implements TranscriptionProvider {
     audio: Blob,
     config: TranscriptionConfig,
   ): Promise<TranscriptionResult> {
-    const baseUrl = (config.baseUrl?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, '');
+    const baseUrl = normalizeOpenAiBaseUrl(config.baseUrl);
     const url = `${baseUrl}/audio/transcriptions`;
-    const model = config.model?.trim() || defaultModelForBase(baseUrl);
+    const model = config.model?.trim() || defaultOpenAiModel(baseUrl);
     const language = config.language?.trim() || undefined;
     const { filename } = audioFileMeta(audio);
 

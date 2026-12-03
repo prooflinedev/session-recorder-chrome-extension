@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { silentWavBlob } from '@/entrypoints/sidepanel/components/settings-utils';
-import { PROVIDERS, providerMeta, transcribe } from './index';
+import {
+  defaultTranscriptionModel,
+  PROVIDERS,
+  providerMeta,
+  transcribe,
+} from './index';
 
 describe('transcribe integration with Settings defaults and Test WAV blob', () => {
   beforeEach(() => {
@@ -78,5 +83,19 @@ describe('transcribe integration with Settings defaults and Test WAV blob', () =
     const elFile = (elInit.body as FormData).get('file') as File;
     expect(elFile.name).toBe('audio.wav');
     expect(new Uint8Array(await elFile.arrayBuffer())).toEqual(expectedBytes);
+  });
+
+  it('resolves UI defaultModel placeholders for official OpenAI vs custom endpoints', () => {
+    expect(defaultTranscriptionModel('openai', '')).toBe('gpt-4o-transcribe');
+    expect(defaultTranscriptionModel('openai', 'https://api.openai.com/v1')).toBe(
+      'gpt-4o-transcribe',
+    );
+    expect(defaultTranscriptionModel('openai', 'http://localhost:8000/v1')).toBe(
+      'whisper-1',
+    );
+    expect(defaultTranscriptionModel('deepgram', 'https://dg.example.com/v1/listen')).toBe(
+      'nova-3',
+    );
+    expect(defaultTranscriptionModel('elevenlabs')).toBe('scribe_v2');
   });
 });

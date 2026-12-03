@@ -24,7 +24,13 @@ describe('elevenlabs', () => {
 
     const result = await new ElevenLabsProvider().transcribe(
       new Blob(['wav-fixture-bytes'], { type: 'audio/wav' }),
-      { ...cfg, model: '  ', baseUrl: '  ', language: ' en ' },
+      {
+        ...cfg,
+        model: '  ',
+        baseUrl: '  ',
+        language: ' en ',
+        keyterms: ['Proofline'],
+      },
     );
 
     expect(result).toEqual({
@@ -41,12 +47,13 @@ describe('elevenlabs', () => {
     const form = init.body as FormData;
     expect(form.get('model_id')).toBe('scribe_v2');
     expect(form.get('language_code')).toBe('en');
+    expect(form.getAll('keyterms')).toEqual(['Proofline']);
     const file = form.get('file') as File;
     expect(file.name).toBe('audio.wav');
     expect(await file.text()).toBe('wav-fixture-bytes');
   });
 
-  it('trims custom baseUrl and sends keyterms only for scribe_v2 models', async () => {
+  it('trims custom baseUrl, ignores blank language, and sends keyterms only for scribe_v2 models', async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
       Response.json({ text: 'ok' }),
     );
@@ -58,6 +65,7 @@ describe('elevenlabs', () => {
         ...cfg,
         baseUrl: '  https://stt.elevenlabs.example/v1/speech-to-text  ',
         model: ' scribe_v2 ',
+        language: '   ',
         keyterms: ['Proofline', 'Checkout'],
       },
     );
@@ -66,6 +74,7 @@ describe('elevenlabs', () => {
     );
     const v2Form = fetchMock.mock.calls[0]![1]!.body as FormData;
     expect(v2Form.get('model_id')).toBe('scribe_v2');
+    expect(v2Form.get('language_code')).toBeNull();
     expect(v2Form.getAll('keyterms')).toEqual(['Proofline', 'Checkout']);
     const v2File = v2Form.get('file') as File;
     expect(v2File.name).toBe('audio.webm');

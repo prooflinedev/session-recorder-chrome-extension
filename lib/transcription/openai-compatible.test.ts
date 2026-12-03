@@ -186,6 +186,47 @@ describe('openai-compatible', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('falls back once on HTTP 422 message rejection without error.param and surfaces retry errors', async () => {
+    const retryOkMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const format = (init?.body as FormData).get('response_format');
+      if (format === 'verbose_json') {
+        return new Response(
+          JSON.stringify({
+            error: { message: "response_format 'verbose_json' is not supported" },
+          }),
+          { status: 422 },
+        );
+      }
+      expect(format).toBe('json');
+      return Response.json({ text: 'Recovered 422' });
+    });
+    vi.stubGlobal('fetch', retryOkMock);
+
+    const recovered = await new OpenAiCompatibleProvider().transcribe(
+      new Blob(['wav-422'], { type: 'audio/wav' }),
+      { ...baseCfg, baseUrl: 'https://stt.example.com/v1', model: 'whisper-1' },
+    );
+    expect(recovered).toEqual({ text: 'Recovered 422' });
+    expect(retryOkMock).toHaveBeenCalledTimes(2);
+
+    const retryFailMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const format = (init?.body as FormData).get('response_format');
+      if (format === 'verbose_json') {
+        return new Response('unsupported response_format', { status: 422 });
+      }
+      return new Response('Upstream error', { status: 500 });
+    });
+    vi.stubGlobal('fetch', retryFailMock);
+
+    await expect(
+      new OpenAiCompatibleProvider().transcribe(
+        new Blob(['wav-fail'], { type: 'audio/wav' }),
+        { ...baseCfg, baseUrl: 'https://stt.example.com/v1', model: 'whisper-1' },
+      ),
+    ).rejects.toThrow('openai STT failed: 500 Upstream error');
+    expect(retryFailMock).toHaveBeenCalledTimes(2);
+  });
+
   it('requests verbose_json for custom aliases on custom compatible endpoints', async () => {
     const fetchMock = vi.fn(async () =>
       Response.json({
@@ -217,6 +258,7 @@ describe('openai-compatible', () => {
       },
     }),
     "Invalid language 'zz' for response_format=verbose_json",
+    'Invalid request for response_format=verbose_json: language must be ISO-639-1',
     JSON.stringify({ error: { message: 'Invalid audio file' } }),
   ])('does not retry unrelated 400 error: %s', async (errorBody) => {
     const fetchMock = vi.fn(async () => new Response(errorBody, { status: 400 }));

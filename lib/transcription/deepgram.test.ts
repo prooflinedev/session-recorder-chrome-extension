@@ -44,4 +44,29 @@ describe('deepgram', () => {
     expect(new URL(url).searchParams.get('language')).toBe('multi');
     expect((init.headers as Record<string, string>)['Content-Type']).toBe(expectedType);
   });
+
+  it('trims custom baseUrl, model, and language and preserves uploaded audio bytes', async () => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ results: { channels: [] } })),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await new DeepgramProvider().transcribe(
+      new Blob(['dg-custom-bytes'], { type: 'audio/wav' }),
+      {
+        ...cfg,
+        baseUrl: '  https://dg.example.com/v1/listen  ',
+        model: ' whisper-2 ',
+        language: ' fr ',
+      },
+    );
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(`${parsed.origin}${parsed.pathname}`).toBe('https://dg.example.com/v1/listen');
+    expect(parsed.searchParams.get('model')).toBe('whisper-2');
+    expect(parsed.searchParams.get('language')).toBe('fr');
+    expect((init.headers as Record<string, string>)['Content-Type']).toBe('audio/wav');
+    expect(await (init.body as Blob).text()).toBe('dg-custom-bytes');
+  });
 });
