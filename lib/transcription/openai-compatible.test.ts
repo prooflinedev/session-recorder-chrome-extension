@@ -117,30 +117,89 @@ describe('openai-compatible', () => {
   });
 
   it('falls back to json once if a whisper-named endpoint rejects verbose_json', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const format = form.get('response_format');
+      expect(form.get('model')).toBe('custom-whisper-proxy');
+      expect(form.get('language')).toBe('fr');
+      expect((form.get('file') as File).name).toBe('audio.wav');
+      expect((init?.headers as Record<string, string>).Authorization).toBe(
+        'Bearer sk-test-key',
+      );
+      if (format === 'verbose_json') {
+        return new Response(
           JSON.stringify({
             error: {
+              param: 'response_format',
               message: "response_format 'verbose_json' is not supported",
             },
           }),
           { status: 400 },
-        ),
-      )
-      .mockResolvedValueOnce(Response.json({ text: 'Fallback worked' }));
+        );
+      }
+      expect(format).toBe('json');
+      return Response.json({ text: 'Fallback worked' });
+    });
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await new OpenAiCompatibleProvider().transcribe(
       new Blob(['audio'], { type: 'audio/wav' }),
-      { ...baseCfg, model: 'custom-whisper-proxy' },
+      {
+        ...baseCfg,
+        baseUrl: 'https://stt.example.com/v1',
+        model: 'custom-whisper-proxy',
+        language: 'fr',
+      },
     );
 
     expect(result).toEqual({ text: 'Fallback worked' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('requests verbose_json for non-Whisper aliases on custom compatible endpoints', async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        text: 'Local server',
+        words: [{ word: 'Local', start: 0.2 }],
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await new OpenAiCompatibleProvider().transcribe(
+      new Blob(['audio'], { type: 'audio/webm' }),
+      { ...baseCfg, baseUrl: 'http://localhost:8000/v1', model: 'large-v3' },
+    );
+
     expect(uploadedForm(0, fetchMock).get('response_format')).toBe('verbose_json');
-    expect(uploadedForm(1, fetchMock).get('response_format')).toBe('json');
+    expect(result).toEqual({
+      text: 'Local server',
+      words: [{ word: 'Local', t: 0.2 }],
+    });
+  });
+
+  it('does not retry when a 400 rejects another parameter even if response_format is echoed', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              param: 'language',
+              message: "Invalid language 'zz' for response_format=verbose_json",
+            },
+          }),
+          { status: 400 },
+        ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      new OpenAiCompatibleProvider().transcribe(new Blob(['bad']), {
+        ...baseCfg,
+        model: 'whisper-1',
+        language: 'zz',
+      }),
+    ).rejects.toThrow('openai STT failed: 400');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('does not retry unrelated 400 errors', async () => {
@@ -170,6 +229,8 @@ describe('openai-compatible', () => {
     ['audio/m4a', 'audio.m4a'],
     ['audio/mpeg', 'audio.mp3'],
     ['audio/flac', 'audio.flac'],
+    ['constructor', 'audio.webm'],
+    ['toString', 'audio.webm'],
     ['', 'audio.webm'],
   ])('maps blob MIME %j to filename %s', async (mime, expectedName) => {
     const fetchMock = vi.fn(async () => Response.json({ text: '' }));

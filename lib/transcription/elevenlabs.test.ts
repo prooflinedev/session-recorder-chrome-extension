@@ -44,6 +44,39 @@ describe('elevenlabs', () => {
     expect((form.get('file') as File).name).toBe('audio.wav');
   });
 
+  it('sends keyterms for explicit scribe_v2 models and omits them for scribe_v1', async () => {
+    const fetchMock = vi.fn(
+      async (_url: string, _init?: RequestInit) => Response.json({ text: 'ok' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await new ElevenLabsProvider().transcribe(
+      new Blob(['audio'], { type: 'audio/webm;codecs=opus' }),
+      {
+        ...cfg,
+        model: ' scribe_v2 ',
+        keyterms: ['Proofline', 'Checkout'],
+      },
+    );
+    const v2Form = fetchMock.mock.calls[0]![1]!.body as FormData;
+    expect(v2Form.get('model_id')).toBe('scribe_v2');
+    expect(v2Form.getAll('keyterms')).toEqual(['Proofline', 'Checkout']);
+    expect((v2Form.get('file') as File).name).toBe('audio.webm');
+
+    await new ElevenLabsProvider().transcribe(
+      new Blob(['audio'], { type: 'audio/wav' }),
+      {
+        ...cfg,
+        model: 'scribe_v1',
+        keyterms: ['Proofline'],
+      },
+    );
+    const v1Form = fetchMock.mock.calls[1]![1]!.body as FormData;
+    expect(v1Form.get('model_id')).toBe('scribe_v1');
+    expect(v1Form.getAll('keyterms')).toEqual([]);
+    expect((v1Form.get('file') as File).name).toBe('audio.wav');
+  });
+
   it('surfaces HTTP failures cleanly', async () => {
     vi.stubGlobal(
       'fetch',

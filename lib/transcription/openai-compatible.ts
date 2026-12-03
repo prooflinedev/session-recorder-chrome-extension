@@ -2,8 +2,10 @@
  * OpenAI-compatible speech-to-text provider.
  *
  * POSTs the audio as multipart/form-data to `${baseUrl}/audio/transcriptions`.
- * Whisper models request `verbose_json` for word/segment timings; `gpt-4o-*`
- * transcription models use `json` (since they reject `verbose_json`).
+ * Official OpenAI `gpt-4o-*` / non-Whisper models use `json` directly (since
+ * they reject `verbose_json`); Whisper models and custom OpenAI-compatible
+ * endpoints request `verbose_json` for timestamps and fall back to `json` if
+ * the server rejects `response_format=verbose_json`.
  */
 
 import {
@@ -34,8 +36,47 @@ interface OpenAiResponse {
   segments?: unknown;
 }
 
-function supportsVerboseJson(model: string): boolean {
-  return /whisper/i.test(model);
+function isOfficialOpenAiBase(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).origin === 'https://api.openai.com';
+  } catch {
+    return baseUrl === DEFAULT_BASE_URL;
+  }
+}
+
+function supportsVerboseJson(model: string, baseUrl: string): boolean {
+  if (/gpt-.*transcribe/i.test(model)) return false;
+  if (isOfficialOpenAiBase(baseUrl)) return /whisper/i.test(model);
+  // Custom OpenAI-compatible servers may use arbitrary aliases (e.g. `large-v3`)
+  // that still support `verbose_json` word/segment timings.
+  return true;
+}
+
+function isUnsupportedVerboseJsonError(status: number, body: string): boolean {
+  if (status !== 400) return false;
+  let text = body;
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: { param?: unknown; message?: unknown };
+    };
+    const param = parsed?.error?.param;
+    if (typeof param === 'string' && param.length > 0) {
+      return param === 'response_format';
+    }
+    if (typeof parsed?.error?.message === 'string') {
+      text = parsed.error.message;
+    }
+  } catch {
+    /* non-JSON body: fall back to phrase check */
+  }
+  return (
+    /(?:response_format|verbose_json)[^.\n]{0,80}(?:not compatible|not supported|unsupported|invalid|unknown|unrecognized)/i.test(
+      text,
+    ) ||
+    /(?:unsupported|invalid|unknown|unrecognized)[^.\n]{0,80}(?:response_format|verbose_json)/i.test(
+      text,
+    )
+  );
 }
 
 async function postTranscription(
@@ -71,7 +112,7 @@ export class OpenAiCompatibleProvider implements TranscriptionProvider {
     const language = config.language?.trim() || undefined;
     const { filename } = audioFileMeta(audio);
 
-    const initialFormat: OpenAiResponseFormat = supportsVerboseJson(model)
+    const initialFormat: OpenAiResponseFormat = supportsVerboseJson(model, baseUrl)
       ? 'verbose_json'
       : 'json';
     let res = await postTranscription(
@@ -88,8 +129,7 @@ export class OpenAiCompatibleProvider implements TranscriptionProvider {
       const body = await res.text().catch(() => '');
       if (
         initialFormat === 'verbose_json' &&
-        res.status === 400 &&
-        /response_format|verbose_json/i.test(body)
+        isUnsupportedVerboseJsonError(res.status, body)
       ) {
         res = await postTranscription(
           url,
