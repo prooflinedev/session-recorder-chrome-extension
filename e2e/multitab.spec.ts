@@ -5,7 +5,8 @@
  * live tab. Runs on the degraded path — under Playwright chrome.debugger can
  * never attach — which is exactly why adopt() must not abort on attach failure.
  */
-import { test, expect, dispatch, tabIdForUrl } from './support';
+import type { SessionEvent } from '../lib/session/types';
+import { test, expect, dispatch, extUrl, tabIdForUrl } from './support';
 
 type StartRes = { ok: boolean; session?: { id: string }; error?: string };
 type EventsRes = { events: Array<{ type: string; tabId?: number; payload: any }> };
@@ -102,4 +103,67 @@ test('follows a noopener popup and books it out again on close', async ({
   expect(closed!.detachedAt).toBeGreaterThan(0);
 
   await dispatch(background, { kind: 'session/stop' });
+});
+
+test('records a checkout popup that navigates after opening blank', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const openerTabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, {
+    kind: 'session/start',
+    tabId: openerTabId,
+  });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  const popupPath = '/?checkout=popup';
+  const popupTask = context.waitForEvent('page');
+  await page.evaluate((path) => {
+    const child = window.open('about:blank', 'checkout');
+    if (!child) throw new Error('Checkout popup did not open');
+    window.addEventListener('fixture:navigate-checkout', () => {
+      child.location.href = path;
+    }, { once: true });
+  }, popupPath);
+  const popup = await popupTask;
+  expect(popup.url()).toBe('about:blank');
+
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event('fixture:navigate-checkout')),
+  );
+  await popup.waitForURL((url) => url.search === '?checkout=popup');
+  const popupTabId = await tabIdForUrl(background, popup.url());
+
+  const getEvents = async () => {
+    const { events } = await dispatch<{ events: SessionEvent[] }>(background, {
+      kind: 'events/get',
+      sessionId,
+    });
+    return events;
+  };
+  const popupOpenEvents = (events: SessionEvent[]) =>
+    events.filter((event) => event.type === 'tab-opened' && event.tabId === popupTabId);
+  await expect.poll(async () => popupOpenEvents(await getEvents())).toMatchObject([
+    { payload: { url: popup.url(), openerTabId } },
+  ]);
+
+  const heading = popup.getByRole('heading', { level: 1 });
+  await heading.evaluate((element) => {
+    element.textContent = 'Confirm checkout';
+  });
+  await heading.click();
+  await expect.poll(async () => (await getEvents()).some(
+    (event) => event.type === 'click' && event.tabId === popupTabId
+      && event.payload.descriptor.text === 'Confirm checkout',
+  )).toBe(true);
+
+  await dispatch(background, { kind: 'session/stop' });
+  expect(popupOpenEvents(await getEvents())).toHaveLength(1);
+  const report = await context.newPage();
+  await report.goto(extUrl(extensionId, `report.html?session=${sessionId}`));
+  await expect(report.getByText('Clicked "Confirm checkout"', { exact: true })).toBeVisible();
 });

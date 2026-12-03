@@ -516,11 +516,7 @@ class Orchestrator {
   }
 
   /** Follow the user into a tab the app opened. Errors are swallowed w/ a note. */
-  private async adopt(
-    tabId: number,
-    openerTabId?: number,
-    urlHint?: string,
-  ): Promise<void> {
+  private async adopt(tabId: number, openerTabId: number, urlHint: string): Promise<void> {
     const session = this.current;
     if (!session) return;
     if (this.isSessionTab(tabId)) return;
@@ -602,6 +598,7 @@ class Orchestrator {
 
     session.status = 'stopping';
     this.broadcastState();
+    const tabTrackingStopped = this.multitab.stop();
 
     // Don't trust the in-memory flags: rehydrate() forces micOn/videoOn off
     // after a SW restart while the offscreen document (which survives
@@ -617,6 +614,8 @@ class Orchestrator {
       await this.closeOffscreen().catch(() => {});
     }
 
+    await tabTrackingStopped;
+
     // Emit any still-open websockets (e.g. a chat socket) WITH their accumulated
     // frames before we detach — otherwise the conversation is lost.
     this.network.flushOpen();
@@ -627,7 +626,6 @@ class Orchestrator {
     for (const t of this.dbg.attachedTabs()) {
       await this.dbg.detach(t).catch(() => {});
     }
-    this.multitab.stop();
     this.unregisterNavListeners();
     this.stopHeartbeat();
 

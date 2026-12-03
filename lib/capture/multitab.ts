@@ -7,33 +7,32 @@
  * an `openerTabId` (window.open with noopener, rel=noopener _blank links) —
  * both creation paths funnel through a pending-adoption guard so the double
  * fire for ordinary _blank links adopts only once.
- * `start()` attaches the listeners (storing bound refs) and `stop()` removes
- * them, so tracking can be toggled with the session lifecycle.
+ * A popup that opens blank keeps its opener until its first real navigation.
  */
 
 export interface MultiTabDeps {
   isSessionTab: (tabId: number) => boolean;
-  adopt: (tabId: number, openerTabId?: number, urlHint?: string) => Promise<void>;
+  adopt: (tabId: number, openerTabId: number, urlHint: string) => Promise<void>;
   onActivated: (tabId: number) => void;
   onClosed: (tabId: number) => void;
+}
+
+function isBlankUrl(url: string): boolean {
+  return /^about:blank(?:[?#]|$)/i.test(url);
 }
 
 export class MultiTabTracker {
   private readonly deps: MultiTabDeps;
   private started = false;
 
-  // Tabs with an adopt() in flight. tabs.onCreated and onCreatedNavigationTarget
-  // both fire for ordinary _blank links, and adopt()'s own isSessionTab guard
-  // only runs after its first await — so dedupe synchronously here.
-  private readonly pendingAdopt = new Set<number>();
+  private readonly openingTabs = new Map<number, number>();
+  private readonly pendingAdopt = new Map<number, Promise<void>>();
 
   // Bound listener refs, kept so stop() can remove the exact same functions.
   private readonly onCreated = (tab: chrome.tabs.Tab): void => {
     const { id, openerTabId } = tab;
     if (id === undefined || openerTabId === undefined) return;
-    if (this.deps.isSessionTab(openerTabId)) {
-      this.requestAdopt(id, openerTabId, tab.pendingUrl);
-    }
+    this.onOpened(id, openerTabId, tab.pendingUrl || tab.url);
   };
 
   // Fires for tabs a session page opens even when Chrome omits openerTabId
@@ -41,8 +40,16 @@ export class MultiTabTracker {
   private readonly onCreatedNavTarget = (
     details: chrome.webNavigation.WebNavigationSourceCallbackDetails,
   ): void => {
-    if (this.deps.isSessionTab(details.sourceTabId)) {
-      this.requestAdopt(details.tabId, details.sourceTabId, details.url);
+    this.onOpened(details.tabId, details.sourceTabId, details.url);
+  };
+
+  private readonly onCommitted = (
+    details: chrome.webNavigation.WebNavigationTransitionCallbackDetails,
+  ): void => {
+    if (details.frameId !== 0 || isBlankUrl(details.url)) return;
+    const openerTabId = this.openingTabs.get(details.tabId);
+    if (openerTabId !== undefined) {
+      this.onOpened(details.tabId, openerTabId, details.url);
     }
   };
 
@@ -56,6 +63,7 @@ export class MultiTabTracker {
     tabId: number,
     _info: chrome.tabs.TabRemoveInfo,
   ): void => {
+    this.openingTabs.delete(tabId);
     this.deps.onClosed(tabId);
   };
 
@@ -63,14 +71,20 @@ export class MultiTabTracker {
     this.deps = deps;
   }
 
-  private requestAdopt(tabId: number, openerTabId?: number, urlHint?: string): void {
-    if (this.pendingAdopt.has(tabId)) return;
-    this.pendingAdopt.add(tabId);
-    // adopt() is async; swallow rejections so a failed adopt can't break the
-    // listener (Chrome ignores the return value anyway).
-    void Promise.resolve(this.deps.adopt(tabId, openerTabId, urlHint))
+  private onOpened(tabId: number, openerTabId: number, url?: string): void {
+    if (!this.deps.isSessionTab(openerTabId)) return;
+    if (this.pendingAdopt.has(tabId) || this.deps.isSessionTab(tabId)) return;
+    if (!url || isBlankUrl(url)) {
+      this.openingTabs.set(tabId, openerTabId);
+      return;
+    }
+    this.openingTabs.delete(tabId);
+    if (!/^https?:\/\//i.test(url)) return;
+
+    const adoption = this.deps.adopt(tabId, openerTabId, url)
       .catch(() => {})
       .finally(() => this.pendingAdopt.delete(tabId));
+    this.pendingAdopt.set(tabId, adoption);
   }
 
   start(): void {
@@ -80,14 +94,20 @@ export class MultiTabTracker {
     chrome.tabs.onActivated.addListener(this.onActivated);
     chrome.tabs.onRemoved.addListener(this.onRemoved);
     chrome.webNavigation.onCreatedNavigationTarget.addListener(this.onCreatedNavTarget);
+    chrome.webNavigation.onCommitted.addListener(this.onCommitted);
   }
 
-  stop(): void {
-    if (!this.started) return;
-    this.started = false;
-    chrome.tabs.onCreated.removeListener(this.onCreated);
-    chrome.tabs.onActivated.removeListener(this.onActivated);
-    chrome.tabs.onRemoved.removeListener(this.onRemoved);
-    chrome.webNavigation.onCreatedNavigationTarget.removeListener(this.onCreatedNavTarget);
+  async stop(): Promise<void> {
+    if (this.started) {
+      this.started = false;
+      chrome.tabs.onCreated.removeListener(this.onCreated);
+      chrome.tabs.onActivated.removeListener(this.onActivated);
+      chrome.tabs.onRemoved.removeListener(this.onRemoved);
+      chrome.webNavigation.onCreatedNavigationTarget.removeListener(this.onCreatedNavTarget);
+      chrome.webNavigation.onCommitted.removeListener(this.onCommitted);
+      this.openingTabs.clear();
+    }
+    // Finish attaching before the caller flushes evidence and detaches tabs.
+    await Promise.all(this.pendingAdopt.values());
   }
 }

@@ -21,11 +21,12 @@ describe('MultiTabTracker', () => {
   let onActivated: FakeEvent;
   let onRemoved: FakeEvent;
   let onCreatedNavTarget: FakeEvent;
+  let onCommitted: FakeEvent;
   let deps: {
-    isSessionTab: ReturnType<typeof vi.fn>;
-    adopt: ReturnType<typeof vi.fn>;
-    onActivated: ReturnType<typeof vi.fn>;
-    onClosed: ReturnType<typeof vi.fn>;
+    isSessionTab: ReturnType<typeof vi.fn<MultiTabDeps['isSessionTab']>>;
+    adopt: ReturnType<typeof vi.fn<MultiTabDeps['adopt']>>;
+    onActivated: ReturnType<typeof vi.fn<MultiTabDeps['onActivated']>>;
+    onClosed: ReturnType<typeof vi.fn<MultiTabDeps['onClosed']>>;
   };
   let tracker: MultiTabTracker;
 
@@ -34,17 +35,18 @@ describe('MultiTabTracker', () => {
     onActivated = fakeEvent();
     onRemoved = fakeEvent();
     onCreatedNavTarget = fakeEvent();
+    onCommitted = fakeEvent();
     vi.stubGlobal('chrome', {
       tabs: { onCreated, onActivated, onRemoved },
-      webNavigation: { onCreatedNavigationTarget: onCreatedNavTarget },
+      webNavigation: { onCreatedNavigationTarget: onCreatedNavTarget, onCommitted },
     });
     deps = {
       isSessionTab: vi.fn((id: number) => id === 1),
       adopt: vi.fn(() => Promise.resolve()),
-      onActivated: vi.fn(),
-      onClosed: vi.fn(),
+      onActivated: vi.fn<MultiTabDeps['onActivated']>(),
+      onClosed: vi.fn<MultiTabDeps['onClosed']>(),
     };
-    tracker = new MultiTabTracker(deps as unknown as MultiTabDeps);
+    tracker = new MultiTabTracker(deps);
   });
 
   afterEach(() => {
@@ -53,18 +55,20 @@ describe('MultiTabTracker', () => {
 
   const flush = () => new Promise<void>((r) => setTimeout(r, 0));
 
-  it('start() registers all four listeners and stop() removes the same refs', () => {
+  it('start() registers all listeners and stop() removes the same refs', async () => {
     tracker.start();
     expect(onCreated.listeners.size).toBe(1);
     expect(onActivated.listeners.size).toBe(1);
     expect(onRemoved.listeners.size).toBe(1);
     expect(onCreatedNavTarget.listeners.size).toBe(1);
+    expect(onCommitted.listeners.size).toBe(1);
 
-    tracker.stop();
+    await tracker.stop();
     expect(onCreated.listeners.size).toBe(0);
     expect(onActivated.listeners.size).toBe(0);
     expect(onRemoved.listeners.size).toBe(0);
     expect(onCreatedNavTarget.listeners.size).toBe(0);
+    expect(onCommitted.listeners.size).toBe(0);
     // Removal used the exact refs that were added.
     expect(onCreated.removeListener).toHaveBeenCalledWith(
       onCreated.addListener.mock.calls[0]![0],
@@ -107,7 +111,7 @@ describe('MultiTabTracker', () => {
       () => new Promise<void>((r) => (resolveAdopt = r)),
     );
     tracker.start();
-    onCreated.fire({ id: 5, openerTabId: 1 });
+    onCreated.fire({ id: 5, openerTabId: 1, pendingUrl: 'https://x/' });
     onCreatedNavTarget.fire({ sourceTabId: 1, tabId: 5, url: 'https://x/' });
     expect(deps.adopt).toHaveBeenCalledTimes(1);
 
@@ -122,13 +126,61 @@ describe('MultiTabTracker', () => {
   it('swallows a rejecting adopt and clears the pending guard', async () => {
     deps.adopt.mockRejectedValueOnce(new Error('boom'));
     tracker.start();
-    onCreated.fire({ id: 6, openerTabId: 1 });
+    onCreated.fire({ id: 6, openerTabId: 1, pendingUrl: 'https://x/' });
     await flush(); // no unhandled rejection
-    onCreated.fire({ id: 6, openerTabId: 1 });
+    onCreated.fire({ id: 6, openerTabId: 1, pendingUrl: 'https://x/' });
     expect(deps.adopt).toHaveBeenCalledTimes(2);
   });
 
-  it('forwards activation and removal, but not after stop()', () => {
+  it('adopts a blank popup once when its top frame reaches a web page', () => {
+    tracker.start();
+    onCreated.fire({ id: 5, openerTabId: 1, pendingUrl: 'about:blank' });
+    onCreatedNavTarget.fire({ tabId: 5, sourceTabId: 1, url: 'about:blank' });
+    onCommitted.fire({ tabId: 5, frameId: 0, url: 'about:blank' });
+    onCommitted.fire({ tabId: 5, frameId: 2, url: 'https://app.example/frame' });
+    expect(deps.adopt).not.toHaveBeenCalled();
+
+    onCommitted.fire({ tabId: 5, frameId: 0, url: 'https://app.example/checkout' });
+    onCreatedNavTarget.fire({ tabId: 5, sourceTabId: 1, url: 'https://app.example/checkout' });
+    expect(deps.adopt).toHaveBeenCalledExactlyOnceWith(5, 1, 'https://app.example/checkout');
+  });
+
+  it('ignores web commits from unrelated, closed, or non-web popups', () => {
+    tracker.start();
+    onCreated.fire({ id: 5, openerTabId: 2, pendingUrl: 'about:blank' });
+    onCreated.fire({ id: 6, openerTabId: 1 });
+    onRemoved.fire(6, { windowId: 1, isWindowClosing: false });
+    onCreatedNavTarget.fire({ tabId: 7, sourceTabId: 1, url: 'about:blank' });
+    onCommitted.fire({ tabId: 7, frameId: 0, url: 'chrome://settings' });
+    for (const tabId of [5, 6, 7]) {
+      onCommitted.fire({ tabId, frameId: 0, url: 'https://app.example/' });
+    }
+    expect(deps.adopt).not.toHaveBeenCalled();
+  });
+
+  it('discards blank popups on stop and waits for in-flight adoption', async () => {
+    let finishAdopt = () => {};
+    deps.adopt.mockImplementation(() => new Promise<void>((resolve) => {
+      finishAdopt = resolve;
+    }));
+    tracker.start();
+    onCreated.fire({ id: 5, openerTabId: 1 });
+    onCreated.fire({ id: 6, openerTabId: 1 });
+    onCommitted.fire({ tabId: 6, frameId: 0, url: 'https://app.example/' });
+
+    const onStopped = vi.fn();
+    const stopped = tracker.stop().then(onStopped);
+    await flush();
+    expect(onStopped).not.toHaveBeenCalled();
+    finishAdopt();
+    await stopped;
+
+    tracker.start();
+    onCommitted.fire({ tabId: 5, frameId: 0, url: 'https://app.example/' });
+    expect(deps.adopt).toHaveBeenCalledExactlyOnceWith(6, 1, 'https://app.example/');
+  });
+
+  it('forwards activation and removal, but not after stop()', async () => {
     tracker.start();
     onActivated.fire({ tabId: 3, windowId: 1 });
     onRemoved.fire(4, { windowId: 1, isWindowClosing: false });
@@ -137,7 +189,7 @@ describe('MultiTabTracker', () => {
     expect(deps.onClosed).toHaveBeenCalledTimes(1);
     expect(deps.onClosed).toHaveBeenCalledWith(4);
 
-    tracker.stop();
+    await tracker.stop();
     onActivated.fire({ tabId: 30, windowId: 1 });
     onRemoved.fire(40, { windowId: 1, isWindowClosing: false });
     expect(deps.onActivated).toHaveBeenCalledTimes(1);
