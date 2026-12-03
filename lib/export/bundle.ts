@@ -3,8 +3,9 @@
  *
  * Turns a stored session (+events+assets) into the flat list of files that make
  * up the exported zip: `report.md`, `session.json`, `MANIFEST.md`,
- * `transcript.json`, and every asset still referenced after trimming. Also
- * produces per-level token/size estimates for the export UI.
+ * `transcript.json`, `network.har` and `repro.spec.ts` when they have content,
+ * and every asset still referenced after trimming. Also produces per-level
+ * token/size estimates for the export UI.
  *
  * Trimming and rendering are delegated to the (pure) trimmer/markdown modules;
  * this module owns the asset->path mapping and the file layout.
@@ -24,6 +25,7 @@ import type { TrimContext } from './trimmer';
 import { renderManifest, renderReport } from './markdown';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
+import { buildPlaywrightRepro } from './playwright';
 import { estimateTokens } from './tokens';
 
 export interface ExportFile {
@@ -389,6 +391,8 @@ export async function buildBundle(
   if (openapiFile) files.push(openapiFile);
   const har = buildHar(session, trimmed);
   if (har) files.push({ path: 'network.har', text: JSON.stringify(har, null, 2) });
+  const repro = buildPlaywrightRepro(session, trimmed, level);
+  if (repro) files.push({ path: 'repro.spec.ts', text: repro });
 
   // 4) Every surviving (deduped) asset as raw bytes, written once.
   for (const [path, bytes] of bytesByPath) {
