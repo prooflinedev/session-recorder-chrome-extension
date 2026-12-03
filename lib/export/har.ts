@@ -124,15 +124,10 @@ function body(
 
 function queryString(url: string): NetHeader[] {
   try {
-    const u = new URL(url);
+    const u = new URL(url, 'http://localhost');
     return [...u.searchParams].map(([name, value]) => ({ name, value }));
   } catch {
-    try {
-      const u = new URL(url, 'http://localhost');
-      return [...u.searchParams].map(([name, value]) => ({ name, value }));
-    } catch {
-      return [];
-    }
+    return [];
   }
 }
 
