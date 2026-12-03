@@ -67,7 +67,7 @@ import { DebuggerManager } from '@/lib/capture/debugger';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
 import { ScreenshotScheduler } from '@/lib/capture/screenshots';
-import { isBlankTabUrl, MultiTabTracker } from '@/lib/capture/multitab';
+import { isBlankTabUrl, MultiTabTracker, type PopupTarget } from '@/lib/capture/multitab';
 import { newId } from '@/lib/util/ids';
 import { transcribe } from '@/lib/transcription';
 import type { TranscriptionConfig } from '@/lib/transcription/provider';
@@ -243,8 +243,8 @@ class Orchestrator {
 
     this.multitab = new MultiTabTracker({
       isSessionTab: (tabId) => this.isSessionTab(tabId),
-      adopt: (tabId, openerTabId, urlHint, signal) =>
-        this.adopt(tabId, openerTabId, urlHint, signal),
+      adopt: (tabId, openerTabId, target, signal) =>
+        this.adopt(tabId, openerTabId, target, signal),
       onActivated: (tabId) => this.onTabActivated(tabId),
       onClosed: (tabId) => this.onTabClosed(tabId),
     });
@@ -441,6 +441,9 @@ class Orchestrator {
       this.lastError = degradedReason;
     }
 
+    if (this.current !== session || this.current.status === 'stopping') {
+      return { ok: false, error: 'Recording stopped during setup.' };
+    }
     this.multitab.start();
     this.registerNavListeners();
     this.startHeartbeat();
@@ -520,7 +523,7 @@ class Orchestrator {
   private async adopt(
     tabId: number,
     openerTabId: number,
-    urlHint: string,
+    target: PopupTarget,
     signal: AbortSignal,
   ): Promise<void> {
     const session = this.current;
@@ -530,16 +533,17 @@ class Orchestrator {
     // Only follow into real web pages. chrome://, chrome-extension://, about:,
     // devtools:, view-source: and the like can't be debugged and aren't part of
     // the app being recorded — attaching there only produces a failed attach.
-    // Empty and about:blank URLs are placeholders. Try the pending URL or
-    // the event destination when Chrome has yet to publish the live URL.
     let tab: chrome.tabs.Tab;
     try {
       tab = await chrome.tabs.get(tabId);
     } catch {
-      return; // The popup has closed.
+      return; // Require a live tab before recording an opening.
     }
     if (signal.aborted) return;
-    const url = [tab.url, tab.pendingUrl, urlHint].find(
+    const candidates = target.committed
+      ? [target.url]
+      : [tab.url, tab.pendingUrl, target.url];
+    const url = candidates.find(
       (candidate) => candidate && !isBlankTabUrl(candidate),
     );
     if (!url || !/^https?:\/\//i.test(url)) return;
@@ -556,33 +560,26 @@ class Orchestrator {
         attachedAt: now,
       };
 
-      // Deep capture is best-effort, mirroring start(): a failed attach (DevTools
-      // open, automation CDP holding the tab, …) must not stop us following the
-      // tab — interactions and navigation still record via content scripts.
-      let degradedReason: string | undefined;
-      try {
-        await this.dbg.attach(tabId, signal);
-        info.attached = true;
-        info.attachedAt = Date.now();
-      } catch (e) {
-        degradedReason = errMessage(e);
-      }
-
-      if (signal.aborted) return;
-
       session.tabs.push(info);
       this.recordEvent({
         type: 'tab-opened',
         tabId,
         payload: { url: info.url, title: info.title, openerTabId },
       });
-      if (degradedReason) {
+      // Register before Chrome starts sending navigation and debugger events.
+      try {
+        await this.dbg.attach(tabId, signal);
+        if (signal.aborted) return;
+        info.attached = true;
+        info.attachedAt = Date.now();
+      } catch (e) {
+        if (signal.aborted) return;
         this.recordEvent({
           type: 'session-note',
           tabId,
           payload: {
             kind: 'warning',
-            text: `Followed new tab ${tabId} but deep capture unavailable there: ${degradedReason}. Interactions and navigation are still being recorded.`,
+            text: `Followed new tab ${tabId} but deep capture unavailable there: ${errMessage(e)}. Interactions and navigation are still being recorded.`,
           },
         });
       }
@@ -610,6 +607,7 @@ class Orchestrator {
 
     session.status = 'stopping';
     this.broadcastState();
+    this.multitab.stopAdopting();
 
     // Don't trust the in-memory flags: rehydrate() forces micOn/videoOn off
     // after a SW restart while the offscreen document (which survives
@@ -625,27 +623,23 @@ class Orchestrator {
       await this.closeOffscreen().catch(() => {});
     }
 
-    // Keep recording tab closures during media shutdown. Cancel unfinished
-    // popup setup before the final flush so a slow page cannot hold up Stop.
-    this.multitab.stop();
-
     // Emit any still-open websockets (e.g. a chat socket) WITH their accumulated
     // frames before we detach — otherwise the conversation is lost.
     this.network.flushOpen();
 
-    await this.writer?.flush().catch(() => {});
-    this.writer?.dispose();
-
     for (const t of this.dbg.attachedTabs()) {
       await this.dbg.detach(t).catch(() => {});
     }
-    this.unregisterNavListeners();
-    this.stopHeartbeat();
-
     for (const t of session.tabs) {
       await sendToTab(t.tabId, { kind: 'content/setActive', active: false });
       t.attached = false;
     }
+
+    this.multitab.stop();
+    this.unregisterNavListeners();
+    this.stopHeartbeat();
+    await this.writer?.flush().catch(() => {});
+    this.writer?.dispose();
 
     session.endedAt = Date.now();
     session.status = 'stopped';
@@ -1030,6 +1024,7 @@ class Orchestrator {
 
       // --- capture (content -> bg) ---
       case 'capture/event': {
+        if (sender.tab?.id !== undefined && !this.isSessionTab(sender.tab.id)) return { ok: false };
         const raw = { ...msg.event, tabId: msg.event.tabId ?? sender.tab?.id };
         this.recordEvent(raw);
         return { ok: true };
@@ -1041,7 +1036,8 @@ class Orchestrator {
       case 'content/hello': {
         const tabId = sender.tab?.id;
         const active =
-          !!this.current && tabId !== undefined && this.isSessionTab(tabId);
+          !!this.current && this.current.status !== 'stopping'
+          && tabId !== undefined && this.isSessionTab(tabId);
         return { active: active && !this.paused, annotating: this.annotating, pointing: this.pointing && !this.paused, micOn: this.micOn };
       }
       case 'dictation/focus': {

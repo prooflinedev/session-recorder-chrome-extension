@@ -78,11 +78,12 @@ describe('MultiTabTracker', () => {
     );
   });
 
-  it('adopts a created tab whose opener is a session tab, passing pendingUrl', () => {
+  it('adopts a created tab whose opener is a session tab, passing the web destination', () => {
     tracker.start();
-    onCreated.fire({ id: 7, openerTabId: 1, pendingUrl: 'https://app.example/next' });
-    expect(deps.adopt).toHaveBeenCalledTimes(1);
-    expect(deps.adopt).toHaveBeenCalledWith(7, 1, 'https://app.example/next', expect.any(AbortSignal));
+    onCreated.fire({ id: 7, openerTabId: 1, pendingUrl: 'about:blank', url: 'https://app.example/next' });
+    expect(deps.adopt).toHaveBeenCalledExactlyOnceWith(
+      7, 1, { url: 'https://app.example/next', committed: false }, expect.any(AbortSignal),
+    );
   });
 
   it('ignores created tabs without an opener or with a non-session opener', () => {
@@ -96,7 +97,9 @@ describe('MultiTabTracker', () => {
     tracker.start();
     onCreatedNavTarget.fire({ sourceTabId: 1, tabId: 9, url: 'https://app.example/pop' });
     expect(deps.adopt).toHaveBeenCalledTimes(1);
-    expect(deps.adopt).toHaveBeenCalledWith(9, 1, 'https://app.example/pop', expect.any(AbortSignal));
+    expect(deps.adopt).toHaveBeenCalledWith(
+      9, 1, { url: 'https://app.example/pop', committed: false }, expect.any(AbortSignal),
+    );
   });
 
   it('ignores onCreatedNavigationTarget from non-session source tabs', () => {
@@ -139,9 +142,8 @@ describe('MultiTabTracker', () => {
     expect(deps.adopt).not.toHaveBeenCalled();
 
     onCommitted.fire({ tabId: 5, frameId: 0, url: 'https://app.example/checkout' });
-    onCreatedNavTarget.fire({ tabId: 5, sourceTabId: 1, url: 'https://app.example/checkout' });
     expect(deps.adopt).toHaveBeenCalledExactlyOnceWith(
-      5, 1, 'https://app.example/checkout', expect.any(AbortSignal),
+      5, 1, { url: 'https://app.example/checkout', committed: true }, expect.any(AbortSignal),
     );
   });
 
@@ -153,14 +155,14 @@ describe('MultiTabTracker', () => {
     tracker.start();
     onCreated.fire({ id: 5, openerTabId: 1, pendingUrl: 'file:///checkout.html' });
     expect(deps.adopt).toHaveBeenCalledExactlyOnceWith(
-      5, 1, 'file:///checkout.html', expect.any(AbortSignal),
+      5, 1, { url: 'file:///checkout.html', committed: false }, expect.any(AbortSignal),
     );
     onCommitted.fire({ tabId: 5, frameId: 0, url: 'https://app.example/checkout' });
     expect(deps.adopt).toHaveBeenCalledTimes(1);
     finishAdopt();
     await flush();
     expect(deps.adopt).toHaveBeenNthCalledWith(
-      2, 5, 1, 'https://app.example/checkout', expect.any(AbortSignal),
+      2, 5, 1, { url: 'https://app.example/checkout', committed: true }, expect.any(AbortSignal),
     );
   });
 
@@ -189,8 +191,12 @@ describe('MultiTabTracker', () => {
     onRemoved.fire(6, { windowId: 1, isWindowClosing: false });
     expect(deps.adopt.mock.calls.map(([, , , signal]) => signal.aborted)).toEqual([true, false, false]);
 
-    tracker.stop();
+    tracker.stopAdopting();
     expect(deps.adopt.mock.calls.map(([, , , signal]) => signal.aborted)).toEqual([true, true, true]);
+    onCreated.fire({ id: 9, openerTabId: 1, pendingUrl: 'https://app.example/' });
+    onRemoved.fire(7, { windowId: 1, isWindowClosing: false });
+    expect(deps.onClosed).toHaveBeenLastCalledWith(7);
+    tracker.stop();
     tracker.start();
     onCommitted.fire({ tabId: 5, frameId: 0, url: 'https://app.example/' });
     for (const resolve of resolvers) resolve();

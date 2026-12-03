@@ -7,13 +7,13 @@
  * an `openerTabId` (window.open with noopener, rel=noopener _blank links) —
  * both creation paths funnel through a pending-adoption guard so the double
  * fire for ordinary _blank links adopts only once.
- * A popup keeps its opener until its first nonblank top-frame commit, which
- * can trigger adoption when the initial creation hint was missing or stale.
+ * A popup's first nonblank top-frame commit can retry adoption if its creation
+ * event arrived with a missing or stale destination.
  */
 
 export interface MultiTabDeps {
   isSessionTab: (tabId: number) => boolean;
-  adopt: (tabId: number, openerTabId: number, urlHint: string, signal: AbortSignal) => Promise<void>;
+  adopt: (tabId: number, openerTabId: number, target: PopupTarget, signal: AbortSignal) => Promise<void>;
   onActivated: (tabId: number) => void;
   onClosed: (tabId: number) => void;
 }
@@ -23,6 +23,7 @@ export function isBlankTabUrl(url: string | undefined): boolean {
 }
 
 type PendingAdoption = { controller: AbortController; committedUrl?: string };
+export type PopupTarget = { url: string; committed: boolean };
 
 export class MultiTabTracker {
   private readonly deps: MultiTabDeps;
@@ -35,7 +36,7 @@ export class MultiTabTracker {
   private readonly onCreated = (tab: chrome.tabs.Tab): void => {
     const { id, openerTabId } = tab;
     if (id === undefined || openerTabId === undefined) return;
-    this.onOpened(id, openerTabId, tab.pendingUrl || tab.url);
+    this.onOpened(id, openerTabId, isBlankTabUrl(tab.pendingUrl) ? tab.url : tab.pendingUrl);
   };
 
   // Fires for tabs a session page opens even when Chrome omits openerTabId
@@ -55,7 +56,7 @@ export class MultiTabTracker {
     if (openerTabId === undefined || !/^https?:\/\//i.test(details.url)) return;
     const pending = this.pendingAdopt.get(details.tabId);
     if (pending) pending.committedUrl = details.url;
-    else this.requestAdopt(details.tabId, openerTabId, details.url);
+    else this.requestAdopt(details.tabId, openerTabId, { url: details.url, committed: true });
   };
 
   private readonly onActivated = (
@@ -82,20 +83,22 @@ export class MultiTabTracker {
     if (!this.deps.isSessionTab(openerTabId)) return;
     if (this.pendingAdopt.has(tabId) || this.deps.isSessionTab(tabId)) return;
     this.openingTabs.set(tabId, openerTabId);
-    if (url && !isBlankTabUrl(url)) this.requestAdopt(tabId, openerTabId, url);
+    if (url && !isBlankTabUrl(url)) this.requestAdopt(tabId, openerTabId, { url, committed: false });
   }
 
-  private requestAdopt(tabId: number, openerTabId: number, url: string): void {
+  private requestAdopt(tabId: number, openerTabId: number, target: PopupTarget): void {
     if (this.deps.isSessionTab(tabId)) return;
     const pending: PendingAdoption = { controller: new AbortController() };
     this.pendingAdopt.set(tabId, pending);
-    void this.deps.adopt(tabId, openerTabId, url, pending.controller.signal)
+    void this.deps.adopt(tabId, openerTabId, target, pending.controller.signal)
       .catch(() => {})
       .finally(() => {
         if (pending.controller.signal.aborted) return;
         this.pendingAdopt.delete(tabId);
         if (this.deps.isSessionTab(tabId)) this.openingTabs.delete(tabId);
-        else if (pending.committedUrl) this.requestAdopt(tabId, openerTabId, pending.committedUrl);
+        else if (pending.committedUrl) {
+          this.requestAdopt(tabId, openerTabId, { url: pending.committedUrl, committed: true });
+        }
       });
   }
 
@@ -109,16 +112,20 @@ export class MultiTabTracker {
     chrome.webNavigation.onCommitted.addListener(this.onCommitted);
   }
 
-  stop(): void {
-    if (!this.started) return;
-    this.started = false;
+  stopAdopting(): void {
     chrome.tabs.onCreated.removeListener(this.onCreated);
-    chrome.tabs.onActivated.removeListener(this.onActivated);
-    chrome.tabs.onRemoved.removeListener(this.onRemoved);
     chrome.webNavigation.onCreatedNavigationTarget.removeListener(this.onCreatedNavTarget);
     chrome.webNavigation.onCommitted.removeListener(this.onCommitted);
     this.openingTabs.clear();
     for (const pending of this.pendingAdopt.values()) pending.controller.abort();
     this.pendingAdopt.clear();
+  }
+
+  stop(): void {
+    if (!this.started) return;
+    this.started = false;
+    this.stopAdopting();
+    chrome.tabs.onActivated.removeListener(this.onActivated);
+    chrome.tabs.onRemoved.removeListener(this.onRemoved);
   }
 }

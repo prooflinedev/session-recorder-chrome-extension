@@ -168,7 +168,7 @@ test('records a checkout popup that navigates after opening blank', async ({
   await expect(report.getByText('Clicked "Confirm checkout"', { exact: true })).toBeVisible();
 });
 
-test('keeps tab closures during Stop even when a popup stalls during setup', async ({
+test('keeps tab closures through Stop even when a popup stalls during setup', async ({
   context,
   background,
 }) => {
@@ -186,6 +186,18 @@ test('keeps tab closures during Stop even when a popup stalls during setup', asy
     const mediaStopped = new Promise<void>((resolve) => {
       Object.assign(globalThis, { releaseMediaStop: resolve });
     });
+    const teardown = { started: false, release: () => {} };
+    const deactivated = new Promise<void>((resolve) => { teardown.release = resolve; });
+    Object.assign(globalThis, { teardown });
+    const sendToTab = chrome.tabs.sendMessage.bind(chrome.tabs);
+    chrome.tabs.sendMessage = ((id: number, message: object) => {
+      if ('kind' in message && message.kind === 'content/setActive'
+        && 'active' in message && message.active === false) {
+        teardown.started = true;
+        return deactivated;
+      }
+      return sendToTab(id, message);
+    }) as typeof chrome.tabs.sendMessage;
     chrome.runtime.getContexts = async () => [{
       contextId: 'fixture',
       contextType: chrome.runtime.ContextType.OFFSCREEN_DOCUMENT,
@@ -225,10 +237,26 @@ test('keeps tab closures during Stop even when a popup stalls during setup', asy
     await expect.poll(async () => (await currentEvents()).some(
       (event) => event.type === 'tab-closed' && event.tabId === tabId,
     )).toBe(true);
-  } finally {
     await background.evaluate(() => {
       const fixture = globalThis as typeof globalThis & { releaseMediaStop: () => void };
       fixture.releaseMediaStop();
+    });
+    await expect.poll(() => background.evaluate(() => {
+      const fixture = globalThis as typeof globalThis & { teardown: { started: boolean } };
+      return fixture.teardown.started;
+    })).toBe(true);
+    await popup.close();
+    await expect.poll(async () => (await currentEvents()).some(
+      (event) => event.type === 'tab-closed' && event.tabId === popupId,
+    )).toBe(true);
+  } finally {
+    await background.evaluate(() => {
+      const fixture = globalThis as typeof globalThis & {
+        releaseMediaStop: () => void;
+        teardown: { release: () => void };
+      };
+      fixture.releaseMediaStop();
+      fixture.teardown.release();
     });
   }
   await expect.poll(async () => (await getState()).session?.status).toBe('stopped');
@@ -240,5 +268,6 @@ test('keeps tab closures during Stop even when a popup stalls during setup', asy
   expect(events).toEqual(expect.arrayContaining([
     expect.objectContaining({ type: 'tab-opened', tabId: popupId }),
     expect.objectContaining({ type: 'tab-closed', tabId }),
+    expect.objectContaining({ type: 'tab-closed', tabId: popupId }),
   ]));
 });
