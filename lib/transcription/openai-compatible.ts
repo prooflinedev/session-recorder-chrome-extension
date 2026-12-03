@@ -2,10 +2,10 @@
  * OpenAI-compatible speech-to-text provider.
  *
  * POSTs the audio as multipart/form-data to `${baseUrl}/audio/transcriptions`.
- * Official OpenAI `gpt-4o-*` / non-Whisper models use `json` directly (since
- * they reject `verbose_json`); Whisper models and custom OpenAI-compatible
- * endpoints request `verbose_json` for timestamps and fall back to `json` if
- * the server rejects `response_format=verbose_json`.
+ * Official OpenAI endpoints default to `gpt-4o-transcribe` with `json` (and use
+ * `verbose_json` for Whisper models); custom OpenAI-compatible endpoints default
+ * to `whisper-1` and try `verbose_json` first, falling back once to `json` if
+ * the server explicitly rejects `response_format=verbose_json`.
  */
 
 import {
@@ -16,7 +16,8 @@ import {
 } from './provider';
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
-const DEFAULT_MODEL = 'gpt-4o-transcribe';
+const DEFAULT_OPENAI_MODEL = 'gpt-4o-transcribe';
+const DEFAULT_COMPATIBLE_MODEL = 'whisper-1';
 
 type OpenAiResponseFormat = 'json' | 'verbose_json';
 
@@ -44,11 +45,14 @@ function isOfficialOpenAiBase(baseUrl: string): boolean {
   }
 }
 
+function defaultModelForBase(baseUrl: string): string {
+  return isOfficialOpenAiBase(baseUrl)
+    ? DEFAULT_OPENAI_MODEL
+    : DEFAULT_COMPATIBLE_MODEL;
+}
+
 function supportsVerboseJson(model: string, baseUrl: string): boolean {
-  if (/gpt-.*transcribe/i.test(model)) return false;
   if (isOfficialOpenAiBase(baseUrl)) return /whisper/i.test(model);
-  // Custom OpenAI-compatible servers may use arbitrary aliases (e.g. `large-v3`)
-  // that still support `verbose_json` word/segment timings.
   return true;
 }
 
@@ -67,13 +71,16 @@ function isUnsupportedVerboseJsonError(status: number, body: string): boolean {
       text = parsed.error.message;
     }
   } catch {
-    /* non-JSON body: fall back to phrase check */
+    /* non-JSON body: inspect raw error text */
   }
   return (
-    /(?:response_format|verbose_json)[^.\n]{0,80}(?:not compatible|not supported|unsupported|invalid|unknown|unrecognized)/i.test(
+    /(?:response_format(?:\s+['"]?verbose_json['"]?)?|['"]?verbose_json['"]?)\s+is\s+(?:not compatible|not supported|unsupported)/i.test(
       text,
     ) ||
-    /(?:unsupported|invalid|unknown|unrecognized)[^.\n]{0,80}(?:response_format|verbose_json)/i.test(
+    /(?:unsupported|unknown|unrecognized)\s+(?:response_format|format\s+['"]?verbose_json['"]?)/i.test(
+      text,
+    ) ||
+    /response_format[^.\n]{0,40}\b(?:must be|only supports|supported values)\b/i.test(
       text,
     )
   );
@@ -108,7 +115,7 @@ export class OpenAiCompatibleProvider implements TranscriptionProvider {
   ): Promise<TranscriptionResult> {
     const baseUrl = (config.baseUrl?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, '');
     const url = `${baseUrl}/audio/transcriptions`;
-    const model = config.model?.trim() || DEFAULT_MODEL;
+    const model = config.model?.trim() || defaultModelForBase(baseUrl);
     const language = config.language?.trim() || undefined;
     const { filename } = audioFileMeta(audio);
 

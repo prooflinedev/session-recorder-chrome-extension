@@ -8,7 +8,7 @@ describe('transcribe integration with Settings defaults and Test WAV blob', () =
       storage: {
         local: {
           get: vi.fn(async () => ({})),
-          set: vi.fn(async () => {}),
+          set: vi.fn(async () => { }),
         },
       },
     });
@@ -16,18 +16,20 @@ describe('transcribe integration with Settings defaults and Test WAV blob', () =
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it('uses OpenAI default gpt-4o-transcribe with json format and audio.wav', async () => {
+  it('uses OpenAI default gpt-4o-transcribe with json format and matching WAV bytes', async () => {
     const fetchMock = vi.fn(async () => Response.json({ text: '' }));
     vi.stubGlobal('fetch', fetchMock);
 
+    const wav = silentWavBlob();
+    const expectedBytes = new Uint8Array(await wav.arrayBuffer());
     const meta = providerMeta('openai');
     expect(meta?.defaultModel).toBe('gpt-4o-transcribe');
 
-    const result = await transcribe(silentWavBlob(), {
+    const result = await transcribe(wav, {
       provider: 'openai',
       apiKey: 'sk-test',
       baseUrl: meta?.defaultBaseUrl,
-      model: meta?.defaultModel,
+      model: undefined,
     });
 
     expect(result).toEqual({ text: '' });
@@ -36,17 +38,22 @@ describe('transcribe integration with Settings defaults and Test WAV blob', () =
     const form = init.body as FormData;
     expect(form.get('model')).toBe('gpt-4o-transcribe');
     expect(form.get('response_format')).toBe('json');
-    expect((form.get('file') as File).name).toBe('audio.wav');
+    const file = form.get('file') as File;
+    expect(file.name).toBe('audio.wav');
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(expectedBytes);
   });
 
-  it('sends audio.wav / audio/wav for Deepgram and ElevenLabs defaults too', async () => {
+  it('sends matching WAV bytes and metadata for Deepgram and ElevenLabs defaults too', async () => {
     const fetchMock = vi.fn(async () =>
       Response.json({ text: '', results: { channels: [] } }),
     );
     vi.stubGlobal('fetch', fetchMock);
 
+    const wav = silentWavBlob();
+    const expectedBytes = new Uint8Array(await wav.arrayBuffer());
+
     const dg = PROVIDERS.find((p) => p.id === 'deepgram')!;
-    await transcribe(silentWavBlob(), {
+    await transcribe(wav, {
       provider: 'deepgram',
       apiKey: 'dg-test',
       baseUrl: dg.defaultBaseUrl,
@@ -56,15 +63,20 @@ describe('transcribe integration with Settings defaults and Test WAV blob', () =
     expect((dgInit.headers as Record<string, string>)['Content-Type']).toBe(
       'audio/wav',
     );
+    expect(new Uint8Array(await (dgInit.body as Blob).arrayBuffer())).toEqual(
+      expectedBytes,
+    );
 
     const el = PROVIDERS.find((p) => p.id === 'elevenlabs')!;
-    await transcribe(silentWavBlob(), {
+    await transcribe(wav, {
       provider: 'elevenlabs',
       apiKey: 'el-test',
       baseUrl: el.defaultBaseUrl,
       model: el.defaultModel,
     });
     const [, elInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
-    expect(((elInit.body as FormData).get('file') as File).name).toBe('audio.wav');
+    const elFile = (elInit.body as FormData).get('file') as File;
+    expect(elFile.name).toBe('audio.wav');
+    expect(new Uint8Array(await elFile.arrayBuffer())).toEqual(expectedBytes);
   });
 });

@@ -50,15 +50,10 @@ const AUDIO_FORMATS = new Map<string, { ext: string; contentType: string }>([
   ['audio/x-flac', { ext: 'flac', contentType: 'audio/flac' }],
 ]);
 
-const DEFAULT_AUDIO_FORMAT: AudioFileMeta = {
-  filename: 'audio.webm',
-  contentType: 'audio/webm',
-};
-
 /** Resolve an upload filename and normalized Content-Type from an audio Blob's MIME type. */
 export function audioFileMeta(audio: Blob): AudioFileMeta {
   const baseMime = audio.type.split(';')[0]?.trim().toLowerCase() ?? '';
   const match = AUDIO_FORMATS.get(baseMime);
-  if (!match) return DEFAULT_AUDIO_FORMAT;
+  if (!match) return { filename: 'audio.webm', contentType: 'audio/webm' };
   return { filename: `audio.${match.ext}`, contentType: match.contentType };
 }
