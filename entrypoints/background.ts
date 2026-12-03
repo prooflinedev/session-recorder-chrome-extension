@@ -67,7 +67,7 @@ import { DebuggerManager } from '@/lib/capture/debugger';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
 import { ScreenshotScheduler } from '@/lib/capture/screenshots';
-import { MultiTabTracker } from '@/lib/capture/multitab';
+import { isBlankTabUrl, MultiTabTracker } from '@/lib/capture/multitab';
 import { newId } from '@/lib/util/ids';
 import { transcribe } from '@/lib/transcription';
 import type { TranscriptionConfig } from '@/lib/transcription/provider';
@@ -243,7 +243,8 @@ class Orchestrator {
 
     this.multitab = new MultiTabTracker({
       isSessionTab: (tabId) => this.isSessionTab(tabId),
-      adopt: (tabId, openerTabId, urlHint) => this.adopt(tabId, openerTabId, urlHint),
+      adopt: (tabId, openerTabId, urlHint, signal) =>
+        this.adopt(tabId, openerTabId, urlHint, signal),
       onActivated: (tabId) => this.onTabActivated(tabId),
       onClosed: (tabId) => this.onTabClosed(tabId),
     });
@@ -516,33 +517,39 @@ class Orchestrator {
   }
 
   /** Follow the user into a tab the app opened. Errors are swallowed w/ a note. */
-  private async adopt(tabId: number, openerTabId: number, urlHint: string): Promise<void> {
+  private async adopt(
+    tabId: number,
+    openerTabId: number,
+    urlHint: string,
+    signal: AbortSignal,
+  ): Promise<void> {
     const session = this.current;
-    if (!session) return;
+    if (!session || session.status === 'stopping') return;
     if (this.isSessionTab(tabId)) return;
 
     // Only follow into real web pages. chrome://, chrome-extension://, about:,
     // devtools:, view-source: and the like can't be debugged and aren't part of
     // the app being recorded — attaching there only produces a failed attach.
-    // `||` (not `??`) on purpose: a brand-new tab reports url === '' while its
-    // navigation is still pending, so fall through to pendingUrl and then to
-    // the urlHint from onCreatedNavigationTarget (noopener tabs never learn
-    // their opener, but the nav-target event carries the destination URL).
-    let tab: chrome.tabs.Tab | undefined;
+    // Empty and about:blank URLs are placeholders. Try the pending URL or
+    // the event destination when Chrome has yet to publish the live URL.
+    let tab: chrome.tabs.Tab;
     try {
       tab = await chrome.tabs.get(tabId);
     } catch {
-      tab = undefined;
+      return; // The popup has closed.
     }
-    const url = tab?.url || tab?.pendingUrl || urlHint || '';
-    if (!/^https?:\/\//i.test(url)) return;
+    if (signal.aborted) return;
+    const url = [tab.url, tab.pendingUrl, urlHint].find(
+      (candidate) => candidate && !isBlankTabUrl(candidate),
+    );
+    if (!url || !/^https?:\/\//i.test(url)) return;
 
     try {
       const now = Date.now();
       const info: TabInfo = {
         tabId,
         url,
-        title: tab?.title ?? '',
+        title: tab.title ?? '',
         openerTabId,
         role: 'adopted',
         attached: false,
@@ -554,18 +561,16 @@ class Orchestrator {
       // tab — interactions and navigation still record via content scripts.
       let degradedReason: string | undefined;
       try {
-        await this.dbg.attach(tabId);
+        await this.dbg.attach(tabId, signal);
         info.attached = true;
         info.attachedAt = Date.now();
       } catch (e) {
         degradedReason = errMessage(e);
       }
 
-      session.tabs.push(info);
+      if (signal.aborted) return;
 
-      await this.ensureContentScripts(tabId);
-      await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
-      if (this.pointing) await sendToTab(tabId, {kind:'content/point-annotate',on:true});
+      session.tabs.push(info);
       this.recordEvent({
         type: 'tab-opened',
         tabId,
@@ -581,9 +586,16 @@ class Orchestrator {
           },
         });
       }
+      await this.ensureContentScripts(tabId);
+      if (signal.aborted) return;
+      await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
+      if (signal.aborted) return;
+      if (this.pointing) await sendToTab(tabId, { kind: 'content/point-annotate', on: true });
+      if (signal.aborted) return;
       await this.persistSession();
       this.broadcastState();
     } catch (e) {
+      if (signal.aborted) return;
       this.recordEvent({
         type: 'session-note',
         tabId,
@@ -598,7 +610,6 @@ class Orchestrator {
 
     session.status = 'stopping';
     this.broadcastState();
-    const tabTrackingStopped = this.multitab.stop();
 
     // Don't trust the in-memory flags: rehydrate() forces micOn/videoOn off
     // after a SW restart while the offscreen document (which survives
@@ -614,7 +625,9 @@ class Orchestrator {
       await this.closeOffscreen().catch(() => {});
     }
 
-    await tabTrackingStopped;
+    // Keep recording tab closures during media shutdown. Cancel unfinished
+    // popup setup before the final flush so a slow page cannot hold up Stop.
+    this.multitab.stop();
 
     // Emit any still-open websockets (e.g. a chat socket) WITH their accumulated
     // frames before we detach — otherwise the conversation is lost.
@@ -749,10 +762,9 @@ class Orchestrator {
     if (!session) return;
 
     const info = session.tabs.find((t) => t.tabId === tabId);
-    if (info) {
-      info.attached = false;
-      info.detachedAt = Date.now();
-    }
+    if (!info) return;
+    info.attached = false;
+    info.detachedAt = Date.now();
     this.recordEvent({
       type: 'session-note',
       tabId,
@@ -2078,6 +2090,7 @@ class Orchestrator {
         }
       }
 
+      if (this.current !== live || live.status === 'stopping') return;
       this.multitab.start();
       this.registerNavListeners();
       this.startHeartbeat();
