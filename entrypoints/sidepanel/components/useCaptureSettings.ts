@@ -187,15 +187,15 @@ export function useCaptureSettings() {
           const next =
             section === 'redaction'
               ? {
-                  ...current,
-                  redactionEnabled: state.settings.redactionEnabled,
-                  customRedaction,
-                }
+                ...current,
+                redactionEnabled: state.settings.redactionEnabled,
+                customRedaction,
+              }
               : {
-                  ...state.settings,
-                  redactionEnabled: current.redactionEnabled,
-                  customRedaction: current.customRedaction,
-                };
+                ...state.settings,
+                redactionEnabled: current.redactionEnabled,
+                customRedaction: current.customRedaction,
+              };
           await chrome.storage.local.set({ [STORAGE_KEYS.defaultSettings]: next });
           dispatch({ type: 'saved', section });
         }),
@@ -206,7 +206,7 @@ export function useCaptureSettings() {
             const result = await transcribe(silentWavBlob(), {
               ...state.tx,
               baseUrl: state.tx.baseUrl?.trim() || providerMeta?.defaultBaseUrl,
-              model: state.tx.model?.trim() || providerMeta?.defaultModel,
+              model: state.tx.model?.trim() || undefined,
               language: state.tx.language?.trim() || undefined,
             });
             dispatch({
