@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkContract } from './contract-check';
+import { checkContract, ContractOriginRequired } from './contract-check';
 import type { NetRequestPayload } from '@/lib/session/types';
 
 const request: NetRequestPayload = {
@@ -25,6 +25,15 @@ describe('recorded response contract check', () => {
     unsupported.components.schemas.Order.properties.orderId.pattern = '^a';
     expect(() => checkContract(unsupported, request, '{"orderId":"x"}')).toThrow('Unsupported');
   });
+  it('distinguishes literal marker text from recorded redactions', () => {
+    expect(checkContract(spec, request, '{"orderId":"before «redacted» after"}')).toContain('passed');
+    expect(checkContract(spec, request, '{"orderId":"ok","«redacted»":"literal key"}')).toContain('passed');
+    const unredacted = { ...request, responseBody: { present: true, redacted: false } };
+    expect(checkContract(spec, unredacted, '{"orderId":"«redacted»"}')).toContain('passed');
+    const redacted = { ...request, responseBody: { present: true, redacted: true } };
+    expect(() => checkContract(spec, redacted, '{"orderId":"ok"}')).toThrow('redacted');
+    expect(() => checkContract(spec, request, '{"orderId":"«redacted»"}')).toThrow('redacted');
+  });
   it('refuses ambiguous paths', () => {
     const ambiguous = { ...spec, paths: { '/{thing}': spec.paths['/orders'], '/{other}': spec.paths['/orders'] } };
     expect(() => checkContract(ambiguous, request, '{}')).toThrow('unique');
@@ -37,8 +46,13 @@ describe('recorded response contract check', () => {
   });
   it('requires an explicit origin for a relative server', () => {
     const api = { ...spec, servers: [{ url: '/' }] };
-    expect(() => checkContract(api, request, '{}')).toThrow('Confirm');
-    expect(checkContract(api, request, '{"orderId":"1"}', 'https://example.test')).toContain('passed');
+    let origin: string | undefined;
+    try { checkContract(api, request, '{}'); } catch (error) {
+      expect(error).toBeInstanceOf(ContractOriginRequired);
+      origin = (error as ContractOriginRequired).origin;
+    }
+    expect(origin).toBe('https://example.test');
+    expect(checkContract(api, request, '{"orderId":"1"}', origin)).toContain('passed');
   });
   it('ignores constraints on unrelated components', () => {
     const api = { ...spec, components: { schemas: { ...spec.components.schemas, Customer: { format: 'email' } } } };
@@ -49,7 +63,7 @@ describe('recorded response contract check', () => {
     const operation = spec.paths['/orders'].post;
     const api = { ...spec, paths: {
       '/orders': { post: { ...operation, servers: [{ url: '/' }] } },
-      '/{id}': { post: operation },
+      '/{id}': { post: { responses: { '200': { content: { 'application/json': { schema: { type: 'array' } } } } } } },
     } };
     expect(() => checkContract(api, request, '{"orderId":"1"}')).toThrow('Confirm');
     expect(checkContract(api, request, '{"orderId":"1"}', 'https://example.test')).toContain('passed');
@@ -100,5 +114,14 @@ describe('recorded response contract check', () => {
   it('refuses cyclic component references', () => {
     const api = { ...spec, components: { schemas: { Order: { $ref: '#/components/schemas/Order' } } } };
     expect(() => checkContract(api, request, '{}')).toThrow('Recursive');
+  });
+  it('bounds chains of distinct component references', () => {
+    const schemas: Record<string, object> = {};
+    for (let i = 0; i < 70; i++) {
+      schemas[`Node${i}`] = i === 69 ? { type: 'string' }
+        : { $ref: `#/components/schemas/Node${i + 1}` };
+    }
+    const api = { ...spec, components: { schemas: { ...schemas, Order: { $ref: '#/components/schemas/Node0' } } } };
+    expect(() => checkContract(api, request, '"test"')).toThrow('complexity');
   });
 });

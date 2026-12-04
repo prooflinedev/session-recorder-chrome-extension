@@ -188,6 +188,11 @@ function ShareStatus({ share }: { share: ShareModel }) {
           {state.error || publishLimit}
         </span>
       )}
+      {state.unsaved && !busy && (
+        <button type="button" className="btn btn--ghost btn--sm" onClick={actions.retrySave}>
+          Retry saving
+        </button>
+      )}
       {busy && (
         <button
           type="button"
@@ -452,7 +457,7 @@ function AdvancedReport({ share }: { share: ShareModel }) {
         </span>
         <button
           className="btn btn--sm"
-          disabled={busy || !state.evidence}
+          disabled={busy || !state.evidence || !!state.issue || !!state.attempt}
           onClick={() => void actions.generate()}
         >
           Regenerate summary

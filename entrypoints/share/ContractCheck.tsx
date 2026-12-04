@@ -33,10 +33,17 @@ export function ContractCheck({ recording, disabled, addToDraft }: Props) {
       const body = request.responseBody;
       if (!body?.present || body.base64) throw new Error('The response body was not captured as text.');
       let text = body.truncated ? undefined : body.text;
-      if (body.assetId) text = await recording.assets.find(a => a.id === body.assetId)?.blob.text() ?? text;
+      if (body.assetId) {
+        const asset = recording.assets.find(a => a.id === body.assetId);
+        if (asset && asset.blob.size > 5 * 1024 * 1024)
+          throw new Error('The captured response exceeds the 5 MiB byte limit.');
+        if (asset) text = await asset.blob.text();
+        if (current !== revision.current) return;
+      }
       if (text === undefined) throw new Error('The complete response body is unavailable.');
       if (text.length > 5 * 1024 * 1024) throw new Error('The captured response exceeds the 5 MiB text limit.');
       const bytes = await file.arrayBuffer();
+      if (current !== revision.current) return;
       const spec = JSON.parse(new TextDecoder().decode(bytes));
       const finding = checkContract(spec, request, text, confirmedOrigin);
       const digest = await crypto.subtle.digest('SHA-256', bytes);

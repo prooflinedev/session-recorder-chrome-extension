@@ -511,9 +511,12 @@ export class NetworkCapturer {
     }
 
     let text = rawText;
+    let redacted = false;
     // Redaction only applies to textual bodies (base64 payloads are binary).
     if (!base64 && settings.redactionEnabled) {
-      text = redactBody(text, mime, settings.customRedaction).text;
+      const result = redactBody(text, mime, settings.customRedaction);
+      text = result.text;
+      redacted = result.redacted;
     }
 
     const trunc = base64
@@ -521,6 +524,7 @@ export class NetworkCapturer {
       : truncateTextToBytes(text, settings.inlineBodyCapBytes);
 
     const body: NetBody = { present: true, text: trunc.text };
+    if (!base64) body.redacted = redacted;
     if (mime) body.mime = mime;
     if (base64) body.base64 = true;
 

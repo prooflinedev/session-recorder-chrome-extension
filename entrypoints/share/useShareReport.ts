@@ -22,6 +22,7 @@ import {
 } from '@/lib/sharing/settings';
 import {
   errorMessage,
+  initialDraft,
   REPORT_LEVELS,
   withContractResult,
   type Publication,
@@ -37,6 +38,7 @@ import { issueBody, repositoryPath } from '@/lib/sharing/github';
 import { initialShareState, shareReducer, type ShareState } from './reducer';
 
 type Recording = Omit<BuildBundleInput, 'level'>;
+class DraftConflictError extends Error {}
 
 export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) {
   const [state, dispatch] = useReducer(shareReducer, initialLevel, initialShareState);
@@ -44,11 +46,22 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
   const operation = useRef<AbortController>();
   const preparation = useRef(0);
   const writes = useRef<Promise<void>>(Promise.resolve());
+  const pendingDraft = useRef<Partial<IssueDraft>>({});
+  const draftBaseline = useRef<IssueDraft>();
+  const draftConflictPending = useRef(false);
+  const pendingPatch = useRef<Partial<SavedDraft>>({});
+  const pendingContract = useRef<{ value?: string; expected?: string; revision: number }>();
+  const contractBaseline = useRef<string>();
+  const contractRevision = useRef(0);
+  const saveFailed = useRef(false);
+  const conflictPending = useRef(false);
+  const preparingLevel = useRef<VerbosityLevel>(initialLevel);
   const draftKey = `shareDraft:${sessionId}`;
   const progress = (message: string) => dispatch({ type: 'progress', message });
 
   async function prepare(data: Recording, level: VerbosityLevel) {
     const revision = ++preparation.current;
+    preparingLevel.current = level;
     dispatch({ type: 'prepare', level });
     try {
       const files = await buildHostedReport({ ...data, level });
@@ -84,6 +97,8 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
         throw new Error('Stop the recording before sharing it.');
       if (!active) return;
       const draft = saved[draftKey] as SavedDraft | undefined;
+      draftBaseline.current = { ...(draft?.draft ?? initialDraft(session.name)) };
+      contractBaseline.current = draft?.contractResult;
       recording.current = { session, events, assets };
       dispatch({ type: 'loaded', session, settings, saved: draft });
       await prepare(recording.current, draft?.publication?.level ?? initialLevel);
@@ -94,6 +109,16 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       changes: Record<string, chrome.storage.StorageChange>,
       area: string,
     ) => {
+      if (area === 'local' && changes[draftKey]?.newValue) {
+        const saved = changes[draftKey].newValue as SavedDraft;
+        if (!pendingContract.current) contractBaseline.current = saved.contractResult;
+        if (draftBaseline.current) {
+          for (const field of ['title', 'body'] as const) {
+            if (pendingDraft.current[field] === undefined) draftBaseline.current[field] = saved.draft[field];
+          }
+        }
+        refreshSaved(saved);
+      }
       if (area === 'local' && (changes[SHARING_KEY] || changes[LAST_REPOSITORY_KEY] || changes[PROOFLINE_SETTINGS_KEY]))
         void loadSharingSettings()
           .then((settings) => {
@@ -137,40 +162,126 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       ...patch,
     };
   }
+  function refreshSaved(saved: SavedDraft) {
+    const draftSource = pendingDraft.current.body !== undefined ? 'edited'
+      : pendingDraft.current.title !== undefined && (saved.draftSource ?? 'initial') === 'initial'
+        ? 'title-edited' : saved.draftSource;
+    dispatch({
+      type: 'saved',
+      saved: { ...saved, draft: { ...saved.draft, ...pendingDraft.current }, draftSource },
+    });
+    const level = saved.publication?.level;
+    if (level && level !== preparingLevel.current && recording.current)
+      void prepare(recording.current, level);
+  }
+  async function waitForEdits(signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (signal) {
+      let onAbort: (() => void) | undefined;
+      try {
+        await Promise.race([
+          writes.current,
+          new Promise<never>((_, reject) => {
+            onAbort = () => reject(signal.reason);
+            signal.addEventListener('abort', onAbort, { once: true });
+            if (signal.aborted) onAbort();
+          }),
+        ]);
+      } finally {
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+      }
+    } else await writes.current;
+    signal?.throwIfAborted();
+    if (saveFailed.current)
+      throw new Error('An edit was not saved. Review the draft and retry the edit before continuing.');
+  }
   function persistEdit(
     patch: Partial<SavedDraft>,
     draftPatch?: Partial<IssueDraft>,
-    contractChange?: { previous?: string },
+    contractChange?: { value?: string },
   ) {
     const initial = snapshot();
+    pendingPatch.current = { ...pendingPatch.current, ...patch };
+    if (draftPatch) pendingDraft.current = { ...pendingDraft.current, ...draftPatch };
+    if (contractChange) {
+      pendingContract.current = {
+        value: contractChange.value,
+        expected: pendingContract.current?.expected ?? contractBaseline.current,
+        revision: ++contractRevision.current,
+      };
+    }
     const write = writes.current.then(() =>
       navigator.locks.request(draftKey, async () => {
         const stored = (await chrome.storage.local.get(draftKey))[draftKey] as
           SavedDraft | undefined;
-        const latest = stored ?? initial;
-        if (contractChange && (latest.attempt || latest.issue || latest.contractResult !== contractChange.previous)) {
-          dispatch({ type: 'saved', saved: latest });
-          throw new Error('The saved issue or contract result changed in another tab. Review the latest draft.');
+        const latest = stored ?? { ...initial, draft: draftBaseline.current ?? initial.draft };
+        const contract = pendingContract.current;
+        const edits = { ...pendingDraft.current };
+        const fields = { ...pendingPatch.current };
+        if (draftConflictPending.current)
+          throw new DraftConflictError('The draft changed in another tab. Your edits are unsaved. Retry saving to apply them.');
+        const conflictingField = (['title', 'body'] as const).find(field =>
+          edits[field] !== undefined && draftBaseline.current && latest.draft[field] !== draftBaseline.current[field],
+        );
+        if (conflictingField) {
+          draftConflictPending.current = true;
+          conflictPending.current = true;
+          draftBaseline.current = { ...latest.draft };
+          refreshSaved(latest);
+          throw new DraftConflictError('The draft changed in another tab. Your edits are unsaved. Retry saving to apply them.');
         }
-        const saved: SavedDraft = { ...latest, ...patch };
-        if (draftPatch) {
-          saved.draft = { ...latest.draft, ...draftPatch };
+        if (contract && (latest.attempt || latest.issue || latest.contractResult !== contract.expected)) {
+          pendingContract.current = undefined;
+          conflictPending.current = true;
+          contractBaseline.current = latest.contractResult;
+          refreshSaved(latest);
+          throw new DraftConflictError('The saved issue or contract result changed in another tab. Review the latest draft.');
+        }
+        const lockedRepository = latest.attempt?.repository ?? latest.issue?.repository;
+        if (lockedRepository && fields.repository !== undefined && fields.repository !== lockedRepository) {
+          if (pendingPatch.current.repository === fields.repository) delete pendingPatch.current.repository;
+          conflictPending.current = true;
+          refreshSaved(latest);
+          throw new DraftConflictError('The issue destination changed in another tab. Review the latest draft.');
+        }
+        const saved: SavedDraft = { ...latest, ...fields };
+        // An earlier write may have failed. Include those unsaved edits too.
+        if (Object.keys(edits).length) {
+          saved.draft = { ...latest.draft, ...edits };
           const currentSource = latest.draftSource ?? (stored ? 'edited' : 'initial');
-          saved.draftSource = draftPatch.body !== undefined ? 'edited'
+          saved.draftSource = edits.body !== undefined ? 'edited'
             : currentSource === 'initial' ? 'title-edited' : currentSource;
         }
+        if (contract) saved.contractResult = contract.value;
         if (latest.attempt || latest.issue) saved.repository = latest.attempt?.repository ?? latest.issue!.repository;
         await chrome.storage.local.set({ [draftKey]: saved });
-        if (contractChange) dispatch({ type: 'contract', result: saved.contractResult });
+        draftBaseline.current = { ...saved.draft };
+        if (pendingPatch.current.repository === fields.repository) delete pendingPatch.current.repository;
+        for (const field of ['title', 'body'] as const) {
+          if (pendingDraft.current[field] === edits[field]) delete pendingDraft.current[field];
+        }
+        if (contract) {
+          contractBaseline.current = saved.contractResult;
+          if (pendingContract.current?.revision === contract.revision) pendingContract.current = undefined;
+          else if (pendingContract.current) pendingContract.current.expected = saved.contractResult;
+        }
+        if (!Object.keys(pendingDraft.current).length && !Object.keys(pendingPatch.current).length && !pendingContract.current && !conflictPending.current) {
+          saveFailed.current = false;
+          dispatch({ type: 'unsaved', value: false });
+        }
+        refreshSaved(saved);
       }),
     );
-    writes.current = write.catch(() => {});
-    void write.catch((error: unknown) =>
+    writes.current = write.catch((error: unknown) => {
+      saveFailed.current = true;
       dispatch({
-        type: 'error',
-        message: error instanceof Error ? error.message : 'Could not save this draft locally. Keep this tab open.',
-      }),
-    );
+        type: 'unsaved',
+        value: true,
+        message: error instanceof DraftConflictError
+          ? error.message
+          : 'Could not save this draft locally. Keep this tab open and retry your edit.',
+      });
+    });
   }
   function editDraft(patch: Partial<IssueDraft>) {
     const draft = { ...state.draft, ...patch };
@@ -185,7 +296,8 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
   }
   function setContractResult(result?: string) {
     if (operation.current || state.issue || state.attempt) return;
-    persistEdit({ contractResult: result }, undefined, { previous: state.contractResult });
+    if (!draftConflictPending.current) conflictPending.current = false;
+    persistEdit({}, undefined, { value: result });
   }
   function editRepository(repository: string) {
     if (operation.current || state.attempt || state.issue) return;
@@ -197,6 +309,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     } catch { /* An incomplete typed repository is saved only with this draft. */ }
   }
   async function remember(publication?: Publication) {
+    // A publication can already exist remotely, even if a local edit failed.
     await writes.current;
     await navigator.locks.request(draftKey, async () => {
       const stored = (await chrome.storage.local.get(draftKey))[draftKey] as SavedDraft | undefined;
@@ -238,7 +351,23 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
   }
   function generate() {
     return run('summary', async (signal) => {
+      await waitForEdits(signal);
+      if (state.issue || state.attempt)
+        throw new DraftConflictError('This issue is already filed or awaiting recovery.');
+      await navigator.locks.request(draftKey, { signal }, async () => {
+        const latest = (await chrome.storage.local.get(draftKey))[draftKey] as SavedDraft | undefined;
+        signal.throwIfAborted();
+        if (latest?.issue || latest?.attempt) {
+          refreshSaved(latest);
+          throw new DraftConflictError('This issue is already filed or awaiting recovery.');
+        }
+        if (latest && (latest.draft.title !== state.draft.title || latest.draft.body !== state.draft.body)) {
+          refreshSaved(latest);
+          throw new DraftConflictError('The saved draft changed. Review it before generating a summary.');
+        }
+      });
       const config = await loadSharingSettings();
+      signal.throwIfAborted();
       progress('Generating issue summary…');
       const draft = await generateConfiguredSummary(
         config,
@@ -246,11 +375,12 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
         signal,
       );
       signal.throwIfAborted();
-      await writes.current;
-      await navigator.locks.request(draftKey, async () => {
+      await waitForEdits(signal);
+      await navigator.locks.request(draftKey, { signal }, async () => {
         const stored = (await chrome.storage.local.get(draftKey))[draftKey] as SavedDraft | undefined;
         const latest = stored ?? snapshot();
         if (latest.issue || latest.attempt || latest.draft.title !== state.draft.title || latest.draft.body !== state.draft.body) {
+          refreshSaved(latest);
           throw new Error('The saved draft changed while generating the summary. Review the latest draft.');
         }
         signal.throwIfAborted();
@@ -263,6 +393,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
   }
   function publish() {
     return run('publish', async (signal) => {
+      await waitForEdits(signal);
       if (!state.files.length) throw new Error('The report is still preparing.');
       const settings = await loadSharingSettings();
       if (settings.proofline?.publishing === 'proofline' || (state.publication && isProoflinePublication(state.publication))) {
@@ -321,7 +452,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     : '';
   function submitIssue() {
     return run('github', async (signal) => {
-      await writes.current;
+      await waitForEdits(signal);
       await navigator.locks.request(
         draftKey,
         { mode: 'exclusive', signal },
@@ -329,6 +460,13 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
           const stored = (await chrome.storage.local.get(draftKey))[draftKey] as
             SavedDraft | undefined;
           const saved = stored ? { ...stored, repository: stored.repository || state.repository } : snapshot();
+          if (stored && (saved.draft.title !== state.draft.title || saved.draft.body !== state.draft.body ||
+            saved.repository !== state.repository || saved.contractResult !== state.contractResult ||
+            saved.attempt?.id !== state.attempt?.id || saved.issue?.number !== state.issue?.number ||
+            JSON.stringify(saved.publication) !== JSON.stringify(state.publication))) {
+            refreshSaved(saved);
+            throw new DraftConflictError('The saved draft changed. Review it before filing the issue.');
+          }
           await rememberRepository(saved.attempt?.repository ?? saved.repository);
           const result = await fileIssue({
             saved,
@@ -353,6 +491,14 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
   }
   function copyIssue() {
     return run('copy', async () => {
+      await waitForEdits();
+      const saved = (await chrome.storage.local.get(draftKey))[draftKey] as SavedDraft | undefined;
+      if (saved && (saved.draft.title !== state.draft.title || saved.draft.body !== state.draft.body ||
+        saved.contractResult !== state.contractResult ||
+        JSON.stringify(saved.publication) !== JSON.stringify(state.publication))) {
+        refreshSaved(saved);
+        throw new DraftConflictError('The saved draft changed. Review it before copying the issue.');
+      }
       await navigator.clipboard.writeText(finalBody);
       progress('Issue Markdown copied.');
     });
@@ -379,6 +525,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     recording: recording.current,
     actions: {
       setContractResult,
+      retrySave: () => { conflictPending.current = false; draftConflictPending.current = false; persistEdit({}); },
       editDraft,
       editRepository,
       generate,

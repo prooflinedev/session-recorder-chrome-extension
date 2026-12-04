@@ -159,6 +159,20 @@ describe('NetworkCapturer API-spec full-body capture', () => {
     cap.handle(1, 'Network.loadingFinished', { requestId: rid });
   }
 
+  it('records whether response values were actually redacted', async () => {
+    for (const [body, redacted] of [
+      ['{"token":"secret"}', true],
+      ['{"note":"«redacted»"}', false],
+    ] as const) {
+      const { cap, emitted } = makeCapturer({
+        send: vi.fn(async () => ({ body, base64Encoded: false })),
+      });
+      finishXhr(cap, 'https://api.example.com/v1/users');
+      await vi.waitFor(() => expect(emitted).toHaveLength(1));
+      expect(payloadOf(emitted[0]!).responseBody?.redacted).toBe(redacted);
+    }
+  });
+
   it('does not store a delayed response body in a new recording after reset', async () => {
     let finishOldBody!: (body: { body: string; base64Encoded: boolean }) => void;
     const send = vi.fn(async () => ({ body: '{"new":true}', base64Encoded: false }))

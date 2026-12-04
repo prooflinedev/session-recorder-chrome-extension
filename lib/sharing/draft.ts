@@ -42,7 +42,7 @@ export function withContractResult(draft: IssueDraft, result?: string): IssueDra
   if (!result) return draft;
   // Indent the evidence as literal Markdown, including any user-provided file name.
   const evidence = result.split(/\r\n|\r|\n/).map(line => '    ' + line).join('\n');
-  return { ...draft, body: draft.body + '\n\n### API contract check\n\n' + evidence };
+  return { ...draft, body: '### API contract check\n\n' + evidence + '\n\n' + draft.body };
 }
 export interface SavedDraft {
   contractResult?: string;

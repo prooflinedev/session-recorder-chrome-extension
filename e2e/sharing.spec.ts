@@ -222,6 +222,8 @@ test('files an issue in one click with an automatic summary and protected report
       expect(payload.title).toBe('Checkout shows an error');
       expect(payload.body).toContain('Checkout fails.');
       expect(payload.body).toContain('/orderId:');
+      expect(payload.body).toContain('Expected "string"');
+      expect(payload.body).toContain('Instance type "null"');
       expect(payload.body).toContain('checkout-api.json');
       expect(payload.body).toContain(reportUrl);
       expect(payload.body).toContain('session-recorder:');
@@ -253,17 +255,64 @@ test('files an issue in one click with an automatic summary and protected report
       description: 'OK', content: { 'application/json': { schema } },
     } } } } },
   };
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function () {
+      const bytes = await read.call(this);
+      if (this.name === 'stale.json') {
+        (globalThis as any).staleReadStarted = true;
+        await new Promise<void>(resolve => { (globalThis as any).releaseStaleRead = resolve; });
+        (globalThis as any).staleReadFinished = true;
+      }
+      return bytes;
+    };
+    const parse = JSON.parse;
+    JSON.parse = ((text: string, reviver?: (this: any, key: string, value: any) => any) => {
+      if (text.includes('stale-contract-marker')) (globalThis as any).staleParsed = true;
+      return parse(text, reviver);
+    }) as typeof JSON.parse;
+  });
+  await page.getByLabel('Contract file').setInputFiles({
+    name: 'stale.json', mimeType: 'application/json', buffer: Buffer.from('{"stale-contract-marker":true}'),
+  });
+  await page.getByRole('button', { name: 'Check response' }).click();
+  await page.waitForFunction(() => (globalThis as any).staleReadStarted);
   await page.getByLabel('Contract file').setInputFiles({
     name: 'too-large.json', mimeType: 'application/json', buffer: Buffer.alloc(5 * 1024 * 1024 + 1),
   });
+  await page.evaluate(() => (globalThis as any).releaseStaleRead());
+  await page.waitForFunction(() => (globalThis as any).staleReadFinished);
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => !!(globalThis as any).staleParsed)).toBe(false);
   await page.getByRole('button', { name: 'Check response' }).click();
   await expect(page.getByRole('status')).toContainText('5 MiB or smaller');
   await page.getByLabel('Contract file').setInputFiles({
     name: 'checkout-api.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(contract)),
   });
   await page.getByRole('button', { name: 'Check response' }).click();
+  await page.evaluate(() => {
+    const storage = chrome.storage.local;
+    const save = storage.set.bind(storage);
+    let fail = true;
+    storage.set = async items => {
+      if (fail && Object.entries(items).some(([key, value]) =>
+        key.startsWith('shareDraft:') && !!(value as { contractResult?: string }).contractResult)) {
+        fail = false;
+        throw new Error('test attachment failure');
+      }
+      return save(items);
+    };
+  });
   await page.getByRole('button', { name: 'Add result to issue draft' }).click();
+  await expect(page.getByRole('alert')).toContainText('Could not save this draft locally');
+  await page.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('An edit was not saved');
+  expect(issues).toBe(0);
+  expect(summaries).toBe(0);
+  await page.getByRole('button', { name: 'Retry saving' }).click();
   await expect(page.getByLabel('Attached contract result')).toContainText('/orderId:');
+  await expect(page.getByLabel('Attached contract result')).toContainText('Expected "string"');
+  await expect(page.getByLabel('Attached contract result')).toContainText('Instance type "null"');
   await page.reload();
   await expect(page.getByLabel('Attached contract result')).toContainText('checkout-api.json');
 
@@ -372,8 +421,24 @@ test('keeps contract evidence and draft edits consistent across share tabs', asy
     await page.getByRole('button', { name: 'Check response' }).click();
     await expect(page.getByRole('button', { name: 'Add result to issue draft' })).toBeVisible();
   }
-  await first.getByRole('button', { name: 'Add result to issue draft' }).click();
+  const draftKey = `shareDraft:${sessionId}`;
+  await second.evaluate(async key => {
+    await new Promise<void>(resolve => {
+      void navigator.locks.request(key, async () => {
+        await new Promise<void>(release => {
+          (globalThis as any).releaseDraftLock = release;
+          resolve();
+        });
+      });
+    });
+  }, draftKey);
+  await first.getByRole('button', { name: 'Add result to issue draft' }).evaluate(button => {
+    (button as HTMLButtonElement).click();
+    (button as HTMLButtonElement).click();
+  });
+  await second.evaluate(() => (globalThis as any).releaseDraftLock());
   await expect(first.getByLabel('Attached contract result')).toContainText('/orderId:');
+  await expect(first.getByRole('alert')).toHaveCount(0);
   await second.getByLabel('Issue title').fill('Changed in the second tab');
   await expect.poll(async () => {
     const data = await background.evaluate(async id => chrome.storage.local.get(`shareDraft:${id}`), sessionId);
@@ -391,10 +456,58 @@ test('keeps contract evidence and draft edits consistent across share tabs', asy
     draft: { title: 'Changed in the second tab', body: 'Edited in the first tab' },
     contractResult: expect.stringContaining('/orderId:'),
   });
+  await first.evaluate(async key => {
+    await new Promise<void>(resolve => {
+      void navigator.locks.request(key, async () => {
+        await new Promise<void>(release => {
+          (globalThis as any).releaseDraftLock = release;
+          resolve();
+        });
+      });
+    });
+  }, draftKey);
+  await second.getByLabel('Issue title').fill('My pending title');
+  await background.evaluate(async key => {
+    const saved = (await chrome.storage.local.get(key))[key];
+    await chrome.storage.local.set({ [key]: { ...saved, draft: { ...saved.draft, title: 'Title changed elsewhere' } } });
+  }, draftKey);
+  await first.evaluate(() => (globalThis as any).releaseDraftLock());
+  await expect(second.getByRole('alert')).toContainText('draft changed in another tab');
+  await expect(second.getByLabel('Issue title')).toHaveValue('My pending title');
+  await second.getByRole('button', { name: 'Retry saving' }).click();
+  await expect.poll(async () => {
+    const data = await background.evaluate(async key => chrome.storage.local.get(key), draftKey);
+    return data[draftKey].draft.title;
+  }).toBe('My pending title');
+  await expect(second.getByLabel('Attached contract result')).toContainText('contract.json');
+  await first.evaluate(async key => {
+    await new Promise<void>(resolve => {
+      void navigator.locks.request(key, async () => {
+        await new Promise<void>(release => {
+          (globalThis as any).releaseDraftLock = release;
+          resolve();
+        });
+      });
+    });
+  }, draftKey);
   await second.getByRole('button', { name: 'Add result to issue draft' }).click();
+  await second.getByRole('button', { name: 'Edit draft' }).click();
+  await second.getByLabel('Issue summary · Markdown').fill('Queued behind the conflict');
+  await background.evaluate(async key => {
+    const saved = (await chrome.storage.local.get(key))[key];
+    await chrome.storage.local.set({ [key]: { ...saved, contractResult: 'Changed in another tab' } });
+  }, draftKey);
+  await first.evaluate(() => (globalThis as any).releaseDraftLock());
   await expect(second.getByRole('alert')).toContainText('changed in another tab');
+  await expect(second.getByLabel('Issue summary · Markdown')).toHaveValue('Queued behind the conflict');
+  await expect.poll(async () => {
+    const data = await background.evaluate(async id => chrome.storage.local.get(`shareDraft:${id}`), sessionId);
+    return data[`shareDraft:${sessionId}`].draft.body;
+  }).toBe('Queued behind the conflict');
   const result = await background.evaluate(async id => chrome.storage.local.get(`shareDraft:${id}`), sessionId);
-  expect(result[`shareDraft:${sessionId}`].contractResult).toContain('/orderId:');
+  expect(result[`shareDraft:${sessionId}`].contractResult).toBe('Changed in another tab');
+  await expect(second.getByLabel('Attached contract result')).toContainText('Changed in another tab');
+  await expect(second.getByLabel('Issue title')).toHaveValue('My pending title');
 
   await first.reload();
   await first.getByText('Check an API response against a contract').click();
@@ -404,6 +517,17 @@ test('keeps contract evidence and draft edits consistent across share tabs', asy
     name: 'other.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(contract)),
   });
   await first.getByRole('button', { name: 'Check response' }).click();
+  await second.evaluate(async key => {
+    await new Promise<void>(resolve => {
+      void navigator.locks.request(key, async () => {
+        await new Promise<void>(release => {
+          (globalThis as any).releaseDraftLock = release;
+          resolve();
+        });
+      });
+    });
+  }, draftKey);
+  await first.getByRole('button', { name: 'Add result to issue draft' }).click();
   await background.evaluate(async id => {
     const key = `shareDraft:${id}`;
     const saved = (await chrome.storage.local.get(key))[key];
@@ -411,9 +535,198 @@ test('keeps contract evidence and draft edits consistent across share tabs', asy
       ...saved, attempt: { id: 'pending', repository: 'owner/repo', startedAt: '2026-01-01T00:00:00Z' },
     } });
   }, sessionId);
-  await first.getByRole('button', { name: 'Add result to issue draft' }).click();
+  await second.evaluate(() => (globalThis as any).releaseDraftLock());
   await expect(first.getByRole('alert')).toContainText('changed in another tab');
+  await expect(first.getByRole('button', { name: 'Check GitHub issue' })).toBeVisible();
   const saved = await background.evaluate(async id => chrome.storage.local.get(`shareDraft:${id}`), sessionId);
-  expect(saved[`shareDraft:${sessionId}`].contractResult).toContain('contract.json');
+  expect(saved[`shareDraft:${sessionId}`].contractResult).toBe('Changed in another tab');
   expect(saved[`shareDraft:${sessionId}`].attempt.id).toBe('pending');
+});
+
+test('keeps failed draft edits and blocks filing until they are saved', async ({
+  context, background, extensionId,
+}) => {
+  const app = await context.newPage();
+  await app.goto('/');
+  const started = await dispatch<{ ok: boolean; session: { id: string } }>(background, {
+    kind: 'session/start',
+    tabId: await tabIdForUrl(background, 'http://localhost:5319'),
+  });
+  expect(started.ok).toBe(true);
+  await dispatch(background, { kind: 'session/stop' });
+  const page = await context.newPage();
+  await page.goto(extUrl(extensionId, `share.html?session=${started.session.id}`));
+  await expect(page.getByLabel('Issue title')).toBeVisible();
+  await page.evaluate(() => {
+    const storage = chrome.storage.local;
+    const save = storage.set.bind(storage);
+    let fail = true;
+    storage.set = async items => {
+      if (fail && Object.keys(items).some(key => key.startsWith('shareDraft:'))) {
+        fail = false;
+        throw new Error('test storage failure');
+      }
+      return save(items);
+    };
+  });
+  await page.getByLabel('Issue title').fill('Title retained after failure');
+  await expect(page.getByRole('alert')).toContainText('Could not save this draft locally');
+  await expect(page.getByLabel('Issue title')).toHaveValue('Title retained after failure');
+  await page.getByRole('button', { name: 'File GitHub issue' }).click();
+  await expect(page.getByRole('alert')).toContainText('An edit was not saved');
+  await page.getByRole('button', { name: 'Edit draft' }).click();
+  await page.getByLabel('Issue summary · Markdown').fill('Second edit');
+  await expect.poll(async () => {
+    const key = `shareDraft:${started.session.id}`;
+    return (await background.evaluate(async k => chrome.storage.local.get(k), key))[key];
+  }).toMatchObject({ draft: { title: 'Title retained after failure', body: 'Second edit' } });
+  await page.reload();
+  await expect(page.getByLabel('Issue title')).toHaveValue('Title retained after failure');
+  await page.getByRole('button', { name: 'Edit draft' }).click();
+  await expect(page.getByLabel('Issue summary · Markdown')).toHaveValue('Second edit');
+});
+
+test('cancels summary lock waits and keeps newer cross-tab edits', async ({
+  context, background, extensionId,
+}) => {
+  const app = await context.newPage();
+  await app.goto('/');
+  const started = await dispatch<{ ok: boolean; session: { id: string } }>(background, {
+    kind: 'session/start',
+    tabId: await tabIdForUrl(background, 'http://localhost:5319'),
+  });
+  expect(started.ok).toBe(true);
+  await dispatch(background, { kind: 'marker/add', name: 'Test finding' });
+  await dispatch(background, { kind: 'session/stop' });
+  await background.evaluate(async () => {
+    await chrome.storage.local.set({ sharingSettings: {
+      provider: 'openai',
+      models: { openai: { apiKey: 'test-key', model: 'test-model', baseUrl: 'https://api.openai.com/v1' } },
+    } });
+  });
+  const first = await context.newPage();
+  const second = await context.newPage();
+  const url = extUrl(extensionId, `share.html?session=${started.session.id}`);
+  await first.goto(url);
+  await second.goto(url);
+  await first.getByText('Report options').click();
+  const regenerate = first.getByRole('button', { name: 'Regenerate summary' });
+  await expect(regenerate).toBeEnabled();
+  let requests = 0;
+  let releaseResponse!: () => void;
+  let requestReceived!: () => void;
+  const received = new Promise<void>(resolve => { requestReceived = resolve; });
+  const responseGate = new Promise<void>(resolve => { releaseResponse = resolve; });
+  await context.route('https://api.openai.com/v1/chat/completions', async route => {
+    requests++;
+    requestReceived();
+    await responseGate;
+    await route.fulfill({ json: { choices: [{ finish_reason: 'stop', message: {
+      content: JSON.stringify({ title: 'Generated title', body: 'Generated body' }),
+    } }] } });
+  });
+  const key = `shareDraft:${started.session.id}`;
+  await second.evaluate(async draftKey => {
+    await new Promise<void>(resolve => {
+      void navigator.locks.request(draftKey, async () => {
+        await new Promise<void>(release => {
+          (globalThis as any).releaseDraftLock = release;
+          resolve();
+        });
+      });
+    });
+  }, key);
+  await regenerate.click();
+  await first.getByRole('button', { name: 'Cancel' }).click();
+  await expect(first.getByRole('alert')).toContainText('Cancelled');
+  expect(requests).toBe(0);
+  await second.evaluate(() => (globalThis as any).releaseDraftLock());
+
+  await regenerate.click();
+  await received;
+  await second.getByLabel('Issue title').fill('Changed while generating');
+  await expect.poll(async () => {
+    const data = await background.evaluate(async draftKey => chrome.storage.local.get(draftKey), key);
+    return data[key]?.draft.title;
+  }).toBe('Changed while generating');
+  releaseResponse();
+  await expect(first.getByRole('alert')).toContainText('saved draft changed');
+  await expect(first.getByLabel('Issue title')).toHaveValue('Changed while generating');
+  expect(requests).toBe(1);
+
+  await background.evaluate(async draftKey => {
+    const saved = (await chrome.storage.local.get(draftKey))[draftKey];
+    await chrome.storage.local.set({ [draftKey]: { ...saved, publication: {
+      level: 'L2', destination: { accountId: 'a', projectName: 'p', accessAppId: 'i', teamDomain: 'team' },
+      deployment: { id: 'd', environment: 'preview', url: 'https://test.pages.dev', latest_stage: { name: 'deploy', status: 'success' } },
+    } } });
+  }, key);
+  await expect(first.getByRole('combobox', { name: 'Report detail', exact: true })).toHaveValue('L2');
+
+  await background.evaluate(async draftKey => {
+    const saved = (await chrome.storage.local.get(draftKey))[draftKey];
+    await chrome.storage.local.set({ [draftKey]: {
+      ...saved, attempt: { id: 'pending', repository: 'owner/repo', startedAt: '2026-01-01T00:00:00Z' },
+    } });
+  }, key);
+  await expect(regenerate).toBeDisabled();
+  expect(requests).toBe(1);
+});
+
+test('refuses an oversized response asset before decoding it', async ({
+  context, background, extensionId,
+}) => {
+  const app = await context.newPage();
+  await app.goto('/');
+  const started = await dispatch<{ ok: boolean; session: { id: string } }>(background, {
+    kind: 'session/start',
+    tabId: await tabIdForUrl(background, 'http://localhost:5319'),
+  });
+  expect(started.ok).toBe(true);
+  await app.route('**/api/large', route => route.fulfill({ json: { ok: true } }));
+  await app.evaluate(async () => { await (await fetch('/api/large')).json(); });
+  await dispatch(background, { kind: 'session/stop' });
+  const sessionId = started.session.id;
+  await background.evaluate(async id => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('session-recorder');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const events = await new Promise<any[]>((resolve, reject) => {
+      const request = db.transaction('events').objectStore('events').getAll();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const event = events.find(e => e.sessionId === id && e.type === 'net-request' && e.payload.url.endsWith('/api/large'));
+    if (!event) throw new Error('Request was not recorded.');
+    event.payload.responseBody = { present: true, truncated: true, assetId: 'large-body', mime: 'application/json' };
+    const transaction = db.transaction(['events', 'assets'], 'readwrite');
+    transaction.objectStore('events').put(event);
+    const blob = new Blob([new Uint8Array(5 * 1024 * 1024 + 1)], { type: 'application/json' });
+    transaction.objectStore('assets').put({ id: 'large-body', sessionId: id, kind: 'net-body',
+      mime: 'application/json', size: blob.size, blob });
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+    });
+    db.close();
+  }, sessionId);
+  const page = await context.newPage();
+  await page.goto(extUrl(extensionId, `share.html?session=${sessionId}`));
+  await page.getByText('Check an API response against a contract').click();
+  const request = page.getByLabel('Recorded request').locator('option').filter({ hasText: '/api/large' });
+  await page.getByLabel('Recorded request').selectOption(await request.getAttribute('value') as string);
+  await page.getByLabel('Contract file').setInputFiles({
+    name: 'contract.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+  });
+  await page.evaluate(() => {
+    const original = Blob.prototype.text;
+    Blob.prototype.text = function () {
+      if (this.size > 5 * 1024 * 1024) throw new Error('The oversized asset was decoded');
+      return original.call(this);
+    };
+  });
+  await page.getByRole('button', { name: 'Check response' }).click();
+  await expect(page.getByRole('status')).toContainText('5 MiB byte limit');
 });

@@ -3,6 +3,7 @@ import { initialShareState, shareReducer } from '@/entrypoints/share/reducer';
 import { SessionBuilder } from '@/lib/fixtures/session-builder';
 import { defaultSharingSettings } from './settings';
 import { withContractResult } from './draft';
+import { marked } from 'marked';
 
 describe('share workflow state', () => {
   it('preserves a recoverable deployment and edited draft after an operation fails', () => {
@@ -53,5 +54,11 @@ describe('share workflow state', () => {
   it('indents all lines after CR, CRLF and LF in attached evidence', () => {
     const draft = withContractResult({ title: 't', body: 'body' }, 'a\rb\r\nc\nd');
     expect(draft.body).toContain('    a\n    b\n    c\n    d');
+  });
+  it('keeps the evidence heading outside an unclosed draft code fence', () => {
+    const draft = withContractResult({ title: 't', body: '```js\nunfinished' }, '/orderId: invalid');
+    const html = marked.parse(draft.body, { async: false });
+    expect(html).toContain('<h3>API contract check</h3>');
+    expect(html.indexOf('<h3>')).toBeLessThan(html.indexOf('<pre><code class="language-js">'));
   });
 });

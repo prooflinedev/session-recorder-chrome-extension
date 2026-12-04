@@ -106,7 +106,7 @@ export function checkContract(spec: unknown, request: NetRequestPayload, text: s
     throw new Error('No supported JSON response schema for this status and media type.');
   const content = response.content[mime] ?? response.content['application/*'] ?? response.content['*/*'];
   if (!object(content)) throw new Error('No supported JSON response schema for this status and media type.');
-  if (text.includes('«redacted»')) throw new Error('The response contains redacted values.');
+  if (request.responseBody?.redacted === true) throw new Error('The response contains redacted values.');
   const components = object(spec.components) && object(spec.components.schemas) ? spec.components.schemas : {};
   const schema = responseSchema(content.schema, components);
   const data: unknown = JSON.parse(text);
@@ -116,6 +116,10 @@ export function checkContract(spec: unknown, request: NetRequestPayload, text: s
     const current = pending.pop()!;
     if (current.depth > 64 || ++count > 100000)
       throw new Error('The response exceeds the supported complexity limit.');
+    // Older recordings lack provenance. Preserve the conservative check for
+    // exact marker values, but do not mistake property names or longer strings for redaction.
+    if (request.responseBody?.redacted === undefined && current.value === '«redacted»')
+      throw new Error('The response may contain redacted values.');
     if (current.value && typeof current.value === 'object') {
       for (const value of Object.values(current.value)) pending.push({ value, depth: current.depth + 1 });
     }

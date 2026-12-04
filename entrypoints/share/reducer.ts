@@ -6,6 +6,7 @@ import { initialDraft, type Publication, type SavedDraft } from '@/lib/sharing/d
 import type { IssueDraft } from '@/lib/sharing/summary';
 
 export interface ShareState {
+  unsaved: boolean;
   contractResult?: string;
   summaryRequestId?: string;
   session?: Session;
@@ -36,6 +37,7 @@ export type ShareAction =
   | { type: 'draft'; draft: IssueDraft; source?: ShareState['draftSource'] }
   | { type: 'saved'; saved: SavedDraft }
   | { type: 'contract'; result?: string }
+  | { type: 'unsaved'; value: boolean; message?: string }
   | { type: 'repository'; repository: string }
   | { type: 'confirm-delete'; confirming: boolean }
   | { type: 'start'; operation: ShareState['operation'] }
@@ -48,6 +50,7 @@ export type ShareAction =
 
 export function initialShareState(level: VerbosityLevel): ShareState {
   return {
+    unsaved: false,
     settings: defaultSharingSettings(),
     level,
     files: [],
@@ -104,6 +107,8 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
       };
     case 'contract':
       return { ...state, contractResult: action.result };
+    case 'unsaved':
+      return { ...state, unsaved: action.value, error: action.message ?? '' };
     case 'draft':
       return { ...state, draft: action.draft, draftSource: action.source ?? 'edited' };
     case 'saved':
@@ -111,6 +116,10 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         ...state,
         ...action.saved,
         contractResult: action.saved.contractResult,
+        publication: action.saved.publication,
+        issue: action.saved.issue,
+        attempt: action.saved.attempt,
+        summaryRequestId: action.saved.summaryRequestId,
         draftSource: action.saved.draftSource ?? 'edited',
       };
     case 'repository':
