@@ -473,7 +473,7 @@ describe('renderReport problems summary', () => {
     const summary = md.indexOf('## Problems at a glance');
     expect(summary).toBeGreaterThan(-1);
     expect(summary).toBeLessThan(md.indexOf('## Timeline'));
-    expect(md).toContain('- [00:03] 500 POST /v1/orders');
+    expect(md).toContain('- [00:03] `500 POST /v1/orders`');
   });
 
   it('does not list network-origin errors twice', () => {
@@ -492,10 +492,10 @@ describe('renderReport problems summary', () => {
     ];
     const md = renderReport({ ...input, events });
     expect(md).toContain('**Failed requests** (2):');
-    expect(md).toContain('- [00:01] 401 GET /api/me (×2)');
+    expect(md).toContain('- [00:01] `401 GET /api/me` (×2)');
     expect(md).not.toContain('200 GET /api/me\n- ');
     expect(md).toContain('**Errors** (3):');
-    expect(md).toContain('- [00:04] Boom (×3)');
+    expect(md).toContain('- [00:04] `Boom` (×3)');
   });
 
   it('counts transport failures and caps the list', () => {
@@ -507,8 +507,78 @@ describe('renderReport problems summary', () => {
       ),
     ];
     const md = renderReport({ ...input, events });
-    expect(md).toContain('- [00:00] FAILED GET /down');
+    expect(md).toContain('- [00:00] `FAILED GET /down`');
     expect(md).toContain('- …and 3 more distinct');
+  });
+
+  it('groups retries that differ only by query value or id', () => {
+    const input = buildSession();
+    const events = [
+      net(1000, 'GET', 'https://app.example.com/api/orders/12?page=1', { status: 500 }),
+      net(2000, 'GET', 'https://app.example.com/api/orders/34?page=2', { status: 500 }),
+    ];
+    const md = renderReport({ ...input, events });
+    expect(md).toContain('- [00:01] `500 GET /api/orders/:id` (×2)');
+  });
+
+  it('shows recorded labels as inline code so no markup in them is active', () => {
+    const input = buildSession();
+    const events = [
+      ev({
+        t: 1000,
+        tabId: 1,
+        type: 'error',
+        payload: { message: 'Bad <img src=https://evil.example/x.png> ![p](https://evil.example/y.png)', origin: 'exception' },
+      }),
+    ];
+    const md = renderReport({ ...input, events });
+    expect(md).toContain('- [00:01] `Bad <img src=https://evil.example/x.png> ![p](https://evil.example/y.png)`');
+  });
+
+  it('keeps a network-origin error whose linked request is not listed', () => {
+    const input = buildSession();
+    const events = [
+      net(1000, 'GET', 'https://app.example.com/ok', { status: 200 }),
+      ev({
+        t: 2000,
+        tabId: 1,
+        type: 'error',
+        payload: { message: 'Fetch failed', origin: 'network', linkedRequestId: 'req_missing' },
+      }),
+    ];
+    const md = renderReport({ ...input, events });
+    expect(md).toContain('**Errors** (1):');
+    expect(md).toContain('`Fetch failed`');
+  });
+
+  it('skips a network-origin error whose linked request is listed', () => {
+    const input = buildSession();
+    const events = [
+      net(1000, 'GET', 'https://app.example.com/api/pay', { status: 500 }),
+      ev({
+        t: 1100,
+        tabId: 1,
+        type: 'error',
+        payload: { message: 'Pay failed', origin: 'network', linkedRequestId: 'req_1000' },
+      }),
+    ];
+    const md = renderReport({ ...input, events });
+    expect(md).toContain('`500 GET /api/pay`');
+    expect(md).not.toContain('**Errors**');
+  });
+
+  it('keeps an unlinked network-origin error when its tab has no listed failure', () => {
+    const input = buildSession();
+    const events = [
+      ev({
+        t: 2000,
+        tabId: 1,
+        type: 'error',
+        payload: { message: 'Socket closed', origin: 'network' },
+      }),
+    ];
+    const md = renderReport({ ...input, events });
+    expect(md).toContain('**Errors** (1):');
   });
 
   it('is left out when nothing failed', () => {

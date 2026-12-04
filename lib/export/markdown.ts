@@ -23,6 +23,7 @@ import type {
   VerbosityLevel,
 } from '@/lib/session/types';
 import { buildAnchorMap } from './anchor';
+import { normalizePath } from './trimmer';
 
 export interface RenderInput {
   session: Session;
@@ -197,17 +198,40 @@ function renderProblems(events: SessionEvent[], lines: string[]): void {
   const requests = new Map<string, ProblemGroup>();
   const errors = new Map<string, ProblemGroup>();
 
+  // Ids of the requests that are listed below as failed, so a network-origin
+  // error is only skipped when the request it points at is really shown.
+  const listedRequestIds = new Set<string>();
+  const tabsWithListedFailure = new Set<number | undefined>();
+  for (const e of events) {
+    if (e.type === 'net-request' && isFailedRequest(e.payload)) {
+      listedRequestIds.add(e.payload.requestId);
+      tabsWithListedFailure.add(e.tabId);
+    }
+  }
+
   for (const e of events) {
     if (e.type === 'net-request') {
       const p = e.payload;
+      if (!isFailedRequest(p)) continue;
       const status = p.failed ? 'FAILED' : p.status;
-      if (!p.failed && !(typeof status === 'number' && status >= 400)) continue;
-      const label = `${status} ${p.method} ${urlPath(p.url)}`;
+      // normalizePath drops the query and folds id-shaped segments, so retries
+      // that differ only by id or query value land in one group.
+      const label = `${status} ${p.method} ${normalizePath(p.url)}`;
       // A collapsed request already stands for several similar ones.
       addProblem(requests, label, e.t, p.collapsed?.count ?? 1);
     } else if (e.type === 'error') {
-      // Network errors are already listed as failed requests.
-      if (e.payload.origin === 'network') continue;
+      // A network error whose failed request is listed above would be a
+      // duplicate. With a linked request id the match is exact; without one,
+      // the error is treated as a duplicate only when its tab has a listed
+      // failure. Otherwise it is kept, so it never disappears from the digest.
+      if (e.payload.origin === 'network') {
+        const linked = e.payload.linkedRequestId;
+        const duplicate =
+          linked !== undefined
+            ? listedRequestIds.has(linked)
+            : tabsWithListedFailure.has(e.tabId);
+        if (duplicate) continue;
+      }
       const label = oneLine(e.payload.message);
       addProblem(errors, label, e.t, e.payload.repeat ?? 1);
     } else if (e.type === 'console' && e.payload.level === 'error') {
@@ -223,6 +247,13 @@ function renderProblems(events: SessionEvent[], lines: string[]): void {
   lines.push('');
   listProblems('Failed requests', requests, lines);
   listProblems('Errors', errors, lines);
+}
+
+function isFailedRequest(p: {
+  failed?: boolean;
+  status?: number | null;
+}): boolean {
+  return Boolean(p.failed) || (typeof p.status === 'number' && p.status >= 400);
 }
 
 function addProblem(
@@ -248,7 +279,9 @@ function listProblems(
   lines.push('');
   for (const g of all.slice(0, MAX_PROBLEMS_LISTED)) {
     const times = g.count > 1 ? ` (×${g.count})` : '';
-    lines.push(`- [${formatClock(g.firstT)}] ${escapeInline(g.label)}${times}`);
+    // Labels come from the recorded page, so they are shown as inline code:
+    // no markdown or HTML in them (images, links, tags) can become active.
+    lines.push(`- [${formatClock(g.firstT)}] \`${escapeInline(g.label)}\`${times}`);
   }
   if (all.length > MAX_PROBLEMS_LISTED) {
     lines.push(`- …and ${all.length - MAX_PROBLEMS_LISTED} more distinct`);
