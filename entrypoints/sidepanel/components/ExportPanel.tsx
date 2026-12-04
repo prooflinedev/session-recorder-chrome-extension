@@ -19,6 +19,7 @@ import { buildBundle, estimateForLevels } from '@/lib/export/bundle';
 import { zipFiles } from '@/lib/export/zip';
 import DOMPurify from 'dompurify';
 import { applyLevel } from '@/lib/export/trimmer';
+import { describeOmissions } from '@/lib/export/omissions';
 import { buildReportHtml } from '@/lib/export/report-html';
 import { broadcast, onBroadcast, type TokenEstimate } from '@/lib/messaging';
 import type { VerbosityLevel } from '@/lib/session/types';
@@ -256,6 +257,7 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
 
 function omitNote(est: TokenEstimate | undefined): string {
   if (!est) return '';
+  if (est.omissions) return describeOmissions(est.omissions);
   if (est.omitted.length === 0) return 'Full fidelity, nothing omitted';
   return `Omits: ${est.omitted.join(', ')}`;
 }

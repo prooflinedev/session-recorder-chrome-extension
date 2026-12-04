@@ -13,6 +13,8 @@
  */
 
 import { isDictatedSpeech } from '@/lib/session/events';
+import type { Omissions } from './omissions';
+import { isComplete } from './omissions';
 import type {
   AnnotationShape,
   AssetMeta,
@@ -29,6 +31,8 @@ export interface RenderInput {
   events: SessionEvent[];
   assets: AssetMeta[];
   level: VerbosityLevel;
+  /** What this export left out, so no reader mistakes a summary for the whole. */
+  omissions?: Omissions;
   /** Zip-relative path for an asset, or undefined if it is not included. */
   assetPath: (assetId: string) => string | undefined;
   /** Set when the bundle includes a compiled OpenAPI spec (captureApiSpec). */
@@ -126,6 +130,48 @@ export function renderManifest(input: RenderInput): string {
 }
 
 // ----------------------------------------------------------------------------
+// Omissions ledger
+// ----------------------------------------------------------------------------
+
+const LEVEL_NAME: Record<VerbosityLevel, string> = {
+  L0: 'Full fidelity',
+  L1: 'Standard',
+  L2: 'Compact',
+  L3: 'Minimal',
+};
+
+/**
+ * One line, in the header, saying what this level dropped.
+ *
+ * Without it a shorter report reads as "this never happened". With it the
+ * reader can tell absent evidence from trimmed evidence before reading the
+ * timeline. It stays a single bounded line on purpose: the disclosure must not
+ * cost more than the trimming it describes, and the report must keep shrinking
+ * as the level rises. The list is capped so the line cannot grow with the
+ * session.
+ */
+function omissionsLine(input: RenderInput): string | null {
+  const o = input.omissions;
+  if (!o) return null;
+  if (isComplete(o)) {
+    return `- **Omitted:** nothing. Full-fidelity export (${o.level}): every captured event and attachment is here.`;
+  }
+  const MAX_LABELS = 4;
+  const labels = o.groups.slice(0, MAX_LABELS).map((g) => `${g.label} ×${g.count}`);
+  const more = o.groups.length - MAX_LABELS;
+  if (more > 0) labels.push(`${more} more kind${more === 1 ? '' : 's'}`);
+  const assets =
+    o.assetsExcluded > 0
+      ? `; ${o.assetsExcluded} attachment(s) not in the zip`
+      : '';
+  const kept =
+    o.capturedEvents === o.reportedEvents
+      ? 'all captured events'
+      : `${o.reportedEvents} of ${o.capturedEvents} captured events`;
+  return `- **Omitted:** ${kept} kept, ${labels.join(', ').toLowerCase()}${assets}. All of it is in the full-fidelity export.`;
+}
+
+// ----------------------------------------------------------------------------
 // Header
 // ----------------------------------------------------------------------------
 
@@ -147,6 +193,8 @@ function renderHeader(
   lines.push(`- **Date:** ${new Date(session.startedAt).toISOString()}`);
   lines.push(`- **Duration:** ${formatClock(durationMs)}`);
   lines.push(`- **Verbosity level:** ${input.level}`);
+  const omittedLine = omissionsLine(input);
+  if (omittedLine) lines.push(omittedLine);
   lines.push(`- **Events:** ${events.length}`);
   if (input.openapi) {
     lines.push(
