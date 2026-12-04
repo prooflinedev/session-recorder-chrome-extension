@@ -454,3 +454,70 @@ body {
 
 .r-annotation-comment { margin: 12px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .r-annotation-target { display: block; margin-bottom: 12px; overflow-wrap: anywhere; }
+
+/* ---- Playwright test preview ---- */
+
+.r-pw-wrap {
+  padding-bottom: 0;
+}
+
+.r-pw {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 14px 16px;
+  margin-bottom: 18px;
+}
+
+.r-pw__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.r-pw__title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.r-pw__title {
+  font-size: 14px;
+}
+
+.r-pw__meta {
+  font-size: 12px;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
+.r-pw__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.r-pw__warnings {
+  margin: 0 0 10px;
+  padding: 8px 12px 8px 26px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+
+.r-pw__code {
+  margin: 0;
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 360px;
+}
