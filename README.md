@@ -9,7 +9,7 @@ Session Recorder is a **free, open-source Chrome extension** for QA and product 
 ## Record → annotate → file
 
 1. Open the extension beside the app you want to test and select **Record**. The arrow next to it contains capture options, including microphone and video.
-2. Reproduce the problem. Toggle **Annotate** to select a page element or drag a rectangle and add a comment. You can also mark up a screenshot, dictate into a comment, attach a file, or add a note.
+2. Reproduce the problem. Toggle **Annotate** to select a page element or drag a rectangle and add a comment. You can also mark up a screenshot, dictate into a comment, attach a file, or add a note. Switch the live timeline to **Problems** to see exceptions, console errors and failed requests as they happen, or **Notes** to review what you added; both stay available after routine activity scrolls past.
 3. Stop recording. A full-page report opens with the issue draft and evidence. Select **File issue** to generate a summary, publish the report, and create the GitHub issue using your configured services.
 
 The arrow beside **File issue** selects a repository and remembers your last choice for new reports. Annotations and spoken notes lead the AI summary; console and network details support it. Filing shows progress and can be canceled.
