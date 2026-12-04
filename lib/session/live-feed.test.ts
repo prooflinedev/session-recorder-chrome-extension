@@ -6,6 +6,7 @@ import {
   emptyFeed,
   feedEvents,
   laneOf,
+  restoreFeed,
   type LiveFeed,
 } from './live-feed';
 import type { EventPayloadMap, EventType, SessionEvent } from './types';
@@ -171,5 +172,30 @@ describe('appendToFeed', () => {
     const before = emptyFeed();
     appendToFeed(before, ev('error', { message: 'x', origin: 'exception' }));
     expect(before).toEqual(emptyFeed());
+  });
+});
+
+describe('restoreFeed', () => {
+  it('rebuilds counts and lanes from a resumed recording', () => {
+    const crash = ev('error', { message: 'before restart', origin: 'exception' });
+    const marker = ev('marker', { name: 'here' });
+    const stored = [crash, marker, ...Array.from({ length: 40 }, () => request(200))];
+    const restored = restoreFeed(stored, emptyFeed());
+
+    expect(restored.tally).toEqual({ problem: 1, note: 1 });
+    expect(feedEvents(restored, 'problem')).toEqual([crash]);
+    expect(restored.recent).toHaveLength(FEED_RECENT_LIMIT);
+  });
+
+  it('keeps events captured during the read without counting overlaps twice', () => {
+    const stored = [ev('error', { message: 'old', origin: 'exception' })];
+    const both = ev('console', { level: 'error', text: 'flushed while reading' });
+    const fresh = ev('note', { text: 'after restart' });
+    const live = feedOf([both, fresh]);
+    const restored = restoreFeed([...stored, both], live);
+
+    expect(restored.tally).toEqual({ problem: 2, note: 1 });
+    expect(feedEvents(restored, 'problem').map((e) => e.id)).toEqual([stored[0]!.id, both.id]);
+    expect(feedEvents(restored, 'note')).toEqual([fresh]);
   });
 });

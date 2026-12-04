@@ -45,7 +45,7 @@ import type {
   VoiceSegmentPayload,
 } from '@/lib/session/types';
 import { PROTECTED_TYPES, isDictatedSpeech, scoreEvent } from '@/lib/session/events';
-import { appendToFeed, emptyFeed, type LiveFeed } from '@/lib/session/live-feed';
+import { appendToFeed, emptyFeed, restoreFeed, type LiveFeed } from '@/lib/session/live-feed';
 import {
   makeDefaultSettings,
   STORAGE_KEYS,
@@ -2055,6 +2055,11 @@ class Orchestrator {
       this.network.reset();
       this.console.reset();
       this.screenshots.reset();
+
+      // Restore the timeline's problems, notes and counts from the recording.
+      // Events captured while this reads are merged rather than overwritten.
+      const stored = await getEvents(live.id).catch(() => []);
+      if (this.current === live) this.feed = restoreFeed(stored, this.feed);
 
       const primary =
         live.tabs.find((t) => t.role === 'primary') ?? live.tabs[0];
