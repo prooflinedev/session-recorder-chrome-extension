@@ -152,7 +152,7 @@ export type ResponseFor = {
   'marker/add': { ok: boolean };
   'note/add': { ok: boolean };
   'annotation/toggle': { ok: boolean; annotating: boolean };
-  'file/attach': { ok: boolean };
+  'file/attach': { ok: boolean; error?: string };
   'mic/toggle': { ok: boolean; micOn: boolean; error?: string };
   'video/toggle': { ok: boolean; videoOn: boolean; error?: string };
   'transcription/retry': { ok: boolean };

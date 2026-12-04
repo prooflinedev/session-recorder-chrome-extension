@@ -273,14 +273,29 @@ export const useSidepanel = create<SidepanelStore>((set, get) => ({
   },
 
   attachFile: async (file, note) => {
-    const dataUrl = await fileToDataUrl(file);
-    await sendMessage({
-      kind: 'file/attach',
-      fileName: file.name,
-      mime: file.type || 'application/octet-stream',
-      dataUrl,
-      note,
-    });
+    // Check the recording's limit before reading the file: a large file would
+    // be read into memory and then exceed Chrome's message size, failing
+    // without a word.
+    const cap = get().session?.settings.fileCapBytes ?? DEFAULT_SETTINGS.fileCapBytes;
+    if (file.size > cap) {
+      set({
+        error: `${file.name} is ${formatBytes(file.size)}. Files up to ${formatBytes(cap)} can be attached; the limit is in Settings → Capture.`,
+      });
+      return;
+    }
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      const res = await sendMessage({
+        kind: 'file/attach',
+        fileName: file.name,
+        mime: file.type || 'application/octet-stream',
+        dataUrl,
+        note,
+      });
+      if (!res.ok) set({ error: res.error ?? `Could not attach ${file.name}.` });
+    } catch (err) {
+      set({ error: `Could not attach ${file.name}: ${describeError(err)}` });
+    }
   },
 
   dismissError: () => set({ error: undefined }),
