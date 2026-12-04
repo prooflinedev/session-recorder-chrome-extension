@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { initialShareState, shareReducer } from '@/entrypoints/share/reducer';
 import { SessionBuilder } from '@/lib/fixtures/session-builder';
 import { defaultSharingSettings } from './settings';
+import { withContractResult } from './draft';
 
 describe('share workflow state', () => {
   it('preserves a recoverable deployment and edited draft after an operation fails', () => {
@@ -40,5 +41,17 @@ describe('share workflow state', () => {
     const state = shareReducer(initialShareState('L1'), {type: 'prepare', level: 'L2'});
     expect(state.files).toEqual([]);
     expect(state.preparing).toBe(true);
+  });
+
+  it('clears a stale result when the saved draft has no result', () => {
+    const state = { ...initialShareState('L1'), contractResult: 'old result' };
+    const updated = shareReducer(state, { type: 'saved', saved: {
+      draft: { title: 'Title', body: 'Body' }, repository: 'owner/repo',
+    } });
+    expect(updated.contractResult).toBeUndefined();
+  });
+  it('indents all lines after CR, CRLF and LF in attached evidence', () => {
+    const draft = withContractResult({ title: 't', body: 'body' }, 'a\rb\r\nc\nd');
+    expect(draft.body).toContain('    a\n    b\n    c\n    d');
   });
 });

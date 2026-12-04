@@ -44,4 +44,61 @@ describe('recorded response contract check', () => {
     const api = { ...spec, components: { schemas: { ...spec.components.schemas, Customer: { format: 'email' } } } };
     expect(checkContract(api, request, '{"orderId":"1"}')).toContain('passed');
   });
+
+  it('requires origin confirmation before choosing a more specific relative route', () => {
+    const operation = spec.paths['/orders'].post;
+    const api = { ...spec, paths: {
+      '/orders': { post: { ...operation, servers: [{ url: '/' }] } },
+      '/{id}': { post: operation },
+    } };
+    expect(() => checkContract(api, request, '{"orderId":"1"}')).toThrow('Confirm');
+    expect(checkContract(api, request, '{"orderId":"1"}', 'https://example.test')).toContain('passed');
+  });
+  it('refuses equal matches when one has an unconfirmed relative server', () => {
+    const operation = spec.paths['/orders'].post;
+    const api = { ...spec, paths: {
+      '/{name}': { post: operation },
+      '/{id}': { post: { ...operation, servers: [{ url: '/' }] } },
+    } };
+    expect(() => checkContract(api, request, '{}')).toThrow('unique');
+  });
+  it('uses exact status before ranges and default and supports JSON media ranges', () => {
+    const body = (schema: object) => ({ content: { 'application/*': { schema } } });
+    const api = { ...spec, paths: { '/orders': { post: { responses: {
+      '200': body({ type: 'string' }),
+      '2XX': body({ type: 'object' }),
+      default: body({ type: 'array' }),
+    } } } } };
+    expect(checkContract(api, request, '{}')).toContain('invalid');
+    expect(checkContract(api, { ...request, status: 201, mime: 'application/problem+json' }, '{}')).toContain('passed');
+    expect(checkContract(api, { ...request, status: 400 }, '[]')).toContain('passed');
+  });
+  it('prefers the exact content type and requires its schema', () => {
+    const api = { ...spec, paths: { '/orders': { post: { responses: { '200': { content: {
+      'application/json': {}, 'application/*': { schema: { type: 'object' } },
+    } } } } } } };
+    expect(() => checkContract(api, request, '{}')).toThrow('Unsupported schema');
+  });
+  it('validates required fields and array items', () => {
+    expect(checkContract(spec, request, '{}')).toMatch(/required property.*orderId/);
+    const api = { ...spec, components: { schemas: { Order: {
+      type: 'array', items: { type: 'string' },
+    } } } };
+    expect(checkContract(api, request, '["one", 2]')).toMatch(/\/1:.*string/);
+  });
+  it('rejects schemas and responses over the supported depth', () => {
+    let schema: object = { type: 'string' };
+    let data: unknown = 'x';
+    for (let i = 0; i < 70; i++) {
+      schema = { type: 'array', items: schema };
+      data = [data];
+    }
+    const api = { ...spec, components: { schemas: { Order: schema } } };
+    expect(() => checkContract(api, request, '[]')).toThrow('complexity');
+    expect(() => checkContract(spec, request, JSON.stringify(data))).toThrow('complexity');
+  });
+  it('refuses cyclic component references', () => {
+    const api = { ...spec, components: { schemas: { Order: { $ref: '#/components/schemas/Order' } } } };
+    expect(() => checkContract(api, request, '{}')).toThrow('Recursive');
+  });
 });

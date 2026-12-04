@@ -137,30 +137,38 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       ...patch,
     };
   }
-  function persistEdit(next: SavedDraft) {
-    const edited = snapshot(next);
+  function persistEdit(
+    patch: Partial<SavedDraft>,
+    draftPatch?: Partial<IssueDraft>,
+    contractChange?: { previous?: string },
+  ) {
+    const initial = snapshot();
     const write = writes.current.then(() =>
       navigator.locks.request(draftKey, async () => {
         const stored = (await chrome.storage.local.get(draftKey))[draftKey] as
           SavedDraft | undefined;
-        // Another share tab may already have filed the issue while this tab was editing.
-        const saved = stored
-          ? {
-              ...edited,
-              repository: stored.attempt?.repository ?? stored.issue?.repository ?? edited.repository,
-              publication: stored.publication,
-              issue: stored.issue,
-              attempt: stored.attempt,
-            }
-          : edited;
+        const latest = stored ?? initial;
+        if (contractChange && (latest.attempt || latest.issue || latest.contractResult !== contractChange.previous)) {
+          dispatch({ type: 'saved', saved: latest });
+          throw new Error('The saved issue or contract result changed in another tab. Review the latest draft.');
+        }
+        const saved: SavedDraft = { ...latest, ...patch };
+        if (draftPatch) {
+          saved.draft = { ...latest.draft, ...draftPatch };
+          const currentSource = latest.draftSource ?? (stored ? 'edited' : 'initial');
+          saved.draftSource = draftPatch.body !== undefined ? 'edited'
+            : currentSource === 'initial' ? 'title-edited' : currentSource;
+        }
+        if (latest.attempt || latest.issue) saved.repository = latest.attempt?.repository ?? latest.issue!.repository;
         await chrome.storage.local.set({ [draftKey]: saved });
+        if (contractChange) dispatch({ type: 'contract', result: saved.contractResult });
       }),
     );
     writes.current = write.catch(() => {});
-    void write.catch(() =>
+    void write.catch((error: unknown) =>
       dispatch({
         type: 'error',
-        message: 'Could not save this draft locally. Keep this tab open.',
+        message: error instanceof Error ? error.message : 'Could not save this draft locally. Keep this tab open.',
       }),
     );
   }
@@ -173,30 +181,28 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
           ? 'title-edited'
           : state.draftSource;
     dispatch({ type: 'draft', draft, source: draftSource });
-    persistEdit({
-      draft,
-      draftSource,
-      repository: state.repository,
-      publication: state.publication,
-    });
+    persistEdit({}, patch);
   }
   function setContractResult(result?: string) {
     if (operation.current || state.issue || state.attempt) return;
-    dispatch({ type: 'contract', result });
-    persistEdit(snapshot({ contractResult: result }));
+    persistEdit({ contractResult: result }, undefined, { previous: state.contractResult });
   }
   function editRepository(repository: string) {
     if (operation.current || state.attempt || state.issue) return;
     dispatch({ type: 'repository', repository });
-    persistEdit({ draft: state.draft, repository, publication: state.publication });
+    persistEdit({ repository });
     try {
       const path = repositoryPath(repository);
       void rememberRepository(path).catch(() => dispatch({ type: 'error', message: 'Could not remember the repository selection.' }));
     } catch { /* An incomplete typed repository is saved only with this draft. */ }
   }
   async function remember(publication?: Publication) {
-    dispatch({ type: 'publication', publication });
-    await persist(snapshot({ publication }));
+    await writes.current;
+    await navigator.locks.request(draftKey, async () => {
+      const stored = (await chrome.storage.local.get(draftKey))[draftKey] as SavedDraft | undefined;
+      await chrome.storage.local.set({ [draftKey]: { ...(stored ?? snapshot()), publication } });
+      dispatch({ type: 'publication', publication });
+    });
   }
   async function run(
     kind: ShareState['operation'],
@@ -239,8 +245,19 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
         state.evidence,
         signal,
       );
-      dispatch({ type: 'draft', draft, source: 'generated' });
-      await persist(snapshot({ draft, draftSource: 'generated' }));
+      signal.throwIfAborted();
+      await writes.current;
+      await navigator.locks.request(draftKey, async () => {
+        const stored = (await chrome.storage.local.get(draftKey))[draftKey] as SavedDraft | undefined;
+        const latest = stored ?? snapshot();
+        if (latest.issue || latest.attempt || latest.draft.title !== state.draft.title || latest.draft.body !== state.draft.body) {
+          throw new Error('The saved draft changed while generating the summary. Review the latest draft.');
+        }
+        signal.throwIfAborted();
+        const saved: SavedDraft = { ...latest, draft, draftSource: 'generated' };
+        await chrome.storage.local.set({ [draftKey]: saved });
+        dispatch({ type: 'saved', saved });
+      });
       progress('Summary ready.');
     });
   }

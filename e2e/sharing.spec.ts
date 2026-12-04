@@ -254,6 +254,11 @@ test('files an issue in one click with an automatic summary and protected report
     } } } } },
   };
   await page.getByLabel('Contract file').setInputFiles({
+    name: 'too-large.json', mimeType: 'application/json', buffer: Buffer.alloc(5 * 1024 * 1024 + 1),
+  });
+  await page.getByRole('button', { name: 'Check response' }).click();
+  await expect(page.getByRole('status')).toContainText('5 MiB or smaller');
+  await page.getByLabel('Contract file').setInputFiles({
     name: 'checkout-api.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(contract)),
   });
   await page.getByRole('button', { name: 'Check response' }).click();
@@ -325,4 +330,90 @@ test('files an issue in one click with an automatic summary and protected report
     fullPage: true,
     animations: 'disabled',
   });
+});
+
+test('keeps contract evidence and draft edits consistent across share tabs', async ({
+  context, background, extensionId,
+}) => {
+  const app = await context.newPage();
+  await app.goto('/');
+  const started = await dispatch<{ ok: boolean; session: { id: string } }>(background, {
+    kind: 'session/start',
+    tabId: await tabIdForUrl(background, 'http://localhost:5319'),
+  });
+  expect(started.ok).toBe(true);
+  await app.route('**/api/orders', route => route.fulfill({ json: { orderId: null } }));
+  await app.evaluate(async () => { await (await fetch('/api/orders')).json(); });
+  await dispatch(background, { kind: 'session/stop' });
+  const sessionId = started.session.id;
+  const first = await context.newPage();
+  const second = await context.newPage();
+  const url = extUrl(extensionId, `share.html?session=${sessionId}`);
+  await first.goto(url);
+  await second.goto(url);
+  const contract = {
+    openapi: '3.1.0', info: { title: 'Checkout', version: '1' },
+    servers: [{ url: 'http://localhost:5319/api' }],
+    paths: { '/orders': { get: { responses: { 200: {
+      description: 'OK', content: { 'application/json': {
+        schema: { type: 'object', properties: { orderId: { type: 'string' } } },
+      } },
+    } } } } },
+  };
+  for (const page of [first, second]) {
+    await page.getByText('Check an API response against a contract').click();
+    const selector = page.getByLabel('Recorded request');
+    const request = selector.locator('option').filter({ hasText: '/api/orders' });
+    await expect(request).toHaveCount(1);
+    await selector.selectOption(await request.getAttribute('value') as string);
+    await page.getByLabel('Contract file').setInputFiles({
+      name: 'contract.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(contract)),
+    });
+    await page.getByRole('button', { name: 'Check response' }).click();
+    await expect(page.getByRole('button', { name: 'Add result to issue draft' })).toBeVisible();
+  }
+  await first.getByRole('button', { name: 'Add result to issue draft' }).click();
+  await expect(first.getByLabel('Attached contract result')).toContainText('/orderId:');
+  await second.getByLabel('Issue title').fill('Changed in the second tab');
+  await expect.poll(async () => {
+    const data = await background.evaluate(async id => chrome.storage.local.get(`shareDraft:${id}`), sessionId);
+    return data[`shareDraft:${sessionId}`];
+  }).toMatchObject({
+    draft: { title: 'Changed in the second tab' },
+    contractResult: expect.stringContaining('/orderId:'),
+  });
+  await first.getByRole('button', { name: 'Edit draft' }).click();
+  await first.getByLabel('Issue summary · Markdown').fill('Edited in the first tab');
+  await expect.poll(async () => {
+    const data = await background.evaluate(async id => chrome.storage.local.get(`shareDraft:${id}`), sessionId);
+    return data[`shareDraft:${sessionId}`];
+  }).toMatchObject({
+    draft: { title: 'Changed in the second tab', body: 'Edited in the first tab' },
+    contractResult: expect.stringContaining('/orderId:'),
+  });
+  await second.getByRole('button', { name: 'Add result to issue draft' }).click();
+  await expect(second.getByRole('alert')).toContainText('changed in another tab');
+  const result = await background.evaluate(async id => chrome.storage.local.get(`shareDraft:${id}`), sessionId);
+  expect(result[`shareDraft:${sessionId}`].contractResult).toContain('/orderId:');
+
+  await first.reload();
+  await first.getByText('Check an API response against a contract').click();
+  const selector = first.getByLabel('Recorded request');
+  await selector.selectOption(await selector.locator('option').filter({ hasText: '/api/orders' }).getAttribute('value') as string);
+  await first.getByLabel('Contract file').setInputFiles({
+    name: 'other.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(contract)),
+  });
+  await first.getByRole('button', { name: 'Check response' }).click();
+  await background.evaluate(async id => {
+    const key = `shareDraft:${id}`;
+    const saved = (await chrome.storage.local.get(key))[key];
+    await chrome.storage.local.set({ [key]: {
+      ...saved, attempt: { id: 'pending', repository: 'owner/repo', startedAt: '2026-01-01T00:00:00Z' },
+    } });
+  }, sessionId);
+  await first.getByRole('button', { name: 'Add result to issue draft' }).click();
+  await expect(first.getByRole('alert')).toContainText('changed in another tab');
+  const saved = await background.evaluate(async id => chrome.storage.local.get(`shareDraft:${id}`), sessionId);
+  expect(saved[`shareDraft:${sessionId}`].contractResult).toContain('contract.json');
+  expect(saved[`shareDraft:${sessionId}`].attempt.id).toBe('pending');
 });

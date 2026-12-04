@@ -110,6 +110,7 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
       return {
         ...state,
         ...action.saved,
+        contractResult: action.saved.contractResult,
         draftSource: action.saved.draftSource ?? 'edited',
       };
     case 'repository':

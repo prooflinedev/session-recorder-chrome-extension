@@ -20,14 +20,14 @@ export class ContractOriginRequired extends Error {
 
 function findOperation(spec: Obj, paths: Obj, request: NetRequestPayload, boundOrigin?: string) {
   const url = new URL(request.url);
-  const matches: { operation: Obj; literal: boolean }[] = [];
-  let needsOrigin = false;
+  const matches: { operation: Obj; literal: boolean; confirmed: boolean }[] = [];
   for (const [path, item] of Object.entries(paths)) {
     if (!object(item)) continue;
     const operation = item[request.method.toLowerCase()];
     if (!object(operation)) continue;
     const servers = operation.servers ?? item.servers ?? spec.servers ?? [];
     if (!Array.isArray(servers)) throw new Error('Invalid contract servers.');
+    let candidate: { operation: Obj; literal: boolean; confirmed: boolean } | undefined;
     for (const server of servers.length ? servers : [{ url: '/' }]) {
       if (!object(server) || typeof server.url !== 'string' || /[{}]/.test(server.url)) continue;
       const relative = /^\/(?!\/)/.test(server.url);
@@ -35,20 +35,17 @@ function findOperation(spec: Obj, paths: Obj, request: NetRequestPayload, boundO
       const base = new URL(server.url, url.origin);
       const route = base.pathname.replace(/\/$/, '') + path;
       if (base.origin !== url.origin || !matchesPath(route, url.pathname)) continue;
-      if (relative && boundOrigin !== url.origin) {
-        needsOrigin = true;
-        continue;
-      }
-      matches.push({ operation, literal: !path.includes('{') });
-      break;
+      const confirmed = !relative || boundOrigin === url.origin;
+      if (candidate) candidate.confirmed ||= confirmed;
+      else candidate = { operation, literal: !path.includes('{'), confirmed };
     }
+    if (candidate) matches.push(candidate);
   }
   const literal = matches.filter(match => match.literal);
   const candidates = literal.length ? literal : matches;
-  if (!candidates.length && needsOrigin)
-    throw new ContractOriginRequired(url.origin);
   if (candidates.length !== 1)
     throw new Error('The recorded server, path and method have no unique contract match.');
+  if (!candidates[0]!.confirmed) throw new ContractOriginRequired(url.origin);
   return candidates[0]!.operation;
 }
 
@@ -58,7 +55,11 @@ const types = new Set(['object', 'array', 'string', 'integer', 'number', 'boolea
 // Translate reachable OpenAPI components into the validator's JSON Schema definitions.
 function responseSchema(root: unknown, components: Obj): Schema {
   const defs: Obj = Object.create(null);
-  function visit(value: unknown): Obj {
+  const active = new Set<string>();
+  let nodes = 0;
+  function visit(value: unknown, depth = 0): Obj {
+    if (depth > 64 || ++nodes > 10000)
+      throw new Error('The response schema exceeds the supported complexity limit.');
     if (!object(value)) throw new Error('Unsupported schema.');
     const result: Obj = {};
     for (const [key, child] of Object.entries(value)) {
@@ -68,15 +69,17 @@ function responseSchema(root: unknown, components: Obj): Schema {
         const name = typeof child === 'string' && /^#\/components\/schemas\/([a-zA-Z0-9._-]+)$/.exec(child)?.[1];
         if (!name || !Object.hasOwn(components, name)) throw new Error('Unresolved local component reference.');
         result.$ref = '#/$defs/' + name;
+        if (active.has(name)) throw new Error('Recursive component schemas are not supported.');
         if (!Object.hasOwn(defs, name)) {
-          defs[name] = {};
-          defs[name] = visit(components[name]);
+          active.add(name);
+          defs[name] = visit(components[name], depth + 1);
+          active.delete(name);
         }
       } else if (key === 'properties') {
         if (!object(child)) throw new Error('Invalid properties.');
-        result.properties = Object.fromEntries(Object.entries(child).map(([name, schema]) => [name, visit(schema)]));
+        result.properties = Object.fromEntries(Object.entries(child).map(([name, schema]) => [name, visit(schema, depth + 1)]));
       } else if (key === 'items') {
-        result.items = visit(child);
+        result.items = visit(child, depth + 1);
       } else if (key === 'required') {
         if (!Array.isArray(child) || !child.every(name => typeof name === 'string'))
           throw new Error('Invalid required field list.');
@@ -95,14 +98,29 @@ export function checkContract(spec: unknown, request: NetRequestPayload, text: s
     throw new Error('Select an OpenAPI 3.1 JSON contract.');
   const operation = findOperation(spec, spec.paths, request, boundOrigin);
   if (!object(operation.responses) || !request.status) throw new Error('Missing response status or definition.');
-  const response = operation.responses[String(request.status)];
+  const response = operation.responses[String(request.status)]
+    ?? operation.responses[`${Math.floor(request.status / 100)}XX`]
+    ?? operation.responses.default;
   const mime = (request.responseBody?.mime ?? request.mime ?? '').split(';')[0]!.trim().toLowerCase();
-  if (mime !== 'application/json' || !object(response) || !object(response.content) || !object(response.content[mime]))
+  if (!(mime === 'application/json' || /^application\/[a-z0-9!#$&^_.+-]+\+json$/.test(mime)) || !object(response) || !object(response.content))
     throw new Error('No supported JSON response schema for this status and media type.');
+  const content = response.content[mime] ?? response.content['application/*'] ?? response.content['*/*'];
+  if (!object(content)) throw new Error('No supported JSON response schema for this status and media type.');
   if (text.includes('«redacted»')) throw new Error('The response contains redacted values.');
   const components = object(spec.components) && object(spec.components.schemas) ? spec.components.schemas : {};
-  const schema = responseSchema(response.content[mime].schema, components);
-  const result = new Validator(schema, '2020-12', false).validate(JSON.parse(text));
+  const schema = responseSchema(content.schema, components);
+  const data: unknown = JSON.parse(text);
+  const pending: { value: unknown; depth: number }[] = [{ value: data, depth: 0 }];
+  let count = 0;
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (current.depth > 64 || ++count > 100000)
+      throw new Error('The response exceeds the supported complexity limit.');
+    if (current.value && typeof current.value === 'object') {
+      for (const value of Object.values(current.value)) pending.push({ value, depth: current.depth + 1 });
+    }
+  }
+  const result = new Validator(schema, '2020-12', false).validate(data);
   if (result.valid) return 'Selected checks passed.';
   return result.errors.filter(error => ['required', 'type'].includes(error.keyword))
     .map(error => `${error.instanceLocation.slice(1) || '/'}: ${error.error}`).join('\n') || 'The response violates the selected schema.';

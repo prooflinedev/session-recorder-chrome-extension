@@ -29,11 +29,13 @@ export function ContractCheck({ recording, disabled, addToDraft }: Props) {
     const current = revision.current;
     const request = event.payload;
     try {
+      if (file.size > 5 * 1024 * 1024) throw new Error('Contract files must be 5 MiB or smaller.');
       const body = request.responseBody;
       if (!body?.present || body.base64) throw new Error('The response body was not captured as text.');
       let text = body.truncated ? undefined : body.text;
       if (body.assetId) text = await recording.assets.find(a => a.id === body.assetId)?.blob.text() ?? text;
       if (text === undefined) throw new Error('The complete response body is unavailable.');
+      if (text.length > 5 * 1024 * 1024) throw new Error('The captured response exceeds the 5 MiB text limit.');
       const bytes = await file.arrayBuffer();
       const spec = JSON.parse(new TextDecoder().decode(bytes));
       const finding = checkContract(spec, request, text, confirmedOrigin);
