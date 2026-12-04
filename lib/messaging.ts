@@ -20,6 +20,7 @@ import type {
   SessionEvent,
   VerbosityLevel,
 } from './session/types';
+import type { LiveFeed } from './session/live-feed';
 import type { TranscriptionConfig } from './transcription/provider';
 
 /** Transcription config handed to the offscreen doc for live streaming. */
@@ -109,8 +110,8 @@ export type RequestMessage =
 
 export interface AppState {
   session: Session | null;
-  /** Recent events for the ticker (materialized). */
-  recentEvents: SessionEvent[];
+  /** Live timeline: newest events, retained problems and notes, and their counts. */
+  feed: LiveFeed;
   recording: boolean;
   paused: boolean;
   micOn: boolean;

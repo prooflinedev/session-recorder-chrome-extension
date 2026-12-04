@@ -52,7 +52,7 @@ interface Visual {
 }
 
 export function Timeline(): React.JSX.Element {
-  const events = useSidepanel((s) => s.recentEvents);
+  const events = useSidepanel((s) => s.feed.recent);
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   // Whether we should keep pinning to the bottom. True unless the user scrolls up.
