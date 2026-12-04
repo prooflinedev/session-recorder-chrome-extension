@@ -20,6 +20,7 @@ import type {
 } from '@/lib/session/types';
 import type { TokenEstimate } from '@/lib/messaging';
 import { applyLevel } from './trimmer';
+import { computeOmissions } from './omissions';
 import type { TrimContext } from './trimmer';
 import { renderManifest, renderReport } from './markdown';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
@@ -284,6 +285,8 @@ export async function buildBundle(
 
   // 1) Trim events for the requested level.
   const trimmed = applyLevel(events, level, trimContext(assetsMeta, session));
+  // What this level dropped, so the report can say it out loud.
+  const omissions = computeOmissions(events, trimmed, level, assetsMeta);
 
   // 2) Assign zip-relative paths to still-referenced assets.
   const { pathById } = planAssetPaths(trimmed, assets);
@@ -352,6 +355,7 @@ export async function buildBundle(
     assets: assetsMeta,
     level,
     assetPath,
+    omissions,
     ...(openapi ? { openapi } : {}),
   });
   const manifest = renderManifest({
@@ -489,18 +493,21 @@ export function estimateForLevels(
 
   return ALL_LEVELS.map((level) => {
     const trimmed = applyLevel(events, level, ctx);
+    const omissions = computeOmissions(events, trimmed, level, assets);
     const report = renderReport({
       session,
       events: trimmed,
       assets,
       level,
       assetPath: stubPath,
+      omissions,
     });
     return {
       level,
       tokens: estimateTokens(report),
       approxBytes: enc.encode(report).length,
-      omitted: omittedCategories(events, trimmed),
+      omitted: omissions.groups.map((g) => g.label),
+      omissions,
     };
   });
 }

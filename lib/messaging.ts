@@ -21,6 +21,7 @@ import type {
   VerbosityLevel,
 } from './session/types';
 import type { TranscriptionConfig } from './transcription/provider';
+import type { Omissions } from './export/omissions';
 
 /** Transcription config handed to the offscreen doc for live streaming. */
 export type StreamTranscriptionConfig = TranscriptionConfig;
@@ -125,7 +126,10 @@ export interface TokenEstimate {
   level: VerbosityLevel;
   tokens: number;
   approxBytes: number;
+  /** Short labels of what this level omits, for the export picker. */
   omitted: string[];
+  /** The same facts with counts and reasons, for the report body. */
+  omissions?: Omissions;
 }
 
 export type ResponseFor = {
