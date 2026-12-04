@@ -1038,6 +1038,142 @@ button {
   color: var(--accent-text);
 }
 
+/* ---- Timeline filter (segmented control) ----
+   Sits flush above the feed: a quiet track with the selected segment lifted
+   onto the surface, as in Linear's view switchers. Counts use tabular mono so
+   the control does not jitter as they climb; problems switch to the danger
+   role once there is something to see. */
+
+.tl-filter {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 2px;
+  margin: 10px 14px 0;
+  padding: 2px;
+  border-radius: var(--radius-card);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.tl-filter__tab {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.tl-filter__tab:hover:not(.tl-filter__tab--on) {
+  color: var(--ink);
+}
+
+.tl-filter__tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tl-filter__tab--on {
+  /* Lifted above the track in both themes: dark surfaces equal the page
+     background, so mix in a little ink rather than using --surface alone. */
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line);
+  box-shadow: var(--shadow);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .tl-filter__tab--on {
+    background: color-mix(in srgb, var(--ink) 9%, var(--surface-2));
+  }
+}
+
+:root[data-theme='dark'] .tl-filter__tab--on {
+  background: color-mix(in srgb, var(--ink) 9%, var(--surface-2));
+}
+
+.tl-filter__count {
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.tl-filter__count--alert {
+  color: var(--danger);
+  background: var(--danger-tint);
+  animation: tl-count-arrive 0.6s ease-out;
+}
+
+/* A new problem gives the count one brief ring; reduced motion removes it. */
+@keyframes tl-count-arrive {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 45%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 5px transparent;
+  }
+}
+
+.tl__dropped {
+  margin: 4px 0 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tl__empty--lane {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 32px 12px;
+}
+
+.tl__empty--lane svg {
+  color: var(--ok);
+  margin-bottom: 2px;
+}
+
+.tl__empty--unmonitored svg {
+  color: var(--warn);
+}
+
+.tl__empty-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.tl__empty-hint {
+  margin: 0;
+  max-width: 30ch;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
 /* ---- Capture bar (pinned bottom) ---- */
 
 .capture {
