@@ -22,7 +22,10 @@ import { extractPageKeyterms } from '@/lib/transcription/vocabulary';
 import { defineBackground } from 'wxt/utils/define-background';
 
 import {
+  acceptPageEvent,
   broadcast,
+  CONTENT_SCRIPT_REQUESTS,
+  isFromWebPage,
   onMessage,
   OFFSCREEN_MARKER,
   sendToTab,
@@ -979,6 +982,10 @@ class Orchestrator {
     msg: RequestMessage,
     sender: chrome.runtime.MessageSender,
   ): Promise<unknown> {
+    const fromPage = isFromWebPage(sender, chrome.runtime.getURL(''));
+    if (fromPage && !CONTENT_SCRIPT_REQUESTS.has(msg.kind)) {
+      return { ok: false, error: 'This request is not accepted from a web page.' };
+    }
     switch (msg.kind) {
       // --- session lifecycle ---
       case 'session/start':
@@ -1020,12 +1027,22 @@ class Orchestrator {
 
       // --- capture (content -> bg) ---
       case 'capture/event': {
-        const raw = { ...msg.event, tabId: msg.event.tabId ?? sender.tab?.id };
+        const raw = fromPage
+          ? acceptPageEvent(msg.event, sender.tab?.id, (id) => this.isSessionTab(id))
+          : { ...msg.event, tabId: msg.event.tabId ?? sender.tab?.id };
+        if (!raw) return { ok: false, error: 'Event not accepted from this tab.' };
         this.recordEvent(raw);
         return { ok: true };
       }
-      case 'capture/fileBlob':
-        return this.handleFileBlob(msg.event, msg.dataUrl, sender);
+      case 'capture/fileBlob': {
+        const raw = fromPage
+          ? acceptPageEvent(msg.event, sender.tab?.id, (id) => this.isSessionTab(id))
+          : msg.event;
+        if (!raw || raw.type !== 'file-captured') {
+          return { ok: false, error: 'File not accepted from this tab.' };
+        }
+        return this.handleFileBlob(raw, msg.dataUrl, sender);
+      }
 
       // --- content handshake / annotation ---
       case 'content/hello': {
@@ -1053,6 +1070,8 @@ class Orchestrator {
         catch (error) { return { ok: false, micOn: this.micOn, error: errMessage(error) }; }
       }
       case 'annotation/exit':
+        // The editor only runs in a recorded tab; another page cannot add one.
+        if (fromPage && !this.isSenderSessionTab(sender)) return { ok: false };
         return this.handleAnnotationExit(
           msg.shapes,
           msg.viewport,
@@ -1073,6 +1092,10 @@ class Orchestrator {
         this.recordEvent({ type: 'note', payload: { text: msg.text } });
         return { ok: true };
       case 'point-annotation/toggle':
+        // A page's overlay only ever turns itself off; turning it on is the panel's.
+        if (fromPage && (msg.on !== false || !this.isSenderSessionTab(sender))) {
+          return { ok: false, pointing: this.pointing, error: 'Not accepted from a web page.' };
+        }
         return this.setPointing(msg.on ?? !this.pointing);
       case 'point-annotation/save':
         return this.savePointAnnotation(msg, sender);
@@ -2103,6 +2126,11 @@ class Orchestrator {
   // --------------------------------------------------------------------------
   // Small utilities
   // --------------------------------------------------------------------------
+
+  private isSenderSessionTab(sender: chrome.runtime.MessageSender): boolean {
+    const tabId = sender.tab?.id;
+    return tabId !== undefined && this.isSessionTab(tabId);
+  }
 
   private isSessionTab(tabId: number): boolean {
     if (!this.current) return false;

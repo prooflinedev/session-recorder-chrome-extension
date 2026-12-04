@@ -254,6 +254,69 @@ export function onContentMessage(
 
 const BROADCAST_MARKER = '__sr_broadcast__';
 
+// ----------------------------------------------------------------------------
+// Sender trust
+// ----------------------------------------------------------------------------
+
+/**
+ * The only requests a content script may send. Content scripts run inside
+ * every page the user visits, so a compromised page renderer could send any
+ * message through them. Reading, deleting or exporting recordings, starting
+ * capture and offscreen media traffic stay with extension pages.
+ */
+export const CONTENT_SCRIPT_REQUESTS: ReadonlySet<RequestMessage['kind']> = new Set<
+  RequestMessage['kind']
+>([
+  'content/hello',
+  'capture/event',
+  'capture/fileBlob',
+  'annotation/exit',
+  'point-annotation/toggle',
+  'point-annotation/save',
+  'dictation/focus',
+  'dictation/blur',
+  'dictation/mic',
+]);
+
+/** Event types the content scripts capture: interactions and page uploads. */
+export const CONTENT_SCRIPT_EVENTS: ReadonlySet<EventType> = new Set<EventType>([
+  'click',
+  'input',
+  'scroll',
+  'key',
+  'hover',
+  'text-select',
+  'file-captured',
+]);
+
+/**
+ * True when a message comes from a content script in a web page rather than
+ * from one of the extension's own pages (side panel, options, report, share,
+ * offscreen). Extension pages opened in a tab still have an extension URL.
+ */
+export function isFromWebPage(
+  sender: Pick<chrome.runtime.MessageSender, 'tab' | 'url'>,
+  extensionOrigin: string,
+): boolean {
+  return sender.tab !== undefined && !(sender.url ?? '').startsWith(extensionOrigin);
+}
+
+/**
+ * A captured event from a content script, attributed to the tab that sent it.
+ * Returns undefined for a tab outside the recording or a type content scripts
+ * never produce, so a page cannot write errors, notes or annotations into the
+ * recording, or attribute events to another tab.
+ */
+export function acceptPageEvent(
+  event: RawEvent,
+  senderTabId: number | undefined,
+  isSessionTab: (tabId: number) => boolean,
+): RawEvent | undefined {
+  if (senderTabId === undefined || !isSessionTab(senderTabId)) return undefined;
+  if (!CONTENT_SCRIPT_EVENTS.has(event.type)) return undefined;
+  return { ...event, tabId: senderTabId };
+}
+
 /** Send a request to the background and await the typed response. */
 export async function sendMessage<K extends RequestMessage['kind']>(
   msg: Extract<RequestMessage, { kind: K }>,
