@@ -16,16 +16,13 @@ import type {
   CaptureSettings,
   ScreenshotPolicy,
   Session,
-  SessionEvent,
 } from '@/lib/session/types';
+import { appendToFeed, emptyFeed, type LiveFeed } from '@/lib/session/live-feed';
 import {
   DEFAULT_SETTINGS,
   settingsForDetail,
   STORAGE_KEYS,
 } from '@/lib/session/settings';
-
-/** How many recent events the ticker keeps in memory. */
-const MAX_TICKER = 30;
 
 export interface TranscriptionProgress {
   sessionId: string;
@@ -36,7 +33,8 @@ export interface TranscriptionProgress {
 export interface SidepanelStore {
   // --- mirror of AppState ---
   session: Session | null;
-  recentEvents: SessionEvent[];
+  /** Live timeline, kept in step with the background by `appendToFeed`. */
+  feed: LiveFeed;
   recording: boolean;
   paused: boolean;
   micOn: boolean;
@@ -84,7 +82,7 @@ let subscribed = false;
 function appStatePatch(state: AppState): Partial<SidepanelStore> {
   return {
     session: state.session,
-    recentEvents: state.recentEvents ?? [],
+    feed: state.feed ?? emptyFeed(),
     recording: state.recording,
     paused: state.paused,
     micOn: state.micOn,
@@ -98,7 +96,7 @@ function appStatePatch(state: AppState): Partial<SidepanelStore> {
 
 export const useSidepanel = create<SidepanelStore>((set, get) => ({
   session: null,
-  recentEvents: [],
+  feed: emptyFeed(),
   recording: false,
   paused: false,
   micOn: false,
@@ -124,25 +122,13 @@ export const useSidepanel = create<SidepanelStore>((set, get) => ({
             set(appStatePatch(evt.state));
             break;
           case 'event/tick':
-            set((s) => {
-              // Upsert by id: a re-broadcast of an existing event (for example a
-              // voice segment whose transcript just arrived) replaces it in place
-              // rather than duplicating it.
-              const idx = s.recentEvents.findIndex(
-                (e) => e.id === evt.event.id,
-              );
-              let recentEvents: SessionEvent[];
-              if (idx >= 0) {
-                recentEvents = s.recentEvents.slice();
-                recentEvents[idx] = evt.event;
-              } else {
-                recentEvents = [...s.recentEvents, evt.event].slice(-MAX_TICKER);
-              }
-              const session = s.session
-                ? { ...s.session, counts: evt.counts }
-                : s.session;
-              return { recentEvents, session };
-            });
+            // The background applies the same update, so a re-broadcast of an
+            // existing event (for example a voice segment whose transcript just
+            // arrived) replaces it in place rather than duplicating it.
+            set((s) => ({
+              feed: appendToFeed(s.feed, evt.event),
+              session: s.session ? { ...s.session, counts: evt.counts } : s.session,
+            }));
             break;
           case 'mic/level':
             set({ micLevel: evt.level });
