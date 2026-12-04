@@ -6,10 +6,15 @@
  * right-aligned metadata. Screenshots and annotations show an inline thumbnail
  * chip. Errors, voice, markers, notes, and annotations use the coral accent.
  *
+ * A segmented filter narrows the feed to Problems (exceptions, console errors,
+ * failed requests) or Notes (evidence the tester added). Both views draw on a
+ * longer buffer than the ticker, so an early error stays reachable on a busy
+ * page, and their counts cover the whole session.
+ *
  * The `visualFor` switch is exhaustive over `EventType` (guarded by
  * `assertNever`), so a new event type is a compile error.
  */
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   MousePointer2,
   Pointer,
@@ -32,10 +37,13 @@ import {
   FileUp,
   Info,
   ChevronRight,
+  CircleCheck,
+  EyeOff,
   type LucideIcon,
 } from 'lucide-react';
 import { formatClock } from '@/lib/export/markdown';
 import { assertNever } from '@/lib/session/events';
+import { feedEvents, type FeedFilter, type FeedLane, type LiveFeed } from '@/lib/session/live-feed';
 import type { SessionEvent } from '@/lib/session/types';
 import { useSidepanel } from '../store';
 import { AssetThumb } from './AssetThumb';
@@ -52,7 +60,12 @@ interface Visual {
 }
 
 export function Timeline(): React.JSX.Element {
-  const events = useSidepanel((s) => s.feed.recent);
+  const feed = useSidepanel((s) => s.feed);
+  // Console, exception and network capture all need Chrome's debugger. Without
+  // it an empty Problems view would claim a clean run it could not observe.
+  const monitored = useSidepanel((s) => s.attachedTabIds.length > 0);
+  const [filter, setFilter] = useState<FeedFilter>('all');
+  const events = feedEvents(feed, filter);
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   // Whether we should keep pinning to the bottom. True unless the user scrolls up.
@@ -85,39 +98,214 @@ export function Timeline(): React.JSX.Element {
     stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   };
 
-  // Re-pin whenever the NEWEST event changes. The ticker buffer is capped, so
-  // once full its length stays constant while events flow — keying on length
-  // would stop re-pinning exactly when the session gets busy.
+  const selectFilter = (next: FeedFilter) => {
+    // A new view starts at its newest event.
+    stickRef.current = true;
+    setFilter(next);
+  };
+
+  // Re-pin whenever the NEWEST visible event changes. The ticker buffer is
+  // capped, so once full its length stays constant while events flow — keying
+  // on length would stop re-pinning exactly when the session gets busy.
   const lastEventId = events.length > 0 ? events[events.length - 1]?.id : undefined;
-  useEffect(toBottom, [lastEventId]);
+  useEffect(toBottom, [lastEventId, filter]);
 
   // Re-pin when the list grows for any reason (thumbnails loading late, wrapping),
-  // so async image loads don't leave us a few rows short of the bottom.
+  // so async image loads don't leave us a few rows short of the bottom. The list
+  // element is replaced when the view changes or empties, so re-observe then.
+  const hasEvents = events.length > 0;
   useEffect(() => {
     const list = listRef.current;
     if (!list || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => toBottom());
     ro.observe(list);
     return () => ro.disconnect();
-  }, []);
+  }, [filter, hasEvents]);
 
-  const items = groupItems(events);
+  const items = filter === 'all' ? groupItems(events) : events.map(asItem);
+  const dropped = filter === 'all' ? 0 : feed.tally[filter] - events.length;
 
   return (
-    <div className="tl" ref={scrollRef} onScroll={onScroll}>
-      {events.length === 0 ? (
-        <p className="tl__empty">Waiting for activity…</p>
-      ) : (
-        <ul className="tl__list" ref={listRef}>
-          {items.map((item) =>
-            item.kind === 'event' ? (
-              <EventRow key={item.event.id} event={item.event} />
+    <>
+      <FeedFilterBar
+        feed={feed}
+        monitored={monitored}
+        value={filter}
+        onChange={selectFilter}
+      />
+      <div
+        className="tl"
+        ref={scrollRef}
+        onScroll={onScroll}
+        id={TIMELINE_PANEL_ID}
+        role="tabpanel"
+        aria-labelledby={tabId(filter)}
+      >
+        {events.length === 0 ? (
+          <EmptyFeed filter={filter} monitored={monitored} />
+        ) : (
+          <>
+            {dropped > 0 && (
+              <p className="tl__dropped">
+                Latest {events.length} of {feed.tally[filter as FeedLane]}. Older ones stay in the
+                recording.
+              </p>
+            )}
+            <ul className="tl__list" ref={listRef}>
+              {items.map((item) =>
+                item.kind === 'event' ? (
+                  <EventRow key={item.event.id} event={item.event} />
+                ) : (
+                  <NetGroup key={item.id} events={item.events} />
+                ),
+              )}
+            </ul>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Filter: a compact segmented control with tab semantics.
+// ----------------------------------------------------------------------------
+
+const TIMELINE_PANEL_ID = 'tl-feed';
+
+const FILTERS: { value: FeedFilter; label: string; hint: string }[] = [
+  { value: 'all', label: 'All', hint: 'Newest activity of every kind' },
+  {
+    value: 'problem',
+    label: 'Problems',
+    hint: 'Exceptions, console errors and failed or 4xx/5xx requests',
+  },
+  {
+    value: 'note',
+    label: 'Notes',
+    hint: 'Markers, notes, annotations, narration, screenshots and files you added',
+  },
+];
+
+function tabId(filter: FeedFilter): string {
+  return `tl-filter-${filter}`;
+}
+
+function FeedFilterBar({
+  feed,
+  monitored,
+  value,
+  onChange,
+}: {
+  feed: LiveFeed;
+  monitored: boolean;
+  value: FeedFilter;
+  onChange: (next: FeedFilter) => void;
+}): React.JSX.Element {
+  const tabsRef = useRef<(HTMLButtonElement | null)[]>([]);
+
+  // Arrow keys, Home and End move between filters (WAI-ARIA tabs pattern).
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    const current = FILTERS.findIndex((f) => f.value === value);
+    const last = FILTERS.length - 1;
+    const target =
+      event.key === 'ArrowRight' ? (current + 1) % FILTERS.length
+      : event.key === 'ArrowLeft' ? (current + last) % FILTERS.length
+      : event.key === 'Home' ? 0
+      : event.key === 'End' ? last
+      : -1;
+    if (target < 0) return;
+    event.preventDefault();
+    onChange(FILTERS[target]!.value);
+    tabsRef.current[target]?.focus();
+  };
+
+  return (
+    <div
+      className="tl-filter"
+      role="tablist"
+      aria-label="Show in timeline"
+      onKeyDown={onKeyDown}
+    >
+      {FILTERS.map((f, i) => {
+        const count = f.value === 'all' ? undefined : feed.tally[f.value];
+        const selected = f.value === value;
+        // Zero problems only means something while capture is running.
+        const unknown = f.value === 'problem' && !monitored && count === 0;
+        return (
+          <button
+            key={f.value}
+            ref={(el) => {
+              tabsRef.current[i] = el;
+            }}
+            type="button"
+            role="tab"
+            id={tabId(f.value)}
+            aria-selected={selected}
+            aria-controls={TIMELINE_PANEL_ID}
+            tabIndex={selected ? 0 : -1}
+            title={unknown ? UNMONITORED_HINT : f.hint}
+            className={`tl-filter__tab${selected ? ' tl-filter__tab--on' : ''}`}
+            onClick={() => onChange(f.value)}
+          >
+            {f.label}
+            {unknown ? (
+              <span className="tl-filter__count" aria-label="not captured">
+                –
+              </span>
             ) : (
-              <NetGroup key={item.id} events={item.events} />
-            ),
-          )}
-        </ul>
-      )}
+              count !== undefined && (
+                <span
+                  // Re-keying restarts the arrival animation for each new problem.
+                  key={f.value === 'problem' ? count : undefined}
+                  className={`tl-filter__count${
+                    f.value === 'problem' && count > 0 ? ' tl-filter__count--alert' : ''
+                  }`}
+                >
+                  {count > 999 ? '999+' : count}
+                </span>
+              )
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const UNMONITORED_HINT =
+  "Chrome's debugger is not attached, so console errors, exceptions and failed requests are not being captured";
+
+function EmptyFeed({
+  filter,
+  monitored,
+}: {
+  filter: FeedFilter;
+  monitored: boolean;
+}): React.JSX.Element {
+  if (filter === 'all') return <p className="tl__empty">Waiting for activity…</p>;
+  if (filter === 'problem' && !monitored) {
+    return (
+      <div className="tl__empty tl__empty--lane tl__empty--unmonitored">
+        <EyeOff size={16} strokeWidth={1.75} aria-hidden="true" />
+        <p className="tl__empty-title">Problems are not being captured</p>
+        <p className="tl__empty-hint">
+          Chrome’s debugger is not attached to this tab, so console errors and failed
+          requests cannot be seen. Clicks, notes and annotations are still recorded.
+        </p>
+      </div>
+    );
+  }
+  const problem = filter === 'problem';
+  return (
+    <div className="tl__empty tl__empty--lane">
+      {problem && <CircleCheck size={16} strokeWidth={1.75} aria-hidden="true" />}
+      <p className="tl__empty-title">{problem ? 'No problems yet' : 'No notes yet'}</p>
+      <p className="tl__empty-hint">
+        {problem
+          ? 'Exceptions, console errors and failed requests will collect here.'
+          : 'Markers, notes, annotations and narration will collect here.'}
+      </p>
     </div>
   );
 }
@@ -189,6 +377,10 @@ type TimelineItem =
   | { kind: 'netgroup'; id: string; events: SessionEvent[] };
 
 const NET_GROUP_MIN = 3;
+
+function asItem(event: SessionEvent): TimelineItem {
+  return { kind: 'event', event };
+}
 
 function groupItems(events: SessionEvent[]): TimelineItem[] {
   const items: TimelineItem[] = [];

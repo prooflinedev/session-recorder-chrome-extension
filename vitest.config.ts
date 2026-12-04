@@ -12,6 +12,6 @@ export default defineConfig({
     // Most pure-logic tests run in node; DOM-dependent tests opt into jsdom via
     // a `// @vitest-environment jsdom` file pragma.
     environment: 'node',
-    include: ['lib/**/*.test.ts', 'lib/**/*.test.tsx'],
+    include: ['lib/**/*.test.ts', 'lib/**/*.test.tsx', 'entrypoints/**/*.test.tsx'],
   },
 });
