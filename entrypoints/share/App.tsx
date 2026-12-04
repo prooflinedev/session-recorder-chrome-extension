@@ -121,6 +121,9 @@ function FileIssueAction({ share }: { share: ShareModel }) {
         View issue #{state.issue.number}
       </a>
     );
+  const recoveryLabel = state.attempt && !state.attempt.proofline && state.settings.proofline?.github === 'proofline'
+    ? `Check ${state.attempt.repository} with saved personal GitHub connection`
+    : 'Check GitHub issue';
   const repositories = [
     ...new Set(
       [
@@ -134,13 +137,13 @@ function FileIssueAction({ share }: { share: ShareModel }) {
       <button
         className="btn btn--primary"
         type="button"
-        aria-label={state.attempt ? 'Check GitHub issue' : 'File GitHub issue'}
+        aria-label={state.attempt ? recoveryLabel : 'File GitHub issue'}
         disabled={busy || state.preparing || !state.files.length || !!publishLimit}
         onClick={() => void actions.submitIssue()}
         autoFocus={!!state.error}
       >
         <GitHubIcon size={14} />
-        {state.attempt ? 'Check GitHub issue' : 'File issue'}
+        {state.attempt ? recoveryLabel : 'File issue'}
       </button>
       <label
         className="issue-destination"

@@ -74,6 +74,18 @@ beforeEach(() => {
   vi.mocked(createGitHubIssue).mockResolvedValue(issue);
 });
 describe('one-click issue filing', () => {
+  it('recovers a personal attempt after connecting a workspace', async () => {
+    const input = fixture();
+    input.settings.proofline = {
+      aiMode: 'proofline', publishing: 'proofline', github: 'proofline', model: '',
+    };
+    input.saved.attempt = { id: 'prior', repository: 'owner/repo', startedAt: '2026-01-01T00:00:00Z' };
+    vi.mocked(findCreatedIssue).mockResolvedValue(issue);
+    const recovered = await fileIssue(input);
+    expect(findCreatedIssue).toHaveBeenCalledWith(input.saved.attempt, 'github-key', input.signal);
+    expect(createGitHubIssue).not.toHaveBeenCalled();
+    expect(recovered.issue).toEqual(issue);
+  });
   it('uses only the selected repository credential', async () => {
     const input = fixture();
     input.settings.repositories = [

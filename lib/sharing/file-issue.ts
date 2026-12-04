@@ -45,9 +45,12 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
   // An uncertain request is permanently tied to its original repository.
   const repository = repositoryPath(saved.attempt?.repository ?? saved.repository);
   saved = { ...saved, repository };
-  const managedGitHub =
-    !!saved.attempt?.proofline || settings.proofline?.github === 'proofline';
-  const token = managedGitHub ? '' : tokenForRepository(settings, repository);
+  const managedGitHub = saved.attempt
+    ? !!saved.attempt.proofline
+    : settings.proofline?.github === 'proofline';
+  const token = managedGitHub ? '' : tokenForRepository(
+    { ...settings, proofline: undefined }, repository,
+  );
   input.stage?.('connection');
   progress('Checking GitHub connection…');
   if (managedGitHub) requireConnection(settings.proofline!);
