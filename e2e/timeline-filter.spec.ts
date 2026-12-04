@@ -3,8 +3,8 @@
  * routine traffic pushes it out of the ticker, Notes collects the tester's own
  * evidence, and counts update while recording.
  *
- * Deep capture cannot attach under Playwright, so problems are fed through the
- * same `capture/event` funnel the capture sources use.
+ * Problems are fed through the same `capture/event` funnel the capture
+ * sources use, so the test does not depend on deep capture attaching.
  */
 import { test, expect, dispatch, extUrl, tabIdForUrl } from './support';
 
@@ -51,8 +51,10 @@ test('filters the live timeline to problems and notes', async ({
   await problems.click();
   await expect(panel.getByText('No problems yet')).toBeVisible();
 
-  const capture = (event: unknown) =>
-    dispatch(background, { kind: 'capture/event', event }, tabId);
+  // Problems come from the background's debugger capture, not from pages, so
+  // feed them through the dispatcher as the extension does, tagged with the tab.
+  const capture = (event: object) =>
+    dispatch(background, { kind: 'capture/event', event: { ...event, tabId } });
 
   await capture({
     type: 'error',
