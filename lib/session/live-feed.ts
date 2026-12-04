@@ -116,6 +116,16 @@ function evicted(list: SessionEvent[], event: SessionEvent, limit: number): bool
   return list.length >= limit && event.t < list[0]!.t;
 }
 
+/**
+ * Rebuild the feed for a recording that resumes after a service-worker
+ * restart. `stored` is the session's persisted events in time order; `live`
+ * is the feed collected while they were being read, which may overlap them.
+ * Counts stay exact, because a replacement for a known id is not recounted.
+ */
+export function restoreFeed(stored: SessionEvent[], live: LiveFeed): LiveFeed {
+  return live.recent.reduce(appendToFeed, stored.reduce(appendToFeed, emptyFeed()));
+}
+
 /** The events a filter shows, oldest first. */
 export function feedEvents(feed: LiveFeed, filter: FeedFilter): SessionEvent[] {
   if (filter === 'all') return feed.recent;
