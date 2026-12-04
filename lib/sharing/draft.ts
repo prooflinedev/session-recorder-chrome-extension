@@ -38,7 +38,14 @@ export function publicationReady(publication?: Publication): boolean {
         publication.deployment.latest_stage.status === 'success')
   );
 }
+export function withContractResult(draft: IssueDraft, result?: string): IssueDraft {
+  if (!result) return draft;
+  // Indent the evidence as literal Markdown, including any user-provided file name.
+  const evidence = result.split('\n').map(line => '    ' + line).join('\n');
+  return { ...draft, body: draft.body + '\n\n### API contract check\n\n' + evidence };
+}
 export interface SavedDraft {
+  contractResult?: string;
   summaryRequestId?: string;
 
   draft: IssueDraft;

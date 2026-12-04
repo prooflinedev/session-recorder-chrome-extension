@@ -23,6 +23,7 @@ import {
 import {
   errorMessage,
   REPORT_LEVELS,
+  withContractResult,
   type Publication,
   type SavedDraft,
 } from '@/lib/sharing/draft';
@@ -132,6 +133,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       issue: state.issue,
       attempt: state.attempt,
       summaryRequestId: state.summaryRequestId,
+      contractResult: state.contractResult,
       ...patch,
     };
   }
@@ -177,6 +179,11 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       repository: state.repository,
       publication: state.publication,
     });
+  }
+  function setContractResult(result?: string) {
+    if (operation.current || state.issue || state.attempt) return;
+    dispatch({ type: 'contract', result });
+    persistEdit(snapshot({ contractResult: result }));
   }
   function editRepository(repository: string) {
     if (operation.current || state.attempt || state.issue) return;
@@ -293,7 +300,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     });
   }
   const finalBody = state.publication && publicationReady(state.publication)
-    ? issueBody(state.draft, publicationUrl(state.publication))
+    ? issueBody(withContractResult(state.draft, state.contractResult), publicationUrl(state.publication))
     : '';
   function submitIssue() {
     return run('github', async (signal) => {
@@ -352,7 +359,9 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       0,
     ),
     levels: REPORT_LEVELS,
+    recording: recording.current,
     actions: {
+      setContractResult,
       editDraft,
       editRepository,
       generate,

@@ -90,6 +90,9 @@ test('files an issue in one click with an automatic summary and protected report
     tabId: await tabIdForUrl(background, 'http://localhost:5319'),
   });
   expect(started.ok).toBe(true);
+  await page.route('**/api/orders', route => route.fulfill({ json: { orderId: null } }));
+  await page.evaluate(async () => { await (await fetch('/api/orders')).json(); });
+
   await dispatch(background, {
     kind: 'marker/add',
     name: 'Checkout unexpectedly returns an error',
@@ -217,6 +220,9 @@ test('files an issue in one click with an automatic summary and protected report
       issues++;
       const payload = route.request().postDataJSON();
       expect(payload.title).toBe('Checkout shows an error');
+      expect(payload.body).toContain('Checkout fails.');
+      expect(payload.body).toContain('/orderId:');
+      expect(payload.body).toContain('checkout-api.json');
       expect(payload.body).toContain(reportUrl);
       expect(payload.body).toContain('session-recorder:');
       await route.fulfill({
@@ -234,6 +240,28 @@ test('files an issue in one click with an automatic summary and protected report
   });
   await page.goto(extUrl(extensionId, `share.html?session=${sessionId}&level=L2`));
   await expect(page.getByRole('checkbox')).toHaveCount(0);
+  await page.getByText('Check an API response against a contract').click();
+  const requestSelector = page.getByLabel('Recorded request');
+  const option = requestSelector.locator('option').filter({ hasText: '/api/orders' });
+  await expect(option).toHaveCount(1);
+  await requestSelector.selectOption(await option.getAttribute('value') as string);
+  const schema = { type: 'object', properties: { orderId: { type: 'string' } } };
+  const contract = {
+    openapi: '3.1.0', info: { title: 'Checkout', version: '1' },
+    servers: [{ url: 'http://localhost:5319/api' }],
+    paths: { '/orders': { get: { responses: { 200: {
+      description: 'OK', content: { 'application/json': { schema } },
+    } } } } },
+  };
+  await page.getByLabel('Contract file').setInputFiles({
+    name: 'checkout-api.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(contract)),
+  });
+  await page.getByRole('button', { name: 'Check response' }).click();
+  await page.getByRole('button', { name: 'Add result to issue draft' }).click();
+  await expect(page.getByLabel('Attached contract result')).toContainText('/orderId:');
+  await page.reload();
+  await expect(page.getByLabel('Attached contract result')).toContainText('checkout-api.json');
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({
     path: '/tmp/session-recorder-file-mobile.png',

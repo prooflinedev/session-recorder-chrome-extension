@@ -6,6 +6,7 @@ import { initialDraft, type Publication, type SavedDraft } from '@/lib/sharing/d
 import type { IssueDraft } from '@/lib/sharing/summary';
 
 export interface ShareState {
+  contractResult?: string;
   summaryRequestId?: string;
   session?: Session;
   settings: SharingSettings;
@@ -34,6 +35,7 @@ export type ShareAction =
   | { type: 'prepared'; files: ExportFile[]; evidence: string }
   | { type: 'draft'; draft: IssueDraft; source?: ShareState['draftSource'] }
   | { type: 'saved'; saved: SavedDraft }
+  | { type: 'contract'; result?: string }
   | { type: 'repository'; repository: string }
   | { type: 'confirm-delete'; confirming: boolean }
   | { type: 'start'; operation: ShareState['operation'] }
@@ -75,6 +77,7 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         preparing: true,
         draft: action.saved?.draft ?? initialDraft(action.session.name),
         repository: action.saved?.issue?.repository ?? action.saved?.attempt?.repository ?? (action.saved?.repository || preferredRepository(action.settings)),
+        contractResult: action.saved?.contractResult,
         publication: action.saved?.publication,
         summaryRequestId: action.saved?.summaryRequestId,
         issue: action.saved?.issue,
@@ -99,6 +102,8 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         evidence: action.evidence,
         preparing: false,
       };
+    case 'contract':
+      return { ...state, contractResult: action.result };
     case 'draft':
       return { ...state, draft: action.draft, draftSource: action.source ?? 'edited' };
     case 'saved':

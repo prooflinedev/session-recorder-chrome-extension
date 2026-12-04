@@ -1,7 +1,7 @@
 import { ProoflineAiCancelledError, ProoflineAiFailedError } from '@/lib/proofline/ai';
 import type { ExportFile } from '@/lib/export/bundle';
 import type { VerbosityLevel } from '@/lib/session/types';
-import { isProoflinePublication, publicationUrl, type SavedDraft } from './draft';
+import { isProoflinePublication, publicationUrl, withContractResult, type SavedDraft } from './draft';
 import { fileProoflineIssue, publishProoflineReport } from '@/lib/proofline/reports';
 import { requireConnection } from '@/lib/proofline/settings';
 import { tokenForRepository, type SharingSettings } from './settings';
@@ -61,7 +61,7 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
         ? await fileProoflineIssue(
             settings.proofline!,
             saved.attempt,
-            saved.draft,
+            withContractResult(saved.draft, saved.contractResult),
             signal,
             true,
             progress,
@@ -205,7 +205,7 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
       ? await fileProoflineIssue(
           settings.proofline!,
           attempt,
-          saved.draft,
+          withContractResult(saved.draft, saved.contractResult),
           signal,
           false,
           progress,
@@ -213,7 +213,7 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
       : await createGitHubIssue(
           attempt,
           token,
-          saved.draft,
+          withContractResult(saved.draft, saved.contractResult),
           publicationUrl(saved.publication!),
           signal,
         );

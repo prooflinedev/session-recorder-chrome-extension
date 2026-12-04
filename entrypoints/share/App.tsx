@@ -1,5 +1,6 @@
 import { ProoflineBrand } from '@/lib/ui/ProoflineBrand';
 import { FilingProgress } from './FilingProgress';
+import { ContractCheck } from './ContractCheck';
 import { configuredRepositories } from '@/lib/sharing/settings';
 import { GitHubIcon } from '@/lib/ui/GitHubIcon';
 import React, { useReducer } from 'react';
@@ -96,7 +97,15 @@ export function App(): React.JSX.Element {
             <div className="report-columns">
               <article className="report-document">
                 <IssueDraft share={share} />
+                {state.contractResult && <section aria-label="Attached contract result">
+                  <h2>API contract check</h2><pre className="contract-result">{state.contractResult}</pre>
+                  {!state.issue && !state.attempt && <button type="button" disabled={share.busy}
+                    onClick={() => share.actions.setContractResult()}>Remove result</button>}
+                </section>}
                 <Evidence />
+                {share.recording && <ContractCheck recording={share.recording}
+                  disabled={share.busy || !!state.issue || !!state.attempt}
+                  addToDraft={share.actions.setContractResult} />}
                 <AdvancedReport share={share} />
               </article>
               <ReportDetails share={share} />
