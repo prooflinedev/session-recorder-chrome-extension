@@ -150,15 +150,31 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          shasum -a 256 --check session-recorder-safari.dmg.sha256
+          dmg=session-recorder-safari.dmg
+          sum=$dmg.sha256
+          shasum -a 256 --check "$sum"
           existing="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
-          for asset in session-recorder-safari.dmg session-recorder-safari.dmg.sha256; do
-            if echo "$existing" | grep -Fxq "$asset"; then
-              echo "Release already has $asset; leaving it in place." >&2
+          has() { echo "$existing" | grep -Fxq "$1"; }
+          if has "$dmg"; then
+            # A retry signs a new DMG, which differs from the published one.
+            # Keep the published DMG, and make sure its checksum describes it.
+            published="$(mktemp -d)"
+            gh release download "$RELEASE_TAG" --pattern "$dmg" --dir "$published"
+            (cd "$published" && shasum -a 256 "$dmg" > "$sum")
+            if has "$sum"; then
+              gh release download "$RELEASE_TAG" --pattern "$sum" --dir "$published/old"
+              cmp "$published/$sum" "$published/old/$sum" || { echo "The published checksum does not match the published DMG." >&2; exit 1; }
             else
-              gh release upload "$RELEASE_TAG" "$asset"
+              gh release upload "$RELEASE_TAG" "$published/$sum"
             fi
-          done
+          else
+            if has "$sum"; then
+              echo "The release has $sum but no $dmg; delete the checksum asset and rerun." >&2
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" "$dmg"
+            gh release upload "$RELEASE_TAG" "$sum"
+          fi
       - name: Remove the temporary keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true

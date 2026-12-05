@@ -126,14 +126,40 @@ describe('installPageHook', () => {
     expect(records[0]).toMatchObject({ method: 'POST', body: '{"r":1}' });
   });
 
-  it('stops reading a response body at the cap', async () => {
-    const big = 'x'.repeat(PAGE_BODY_CAP_CHARS + 1000);
-    stub.mockResolvedValueOnce(new Response(big, { headers: { 'content-type': 'text/plain' } }));
+  it('leaves out a response body over the cap instead of cutting it', async () => {
+    const big = `{"password":"hunter2","pad":"${'x'.repeat(PAGE_BODY_CAP_CHARS)}"}`;
+    stub.mockResolvedValueOnce(new Response(big, { headers: { 'content-type': 'application/json' } }));
     await window.fetch('/big');
-    for (let i = 0; i < 20 && records.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
-    const res = records.find((r) => r.k === 'res') as { body: string; truncated?: boolean };
-    expect(res.body.length).toBe(PAGE_BODY_CAP_CHARS);
-    expect(res.truncated).toBe(true);
+    for (let i = 0; i < 40 && records.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+    const res = records.find((r) => r.k === 'res') as { body?: string };
+    expect(res).toBeDefined();
+    expect(res.body).toBeUndefined();
+  });
+
+  it('leaves out a request body over the cap', async () => {
+    await window.fetch('/up', { method: 'POST', body: 'y'.repeat(PAGE_BODY_CAP_CHARS + 1) });
+    await tick();
+    expect((records[0] as { body?: string }).body).toBeUndefined();
+  });
+
+  it('records the headers fetch actually sends when init replaces them', async () => {
+    await window.fetch(new Request('http://localhost:3000/h', { headers: { 'x-old': '1' } }), { headers: { 'x-new': '2' } });
+    await tick();
+    expect((records[0] as { headers: Record<string, string> }).headers).toEqual({ 'x-new': '2' });
+  });
+
+  it('hands the page its own promise, so an ignored fetch failure stays unhandled', async () => {
+    const failure = Promise.reject(new TypeError('Load failed'));
+    failure.catch(() => {});
+    stub.mockReturnValueOnce(failure);
+    const returned = window.fetch('/x');
+    expect(returned).not.toBe(failure);
+    await expect(returned).rejects.toThrow('Load failed');
+  });
+
+  it('marks logged objects for field redaction, and summarizes long ones', () => {
+    expect(toRemoteObject({ password: 'x' }, JSON.stringify)).toMatchObject({ json: true, description: '{"password":"x"}' });
+    expect(toRemoteObject({ a: 'z'.repeat(5000) }, JSON.stringify)).toEqual({ type: 'object', subtype: undefined, description: 'Object' });
   });
 
   it('keeps WebSocket subclasses working', () => {

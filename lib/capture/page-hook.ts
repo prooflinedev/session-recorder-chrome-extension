@@ -84,13 +84,19 @@ export function toRemoteObject(v: unknown, stringify: (v: unknown) => string): P
     const id = v.id ? `#${v.id}` : '';
     return { type: 'object', subtype: 'node', description: `${v.tagName.toLowerCase()}${id}` };
   }
-  let text: string;
+  let text: string | undefined;
   try {
     text = stringify(v);
   } catch {
-    text = Object.prototype.toString.call(v);
+    // Cyclic or otherwise unserializable: no field values to show.
+    return { type: 'object', subtype: Array.isArray(v) ? 'array' : undefined, description: Object.prototype.toString.call(v) };
   }
-  return { type: 'object', subtype: Array.isArray(v) ? 'array' : undefined, description: (text ?? String(v)).slice(0, ARG_CAP) };
+  // `json` asks the recorder to redact fields (password, token…) before the
+  // text is kept; a cut-off document couldn't be, so long ones are summarized.
+  if (text === undefined || text.length > ARG_CAP) {
+    return { type: 'object', subtype: Array.isArray(v) ? 'array' : undefined, description: Array.isArray(v) ? `Array(${(v as unknown[]).length})` : 'Object' };
+  }
+  return { type: 'object', subtype: Array.isArray(v) ? 'array' : undefined, description: text, json: true };
 }
 
 /** `Headers` (or a header init) to a plain lower-cased record. */
@@ -124,8 +130,13 @@ export function parseRawHeaders(raw: string): PageHeaders {
 /** A request body as text, when it is text. */
 function bodyText(body: unknown): string | undefined {
   if (body == null) return undefined;
-  if (typeof body === 'string') return body.slice(0, PAGE_BODY_CAP_CHARS);
-  if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) return body.toString();
+  // A cut body can't be redacted reliably (a JSON document cut mid-value no
+  // longer parses), so bodies over the cap are left out, never truncated.
+  if (typeof body === 'string') return body.length > PAGE_BODY_CAP_CHARS ? undefined : body;
+  if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+    const s = body.toString();
+    return s.length > PAGE_BODY_CAP_CHARS ? undefined : s;
+  }
   if (typeof FormData !== 'undefined' && body instanceof FormData) {
     const parts: string[] = [];
     body.forEach((v, k) => parts.push(`${encodeURIComponent(k)}=${typeof v === 'string' ? encodeURIComponent(v) : '[file]'}`));
@@ -134,10 +145,9 @@ function bodyText(body: unknown): string | undefined {
   return undefined;
 }
 
-function cap(text: string): { body: string; truncated?: boolean } {
-  return text.length > PAGE_BODY_CAP_CHARS
-    ? { body: text.slice(0, PAGE_BODY_CAP_CHARS), truncated: true }
-    : { body: text };
+/** The whole text, or nothing when it is over the cap (see bodyText). */
+function whole(text: string): string | undefined {
+  return text.length > PAGE_BODY_CAP_CHARS ? undefined : text;
 }
 
 function absolute(url: string, base: string): string {
@@ -149,45 +159,50 @@ function absolute(url: string, base: string): string {
 }
 
 /**
- * A response body as text, read from a clone and stopped (cancelling the clone)
- * at the size cap or after `BODY_TIMEOUT_MS`, so streams never pile up.
+ * A body stream as text, or nothing if it is longer than the cap, isn't done
+ * within `BODY_TIMEOUT_MS`, or fails. Reading stops (and cancels the stream)
+ * as soon as either limit is hit, so long or endless streams never pile up.
  */
-async function readCapped(res: Response): Promise<{ body: string; truncated?: boolean } | undefined> {
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+async function readWhole(stream: ReadableStream<Uint8Array> | null | undefined): Promise<string | undefined> {
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
-    reader = res.clone().body?.getReader();
+    if (!stream) return undefined;
+    reader = stream.getReader();
   } catch {
     return undefined;
   }
-  if (!reader) return undefined;
-  const r = reader;
   const decoder = new TextDecoder();
   let text = '';
-  let truncated = false;
+  let gaveUp = false;
   const deadline = setTimeout(() => {
-    truncated = true;
-    void r.cancel().catch(() => {});
+    gaveUp = true;
+    void reader.cancel().catch(() => {});
   }, BODY_TIMEOUT_MS);
   try {
     for (;;) {
-      const { done, value } = await r.read();
+      const { done, value } = await reader.read();
       if (done) break;
       text += decoder.decode(value, { stream: true });
       if (text.length > PAGE_BODY_CAP_CHARS) {
-        text = text.slice(0, PAGE_BODY_CAP_CHARS);
-        truncated = true;
-        void r.cancel().catch(() => {});
+        gaveUp = true;
+        void reader.cancel().catch(() => {});
         break;
       }
     }
-    if (!truncated) text += decoder.decode();
   } catch {
-    if (!text) return undefined;
-    truncated = true;
+    return undefined;
   } finally {
     clearTimeout(deadline);
   }
-  return truncated ? { body: text, truncated: true } : { body: text };
+  return gaveUp ? undefined : text + decoder.decode();
+}
+
+function cloneBody(r: Request | Response): ReadableStream<Uint8Array> | null | undefined {
+  try {
+    return r.clone().body;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface PageHookHandle {
@@ -236,19 +251,18 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
         const isReq = typeof Request !== 'undefined' && input instanceof Request;
         const req = input as Request;
         const method = (init?.method ?? (isReq ? req.method : 'GET')).toUpperCase();
+        // Headers given in init replace the Request's, as fetch does.
+        const headers = init?.headers !== undefined ? headersToRecord(init.headers) : isReq ? headersToRecord(req.headers) : {};
         let body: Promise<string | undefined> = Promise.resolve(undefined);
         if (init?.body !== undefined) body = Promise.resolve(bodyText(init.body));
-        else if (isReq && method !== 'GET' && method !== 'HEAD') {
-          try {
-            body = req.clone().text().then((x) => x.slice(0, PAGE_BODY_CAP_CHARS), () => undefined);
-          } catch {
-            /* body already used */
-          }
+        else if (isReq && method !== 'GET' && method !== 'HEAD' && isTextMime(headers['content-type'] ?? '')) {
+          // Text uploads only, read before fetch consumes the body and stopped at the cap.
+          body = readWhole(cloneBody(req));
         }
         meta = {
           url: absolute(isReq ? req.url : String(input), w.location.href),
           method,
-          headers: { ...(isReq ? headersToRecord(req.headers) : {}), ...headersToRecord(init?.headers) },
+          headers,
           body,
         };
       } catch {
@@ -272,8 +286,8 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
               headers: headersToRecord(res.headers),
               mime,
             };
-            const body = res.type !== 'opaque' && isTextMime(mime) ? readCapped(res) : Promise.resolve(undefined);
-            void Promise.all([requested, body]).then(([, b]) => send({ ...base, t: now(), ...(b ?? {}) }));
+            const body = res.type !== 'opaque' && isTextMime(mime) ? readWhole(cloneBody(res)) : Promise.resolve(undefined);
+            void Promise.all([requested, body]).then(([, b]) => send({ ...base, t: now(), ...(b !== undefined ? { body: b } : {}) }));
           },
           (err: unknown) => {
             void requested.then(() => send({ k: 'fail', id, t: now(), error: String((err as Error)?.message ?? err) }));
@@ -282,7 +296,9 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
       } catch {
         /* reporting failed; the page's request is unaffected */
       }
-      return p;
+      // Our handlers above mark `p` as handled. Hand the page a promise of its
+      // own so a fetch failure it ignores is still an unhandled rejection.
+      return p.then((r) => r);
     };
     replace(w, 'fetch', wrapped as typeof w.fetch);
   }
@@ -307,14 +323,14 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
       }
       const headers = parseRawHeaders(xhr.getAllResponseHeaders());
       const mime = (headers['content-type'] ?? '').split(';')[0]!.trim();
-      let out: { body: string; truncated?: boolean } | undefined;
+      let out: string | undefined;
       try {
-        if (xhr.responseType === '' || xhr.responseType === 'text') out = cap(xhr.responseText);
-        else if (xhr.responseType === 'json' && xhr.response != null) out = cap(stringify(xhr.response));
+        if (xhr.responseType === '' || xhr.responseType === 'text') out = whole(xhr.responseText);
+        else if (xhr.responseType === 'json' && xhr.response != null) out = whole(stringify(xhr.response));
       } catch {
         out = undefined;
       }
-      send({ k: 'res', id, t: now(), status: xhr.status, statusText: xhr.statusText, headers, mime, ...(out ?? {}) });
+      send({ k: 'res', id, t: now(), status: xhr.status, statusText: xhr.statusText, headers, mime, ...(out !== undefined ? { body: out } : {}) });
     };
     replace(XHR, 'open', function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
       try {

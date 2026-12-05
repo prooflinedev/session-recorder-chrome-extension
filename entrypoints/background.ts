@@ -65,7 +65,8 @@ import {
 } from '@/lib/storage';
 import { createCaptureSource, type CaptureSource } from '@/lib/capture/source';
 import { PageCaptureSource } from '@/lib/capture/page-source';
-import { SAFARI_CHECK, summarizeEvent } from '@/lib/dev/safari-check';
+import { redactBody } from '@/lib/capture/redaction';
+import { SAFARI_CHECK, isCheckPage, summarizeEvent } from '@/lib/dev/safari-check';
 import type { PageRecord } from '@/lib/capture/page-protocol';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
@@ -80,6 +81,7 @@ import {
   addListenerIfPresent,
   capabilities,
   openRecorderUI,
+  recorderWindowClosed,
   removeListenerIfPresent,
   restrictStorageToTrustedContexts,
 } from '@/lib/platform';
@@ -218,6 +220,9 @@ class Orchestrator {
   private vocabularyReady: Promise<void> = Promise.resolve();
   private vocabularyCache = new Map<string, Promise<string[]>>();
 
+  /** Session started by the real-Safari check (check builds only). */
+  private checkSessionId: string | undefined;
+
   // --- navigation listeners (bound refs so we can unregister) ---
   private navRegistered = false;
 
@@ -242,6 +247,10 @@ class Orchestrator {
       setRegistered: (on) => this.setPageHookRegistered(on),
       captureVisibleTab: (tabId, quality) => this.captureVisible(tabId, quality),
       onPageNavigation: (tabId, rec) => this.onPageNavigation(tabId, rec),
+      redactJson: (json) => {
+        const s = this.activeSettings();
+        return s.redactionEnabled ? redactBody(json, 'application/json', s.customRedaction).text : json;
+      },
     });
 
     this.network = new NetworkCapturer({
@@ -302,6 +311,14 @@ class Orchestrator {
       void this.writer?.flush().catch(() => {});
       void this.persistSession();
     });
+
+    // Safari: the recorder window hosts the microphone (AudioHost). Closing it
+    // ends the recording there, so don't keep claiming the mic is on.
+    if (!capabilities.offscreen()) {
+      addListenerIfPresent(chrome.windows?.onRemoved, (windowId: number) => {
+        void this.onRecorderWindowMaybeClosed(windowId);
+      });
+    }
 
     // Toolbar click opens the recorder UI (side panel, or a window) for that tab.
     chrome.action.onClicked.addListener((tab) => {
@@ -496,7 +513,10 @@ class Orchestrator {
         tabId,
         payload: {
           kind: 'warning',
-          text: `Deep capture unavailable (network/console/screenshots off): ${degradedReason}. Interactions, navigation, voice, annotations and files are still being recorded.`,
+          text:
+            this.dbg instanceof PageCaptureSource
+              ? `Capture incomplete: ${degradedReason}. Interactions, navigation, voice, annotations and files are still being recorded.`
+              : `Deep capture unavailable (network/console/screenshots off): ${degradedReason}. Interactions, navigation, voice, annotations and files are still being recorded.`,
         },
       });
     }
@@ -720,6 +740,7 @@ class Orchestrator {
     this.paused = true;
     await this.setPointing(false);
     session.status = 'paused';
+    this.setPageCapture(false);
     // The offscreen doc may still be recording even when the flags are off
     // (rehydrate() resets them after a SW restart); pause/resume no-op when
     // the respective recorder is idle, so send unconditionally if it exists.
@@ -737,6 +758,7 @@ class Orchestrator {
     if (!session) return { ok: false };
     this.paused = false;
     session.status = 'recording';
+    this.setPageCapture(true);
     if (this.micOn) void this.sendToOffscreen({ kind: 'audio/resume' });
     if (this.videoOn) await this.resumeVideo();
     await this.persistSession();
@@ -1064,14 +1086,25 @@ class Orchestrator {
         return this.handleFileBlob(msg.event, msg.dataUrl, sender);
       case 'dev/check': {
         if (!SAFARI_CHECK) return { ok: false, error: 'not a check build' };
+        // Only the local fixture's top frame may drive a check, and only the
+        // session it started.
         const tabId = sender.tab?.id;
-        if (msg.op === 'start') {
-          if (tabId === undefined) return { ok: false, error: 'no tab' };
-          return this.start(tabId);
+        if (tabId === undefined || sender.frameId !== 0 || !isCheckPage(sender.tab?.url ?? sender.url)) {
+          return { ok: false, error: 'not the check page' };
         }
-        if (msg.op === 'stop') return this.stop();
-        const id = this.lastStopped?.id;
-        if (!id) return { ok: false, error: 'no stopped session' };
+        if (msg.op === 'start') {
+          if (this.current) return { ok: false, error: 'a session is already recording' };
+          const res = await this.start(tabId);
+          this.checkSessionId = res.session?.id;
+          return res;
+        }
+        if (msg.op === 'stop') {
+          if (!this.checkSessionId || this.current?.id !== this.checkSessionId) return { ok: false, error: 'not the check session' };
+          return this.stop();
+        }
+        const id = this.checkSessionId;
+        if (!id || this.lastStopped?.id !== id) return { ok: false, error: 'no stopped check session' };
+        this.checkSessionId = undefined;
         await this.writer?.flush().catch(() => {});
         const events = await getEvents(id);
         return { ok: true, events: events.map(summarizeEvent) };
@@ -2077,6 +2110,33 @@ class Orchestrator {
   // Page hook (browsers without chrome.debugger)
   // --------------------------------------------------------------------------
 
+  private async onRecorderWindowMaybeClosed(windowId: number): Promise<void> {
+    if (!(await recorderWindowClosed(windowId))) return;
+    if (!this.micOn) return;
+    this.micOn = false;
+    this.micStreaming = false;
+    this.recordEvent({
+      type: 'session-note',
+      payload: {
+        kind: 'warning',
+        text: 'Microphone stopped: the Session Recorder window was closed. Narration up to the last few seconds is kept.',
+      },
+    });
+    this.broadcastState();
+  }
+
+  /**
+   * Turn the page hook's reporting on or off in every session tab (pause and
+   * resume). Content capture itself stays as it is: in Chrome, and for file
+   * capture, pausing works by dropping events in recordEvent.
+   */
+  private setPageCapture(on: boolean): void {
+    if (!(this.dbg instanceof PageCaptureSource)) return;
+    for (const t of this.current?.tabs ?? []) {
+      void sendToTab(t.tabId, { kind: 'content/pageCapture', on }).catch(() => {});
+    }
+  }
+
   /** Inject the main-world hook into every frame of an already-open tab. */
   private async injectPageHook(tabId: number): Promise<void> {
     await chrome.scripting.executeScript({
@@ -2215,6 +2275,9 @@ class Orchestrator {
           delete t.detachedAt;
           await this.ensureContentScripts(t.tabId);
           await sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: live.settings.hoverDwellMs });
+          if (this.paused && this.dbg instanceof PageCaptureSource) {
+            await sendToTab(t.tabId, { kind: 'content/pageCapture', on: false });
+          }
         } catch {
           t.attached = false;
         }

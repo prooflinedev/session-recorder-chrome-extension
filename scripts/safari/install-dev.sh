@@ -20,5 +20,5 @@ codesign --verify --deep --strict "$APP" || { echo "The installed app's signatur
 "$LS" -f "$APP"
 "$LS" -u "$BUILT" 2>/dev/null || true # the build folder's copy carries the same extension id
 for x in "$APP"/Contents/PlugIns/*.appex; do pluginkit -a "$x" 2>/dev/null || true; done
-open "$APP"
+open "$APP" 2>/dev/null || true   # LaunchServices can refuse while the old copy quits
 echo "Installed $APP. Turn it on in Safari Settings > Extensions the first time."

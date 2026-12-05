@@ -216,6 +216,8 @@ export type ContentMessage =
   | { kind: 'content/dictation-status'; id: string; pending: boolean; error?: string }
   | {kind: 'content/point-annotate'; on: boolean}
   | { kind: 'content/setActive'; active: boolean; hoverDwellMs?: number }
+  /** Safari page hook: report (recording) or stay quiet (paused). */
+  | { kind: 'content/pageCapture'; on: boolean }
   | {
       kind: 'content/annotate';
       on: boolean;

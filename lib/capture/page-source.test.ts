@@ -56,10 +56,34 @@ describe('PageCaptureSource', () => {
     expect(deps.setRegistered).toHaveBeenLastCalledWith(false);
   });
 
-  it('still attaches when the open tab rejects injection', async () => {
-    const { source } = wire({ injectHook: vi.fn(async () => Promise.reject(new Error('restricted'))) });
-    await expect(source.attach(1)).resolves.toBeUndefined();
+  it('reports a failed injection but keeps capturing later pages of the tab', async () => {
+    const { source, deps } = wire({ injectHook: vi.fn(async () => Promise.reject(new Error('no access'))) });
+    await expect(source.attach(1)).rejects.toThrow(/could not start on the current page \(no access\)/);
     expect(source.isAttached(1)).toBe(true);
+    expect(deps.setRegistered).toHaveBeenCalledWith(true);
+  });
+
+  it('drops a queued screenshot once the tab detaches', async () => {
+    const { source, deps } = wire();
+    await source.attach(1);
+    const first = source.captureScreenshot(1, 80);
+    const second = source.captureScreenshot(1, 80); // waits out the gap
+    await first;
+    await source.detach(1);
+    await source.attach(1); // a new session on the same tab
+    await expect(second).rejects.toThrow(/Capture stopped/);
+    expect(deps.captureVisibleTab).toHaveBeenCalledTimes(1);
+  });
+
+  it('redacts fields of logged objects before the console capturer sees them', async () => {
+    vi.useFakeTimers();
+    const { source, emitted } = wire({ redactJson: (j) => j.replace(/"password":"[^"]*"/, '"password":"«redacted»"') });
+    await source.attach(1);
+    source.ingest(1, [{ k: 'console', t: 1, level: 'log', args: [{ type: 'object', description: '{"user":"a","password":"hunter2"}', json: true }] }]);
+    vi.advanceTimersByTime(1_000);
+    const text = (emitted[0]!.payload as ConsolePayload).text;
+    expect(text).not.toContain('hunter2');
+    expect(text).toContain('«redacted»');
   });
 
   it('assembles a fetch with request and response bodies into one net-request', async () => {
@@ -173,6 +197,8 @@ describe('PageCaptureSource', () => {
 
   it('takes screenshots from the visible tab without the data URL prefix', async () => {
     const { source, deps } = wire();
+    await expect(source.captureScreenshot(1, 80)).rejects.toThrow(/Capture stopped/); // not attached
+    await source.attach(1);
     await expect(source.captureScreenshot(1, 80)).resolves.toEqual({ data: 'QUJD' });
     expect(deps.captureVisibleTab).toHaveBeenCalledWith(1, 80);
   });

@@ -16,7 +16,7 @@ export const PAGE_HELLO_EVENT = '__sr_page_hello';
 /** Relay -> hook: JSON `{ ready?: boolean; on?: boolean }` in `detail`. */
 export const PAGE_CONTROL_EVENT = '__sr_page_control';
 
-/** Largest body (characters) the hook reads from a response or request. */
+/** Largest body (characters) the hook keeps; longer bodies are left out whole. */
 export const PAGE_BODY_CAP_CHARS = 5 * 1024 * 1024;
 /** Records kept while the relay isn't listening yet. */
 export const PAGE_QUEUE_CAP = 1000;
@@ -27,6 +27,8 @@ export interface PageRemoteObject {
   subtype?: string;
   value?: unknown;
   description?: string;
+  /** `description` is the object as JSON; field redaction applies before it is kept. */
+  json?: boolean;
 }
 
 /** CDP call frame subset. */
@@ -58,9 +60,8 @@ export type PageRecord =
       statusText: string;
       headers: PageHeaders;
       mime: string;
-      /** Absent when the body is binary, opaque or unreadable. */
+      /** Absent when the body is binary, opaque, unreadable or over the cap. */
       body?: string;
-      truncated?: boolean;
     }
   | { k: 'fail'; id: string; t: number; error: string }
   | { k: 'ws-open'; id: string; t: number; url: string }

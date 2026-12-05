@@ -132,6 +132,14 @@ export async function openRecorderUI(tab: { id?: number; windowId?: number }): P
   if (win?.id !== undefined) await chrome.storage.session.set({ [RECORDER_WINDOW_KEY]: win.id }).catch(() => {});
 }
 
+/** Whether `windowId` was the recorder window; forgets it if so. */
+export async function recorderWindowClosed(windowId: number): Promise<boolean> {
+  const stored = (await chrome.storage.session.get(RECORDER_WINDOW_KEY).catch(() => ({}))) as Record<string, unknown>;
+  if (stored[RECORDER_WINDOW_KEY] !== windowId) return false;
+  await chrome.storage.session.remove(RECORDER_WINDOW_KEY).catch(() => {});
+  return true;
+}
+
 // ----------------------------------------------------------------------------
 // Recorder page side: which tab to record, and where to open other pages.
 // ----------------------------------------------------------------------------

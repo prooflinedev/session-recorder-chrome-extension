@@ -13,6 +13,20 @@ import type { SessionEvent } from '@/lib/session/types';
 
 export const SAFARI_CHECK = import.meta.env.WXT_SR_SAFARI_CHECK === 'true';
 export const CHECK_HASH = '#sr-check';
+/** The only page that may drive a check: the local fixture safari-check.mjs serves. */
+export const CHECK_ORIGIN = 'http://127.0.0.1:18795';
+export const CHECK_PATH = '/check.html';
+
+/** Whether a URL is the check fixture (top frame, local server, fixed path). */
+export function isCheckPage(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    return u.origin === CHECK_ORIGIN && u.pathname === CHECK_PATH;
+  } catch {
+    return false;
+  }
+}
 
 export type CheckOp = 'start' | 'stop' | 'summary';
 
@@ -43,8 +57,9 @@ type Send = (op: CheckOp) => Promise<{ ok?: boolean; error?: string; events?: un
 
 /** Content-script side: drive one recording of this page. */
 export async function runSafariCheck(send: Send): Promise<void> {
+  if (!isCheckPage(location.href)) return;
   const report = (data: unknown) =>
-    fetch(`${location.origin}/__sr_check`, { method: 'POST', body: JSON.stringify(data) }).catch(() => {});
+    fetch(`${CHECK_ORIGIN}/__sr_check`, { method: 'POST', body: JSON.stringify(data) }).catch(() => {});
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   try {
     if (document.readyState === 'loading') await new Promise((r) => addEventListener('DOMContentLoaded', r, { once: true }));

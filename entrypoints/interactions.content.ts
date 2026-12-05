@@ -15,7 +15,7 @@ import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descr
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import { startPageRelay } from '@/lib/capture/page-relay';
-import { CHECK_HASH, SAFARI_CHECK, runSafariCheck } from '@/lib/dev/safari-check';
+import { CHECK_HASH, SAFARI_CHECK, isCheckPage, runSafariCheck } from '@/lib/dev/safari-check';
 import type {
   EventPayloadMap,
   EventType,
@@ -68,7 +68,7 @@ export default defineContentScript({
             void sendMessage({ kind: 'page/records', records }).catch(() => {});
           })
         : undefined;
-    if (SAFARI_CHECK && window === window.top && location.hash === CHECK_HASH) {
+    if (SAFARI_CHECK && window === window.top && location.hash === CHECK_HASH && isCheckPage(location.href)) {
       void runSafariCheck((op) => sendMessage({ kind: 'dev/check', op }));
     }
     // Annotation owns input while the markup editor (`annotating`) or the
@@ -437,6 +437,8 @@ export default defineContentScript({
         setActive(msg.active, msg.hoverDwellMs);
       } else if (msg.kind === 'content/annotate') {
         setSuspended(msg.on, pointing);
+      } else if (msg.kind === 'content/pageCapture') {
+        pageRelay?.setOn(msg.on);
       }
     });
 

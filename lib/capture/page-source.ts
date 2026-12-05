@@ -9,7 +9,7 @@
  * sees a tab while it is the active tab of its window.
  */
 
-import type { PageCallFrame, PageRecord } from './page-protocol';
+import type { PageCallFrame, PageRecord, PageRemoteObject } from './page-protocol';
 import type { CaptureSource, CdpEventHandler, DetachHandler } from './source';
 
 /** Bodies kept for `Network.getResponseBody`, dropped once read or on detach. */
@@ -27,6 +27,12 @@ export interface PageCaptureDeps {
   captureVisibleTab: (tabId: number, quality: number) => Promise<string>;
   /** Called for route records (`spa-route`) and window.open (`open`). */
   onPageNavigation?: (tabId: number, rec: Extract<PageRecord, { k: 'route' | 'open' }>) => void;
+  /**
+   * Field-level redaction (password, token…) of a logged object's JSON, as the
+   * network capturer does for bodies. Applied before the console capturer,
+   * which only redacts URLs, sees the text.
+   */
+  redactJson?: (json: string) => string;
 }
 
 const stackTrace = (frames: PageCallFrame[] | undefined) => (frames?.length ? { callFrames: frames } : undefined);
@@ -44,19 +50,34 @@ export class PageCaptureSource implements CaptureSource {
   private readonly known = new Map<number, Set<string>>();
   private captureChain: Promise<unknown> = Promise.resolve();
   private lastCapture = 0;
+  /** Bumped when a tab detaches, so screenshots queued before that are dropped. */
+  private readonly generation = new Map<number, number>();
 
   constructor(private readonly deps: PageCaptureDeps) {}
 
+  /**
+   * Start capture on a tab. The hook stays registered (pages the tab loads
+   * later are captured) even when injecting into the current page fails, for
+   * instance because Safari hasn't been allowed on that site; that failure is
+   * thrown so the session records it instead of claiming capture worked.
+   */
   async attach(tabId: number): Promise<void> {
     if (this.attached.has(tabId)) return;
     if (this.attached.size === 0) await this.deps.setRegistered(true);
     this.attached.add(tabId);
-    // A failed injection (restricted page) still leaves later loads covered.
-    await this.deps.injectHook(tabId).catch(() => {});
+    try {
+      await this.deps.injectHook(tabId);
+    } catch (e) {
+      const why = (e as Error)?.message ?? String(e);
+      throw new Error(
+        `network and console capture could not start on the current page (${why}); pages this tab loads later are captured`,
+      );
+    }
   }
 
   async detach(tabId: number): Promise<void> {
     if (!this.attached.delete(tabId)) return;
+    this.generation.set(tabId, (this.generation.get(tabId) ?? 0) + 1);
     this.known.delete(tabId);
     for (const key of [...this.bodies.keys()]) if (key.startsWith(`${tabId}:`)) this.bodies.delete(key);
     if (this.attached.size === 0) await this.deps.setRegistered(false).catch(() => {});
@@ -83,14 +104,21 @@ export class PageCaptureSource implements CaptureSource {
   }
 
   captureScreenshot(tabId: number, quality: number): Promise<{ data: string }> {
+    const gen = this.generation.get(tabId) ?? 0;
+    // A shot requested for one capture of a tab never lands in a later one:
+    // it is dropped if the tab detached while it waited or was being taken.
+    const current = () => this.attached.has(tabId) && (this.generation.get(tabId) ?? 0) === gen;
     const run = async (): Promise<{ data: string }> => {
+      if (!current()) throw new Error('Capture stopped before the screenshot');
       const wait = this.lastCapture + MIN_CAPTURE_GAP_MS - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      if (!current()) throw new Error('Capture stopped before the screenshot');
       this.lastCapture = Date.now();
       const url = await Promise.race([
         this.deps.captureVisibleTab(tabId, quality),
         new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Screenshot timed out')), CAPTURE_TIMEOUT_MS)),
       ]);
+      if (!current()) throw new Error('Capture stopped during the screenshot');
       const comma = url.indexOf(',');
       return { data: comma >= 0 ? url.slice(comma + 1) : url };
     };
@@ -165,6 +193,18 @@ export class PageCaptureSource implements CaptureSource {
     }
   }
 
+  /** Redact a logged object's fields; one that can't be redacted shows no values. */
+  private redactArg(a: PageRemoteObject): PageRemoteObject {
+    if (!a.json || a.description === undefined) return a;
+    const { json: _json, ...rest } = a;
+    if (!this.deps.redactJson) return rest;
+    try {
+      return { ...rest, description: this.deps.redactJson(a.description) };
+    } catch {
+      return { ...rest, description: a.subtype === 'array' ? 'Array' : 'Object' };
+    }
+  }
+
   private fire(tabId: number, method: string, params: Record<string, unknown>): void {
     for (const h of this.eventHandlers) h(tabId, method, params);
   }
@@ -219,7 +259,7 @@ export class PageCaptureSource implements CaptureSource {
       case 'console':
         this.fire(tabId, 'Runtime.consoleAPICalled', {
           type: rec.level,
-          args: rec.args,
+          args: rec.args.map((a) => this.redactArg(a)),
           timestamp: rec.t,
           ...(stackTrace(rec.stack) ? { stackTrace: stackTrace(rec.stack) } : {}),
         });

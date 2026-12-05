@@ -498,7 +498,10 @@ async function handleStart(
   startRecorder();
   dictating = dictation;
   if (!streaming) {
-    narrationSegmentMs = transcription?.managed ? MANAGED_SEGMENT_MS : SEGMENT_MS;
+    // Hosted in the recorder window (Safari), the recording ends if that window
+    // closes, so short segments keep all but the last few seconds.
+    const hostedInWindow = window.top !== window;
+    narrationSegmentMs = transcription?.managed || hostedInWindow ? MANAGED_SEGMENT_MS : SEGMENT_MS;
     scheduleRotation();
   }
   return { ok: true, streaming };

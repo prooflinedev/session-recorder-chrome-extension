@@ -11,6 +11,9 @@
  * allowed on all websites (or on 127.0.0.1). SR_TEAM_ID must be set to build.
  * The page opens in a new Safari window of its own, which is closed afterwards.
  * Screenshots only work while Safari is the frontmost app.
+ *
+ * Afterwards a normal development build is installed again, so the check
+ * build doesn't stay in Safari (--keep-check-build keeps it).
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -20,7 +23,8 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
-const PORT = Number(process.env.SR_CHECK_PORT || 18795);
+// Must match CHECK_ORIGIN in lib/dev/safari-check.ts.
+const PORT = 18795;
 const osa = (script) => execFileSync('osascript', ['-e', script], { encoding: 'utf8' }).trim();
 
 if (!process.argv.includes('--no-build')) {
@@ -30,6 +34,16 @@ if (!process.argv.includes('--no-build')) {
     env: { ...process.env, WXT_SR_SAFARI_CHECK: 'true' },
   });
   execFileSync(path.join(here, 'install-dev.sh'), [], { cwd: root, stdio: 'inherit' });
+}
+
+/** Replace the check build with a normal development build. */
+function restoreDevBuild() {
+  if (process.argv.includes('--no-build') || process.argv.includes('--keep-check-build')) return;
+  const env = { ...process.env };
+  delete env.WXT_SR_SAFARI_CHECK;
+  execFileSync(path.join(here, 'build.sh'), ['dev'], { cwd: root, stdio: 'ignore', env });
+  execFileSync(path.join(here, 'install-dev.sh'), [], { cwd: root, stdio: 'ignore', env });
+  console.log('Reinstalled a normal development build.');
 }
 
 let resolveResult;
@@ -83,6 +97,7 @@ server.close();
 
 if (!outcome.ok) {
   console.error(`FAIL ${outcome.error}`);
+  restoreDevBuild();
   process.exit(1);
 }
 
@@ -110,4 +125,5 @@ console.log('events:', JSON.stringify(counts));
 const failed = checks.filter((c) => !c.ok).length;
 console.log(failed ? `${failed} failed` : 'all passed');
 if (failed && process.env.SR_CHECK_DUMP) console.log(JSON.stringify(events, null, 2));
+restoreDevBuild();
 process.exit(failed ? 1 : 0);
