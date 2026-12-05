@@ -60,6 +60,7 @@ import {
   getEvents,
   getSession,
   listSessions,
+  migrateLegacyStorage,
   putAsset,
   storageEstimate,
   updateSession,
@@ -1085,6 +1086,7 @@ class Orchestrator {
 
       // --- session data ---
       case 'session/list':
+        await this.storageReady;
         return { sessions: await listSessions() };
       case 'session/get':
         return { session: (await getSession(msg.sessionId)) ?? null };
@@ -1125,6 +1127,7 @@ class Orchestrator {
         if (tabId === undefined || sender.frameId !== 0 || !isCheckPage(sender.tab?.url ?? sender.url)) {
           return { ok: false, error: 'not the check page' };
         }
+        if (msg.op === 'count') return { ok: true, sessions: (await listSessions()).length };
         if (msg.op === 'start') {
           if (this.current) return { ok: false, error: 'a session is already recording' };
           const res = await this.start(tabId);
@@ -2368,7 +2371,11 @@ class Orchestrator {
   // Rehydration after a service-worker restart
   // --------------------------------------------------------------------------
 
+  /** Safari: earlier builds' recordings moved into extension storage (once). */
+  private readonly storageReady: Promise<unknown> = migrateLegacyStorage().catch(() => 0);
+
   private async rehydrate(): Promise<void> {
+    await this.storageReady;
     if (this.current || this.rehydrating) return;
     // Synchronous flag: init() and onStartup/onInstalled can all fire rehydrate
     // on cold start; without this guard they race past the `await listSessions()`

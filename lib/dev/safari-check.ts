@@ -28,7 +28,7 @@ export function isCheckPage(url: string | undefined): boolean {
   }
 }
 
-export type CheckOp = 'start' | 'stop' | 'summary';
+export type CheckOp = 'start' | 'stop' | 'summary' | 'count';
 
 /** A compact, comparable view of a recorded event. */
 export function summarizeEvent(e: SessionEvent): Record<string, unknown> {
@@ -53,7 +53,7 @@ export function summarizeEvent(e: SessionEvent): Record<string, unknown> {
   }
 }
 
-type Send = (op: CheckOp) => Promise<{ ok?: boolean; error?: string; events?: unknown[] }>;
+type Send = (op: CheckOp) => Promise<{ ok?: boolean; error?: string; events?: unknown[]; sessions?: number }>;
 
 /** Content-script side: drive one recording of this page. */
 export async function runSafariCheck(send: Send): Promise<void> {
@@ -63,6 +63,8 @@ export async function runSafariCheck(send: Send): Promise<void> {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   try {
     if (document.readyState === 'loading') await new Promise((r) => addEventListener('DOMContentLoaded', r, { once: true }));
+    // Recordings kept from earlier runs (each run reinstalls the extension).
+    const storedBefore = (await send('count')).sessions;
     const started = await send('start');
     if (!started.ok) throw new Error(`start failed: ${started.error ?? 'unknown'}`);
     await sleep(1500);
@@ -81,7 +83,7 @@ export async function runSafariCheck(send: Send): Promise<void> {
     await send('stop');
     await sleep(1000);
     const summary = await send('summary');
-    await report({ ok: true, events: summary.events ?? [] });
+    await report({ ok: true, events: summary.events ?? [], storedBefore });
   } catch (e) {
     await report({ ok: false, error: String((e as Error)?.message ?? e) });
   }

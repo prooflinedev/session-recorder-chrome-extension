@@ -47,7 +47,7 @@ export type RequestMessage =
   // Main-world page hook records, relayed by the content script (Safari only).
   | { kind: 'page/records'; records: PageRecord[] }
   // Real-Safari check, development builds only (lib/dev/safari-check).
-  | { kind: 'dev/check'; op: 'start' | 'stop' | 'summary' }
+  | { kind: 'dev/check'; op: 'start' | 'stop' | 'summary' | 'count' }
   // --- content handshake / annotation results (content -> bg) ---
   | { kind: 'content/hello' }
   | { kind: 'dictation/focus'; id: string; context: string }
@@ -149,7 +149,7 @@ export type ResponseFor = {
   'capture/fileBlob': { ok: boolean };
   'audio/streamEnded': { ok: boolean };
   'page/records': { ok: boolean };
-  'dev/check': { ok: boolean; error?: string; events?: unknown[] };
+  'dev/check': { ok: boolean; error?: string; events?: unknown[]; sessions?: number };
   'content/hello': { active: boolean; annotating: boolean; pointing: boolean; micOn: boolean };
   'dictation/focus': { ok: boolean; micOn: boolean };
   'dictation/blur': { ok: boolean };

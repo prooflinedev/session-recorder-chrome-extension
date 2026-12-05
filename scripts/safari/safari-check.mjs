@@ -130,6 +130,8 @@ async function main() {
   const counts = {};
   for (const e of events) counts[e.type] = (counts[e.type] ?? 0) + 1;
   console.log('events:', JSON.stringify(counts));
+  // Each run reinstalls the extension; recordings from earlier runs must remain.
+  console.log(`recordings already stored when this run started: ${outcome.storedBefore ?? 'unknown'}`);
   const failed = checks.filter((c) => !c.ok).length;
   console.log(failed ? `${failed} failed` : 'all passed');
   if (failed && process.env.SR_CHECK_DUMP) console.log(JSON.stringify(events, null, 2));
