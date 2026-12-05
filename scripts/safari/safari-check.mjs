@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+/**
+ * Records a test page in real Safari, with no clicks, and checks what was
+ * captured: network (fetch, XHR, failures, a subframe), console, errors, SPA
+ * routes, screenshots and the page-capture note.
+ *
+ *   node scripts/safari/safari-check.mjs            build a check build, install, run
+ *   node scripts/safari/safari-check.mjs --no-build run against the installed build
+ *
+ * Needs, once: Session Recorder turned on in Safari Settings > Extensions and
+ * allowed on all websites (or on 127.0.0.1). SR_TEAM_ID must be set to build.
+ * The page opens in a new Safari window of its own, which is closed afterwards.
+ * Screenshots only work while Safari is the frontmost app.
+ */
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '../..');
+const PORT = Number(process.env.SR_CHECK_PORT || 18795);
+const osa = (script) => execFileSync('osascript', ['-e', script], { encoding: 'utf8' }).trim();
+
+if (!process.argv.includes('--no-build')) {
+  execFileSync(path.join(here, 'build.sh'), ['dev'], {
+    cwd: root,
+    stdio: 'inherit',
+    env: { ...process.env, WXT_SR_SAFARI_CHECK: 'true' },
+  });
+  execFileSync(path.join(here, 'install-dev.sh'), [], { cwd: root, stdio: 'inherit' });
+}
+
+let resolveResult;
+const result = new Promise((r) => (resolveResult = r));
+const server = createServer((req, res) => {
+  const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+  const send = (status, type, body) => {
+    res.writeHead(status, { 'content-type': type });
+    res.end(body);
+  };
+  if (url.pathname === '/__sr_check' && req.method === 'POST') {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      send(204, 'text/plain', '');
+      try {
+        resolveResult(JSON.parse(body));
+      } catch {
+        resolveResult({ ok: false, error: 'unreadable result' });
+      }
+    });
+    return;
+  }
+  if (url.pathname === '/check.html') return send(200, 'text/html', readFileSync(path.join(here, 'check-page.html')));
+  if (url.pathname === '/check-frame.html') return send(200, 'text/html', readFileSync(path.join(here, 'check-frame.html')));
+  if (url.pathname === '/api/items' && req.method === 'GET') return send(200, 'application/json', JSON.stringify({ items: [1, 2, 3] }));
+  if (url.pathname.startsWith('/api/')) {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => send(req.method === 'POST' ? 201 : 200, 'application/json', JSON.stringify({ path: url.pathname, got: body })));
+    return;
+  }
+  send(404, 'text/plain', 'not found');
+});
+await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
+
+execFileSync('open', ['-a', 'Safari']); // screenshots need Safari in front
+const windowId = osa(`tell application "Safari"
+  make new document with properties {URL:"http://127.0.0.1:${PORT}/check.html#sr-check"}
+  return id of front window
+end tell`);
+
+const timeout = new Promise((r) => setTimeout(() => r({ ok: false, error: 'no result in 90 s (is the extension on and allowed on 127.0.0.1?)' }), 90_000));
+const outcome = await Promise.race([result, timeout]);
+try {
+  osa(`tell application "Safari" to close (every window whose id is ${windowId})`);
+} catch {
+  /* already closed */
+}
+server.close();
+
+if (!outcome.ok) {
+  console.error(`FAIL ${outcome.error}`);
+  process.exit(1);
+}
+
+const events = outcome.events;
+const net = events.filter((e) => e.type === 'net-request');
+const has = (label, ok, detail = '') => ({ label, ok: !!ok, detail });
+const byUrl = (part, method) => net.find((e) => e.url?.includes(part) && (!method || e.method === method));
+const checks = [
+  has('page-capture note', events.some((e) => e.type === 'session-note' && /captured from inside the page/.test(e.text ?? ''))),
+  has('fetch GET with response body', /"items"/.test(byUrl('/api/items?q=1', 'GET')?.responseBody ?? ''), JSON.stringify(byUrl('/api/items?q=1'))),
+  has('fetch POST with request body', /sr-check-item/.test(byUrl('/api/items', 'POST')?.requestBody ?? '') && byUrl('/api/items', 'POST')?.status === 201),
+  has('XHR PUT with bodies', /xhr/.test(byUrl('/api/xhr', 'PUT')?.requestBody ?? '') && byUrl('/api/xhr', 'PUT')?.status === 200),
+  has('failed request', byUrl('127.0.0.1:1/unreachable')?.failed === true),
+  has('subframe fetch', !!byUrl('/api/frame')),
+  has('console log and warn', events.some((e) => e.type === 'console' && /sr-check-log 3/.test(e.text ?? '')) && events.some((e) => e.type === 'console' && e.level === 'warn' && /sr-check-warn/.test(e.text ?? ''))),
+  has('uncaught error', events.some((e) => e.type === 'error' && /sr-check-throw/.test(e.message ?? ''))),
+  has('unhandled rejection', events.some((e) => e.type === 'error' && /sr-check-reject/.test(e.message ?? ''))),
+  has('SPA route', events.some((e) => e.type === 'spa-route' && /step=2/.test(e.url ?? ''))),
+  has('screenshot', events.some((e) => e.type === 'screenshot')),
+];
+for (const c of checks) console.log(`${c.ok ? 'ok  ' : 'FAIL'} ${c.label}${!c.ok && c.detail ? `: ${c.detail}` : ''}`);
+const counts = {};
+for (const e of events) counts[e.type] = (counts[e.type] ?? 0) + 1;
+console.log('events:', JSON.stringify(counts));
+const failed = checks.filter((c) => !c.ok).length;
+console.log(failed ? `${failed} failed` : 'all passed');
+if (failed && process.env.SR_CHECK_DUMP) console.log(JSON.stringify(events, null, 2));
+process.exit(failed ? 1 : 0);

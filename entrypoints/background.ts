@@ -65,6 +65,7 @@ import {
 } from '@/lib/storage';
 import { createCaptureSource, type CaptureSource } from '@/lib/capture/source';
 import { PageCaptureSource } from '@/lib/capture/page-source';
+import { SAFARI_CHECK, summarizeEvent } from '@/lib/dev/safari-check';
 import type { PageRecord } from '@/lib/capture/page-protocol';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
@@ -1060,6 +1061,20 @@ class Orchestrator {
       }
       case 'capture/fileBlob':
         return this.handleFileBlob(msg.event, msg.dataUrl, sender);
+      case 'dev/check': {
+        if (!SAFARI_CHECK) return { ok: false, error: 'not a check build' };
+        const tabId = sender.tab?.id;
+        if (msg.op === 'start') {
+          if (tabId === undefined) return { ok: false, error: 'no tab' };
+          return this.start(tabId);
+        }
+        if (msg.op === 'stop') return this.stop();
+        const id = this.lastStopped?.id;
+        if (!id) return { ok: false, error: 'no stopped session' };
+        await this.writer?.flush().catch(() => {});
+        const events = await getEvents(id);
+        return { ok: true, events: events.map(summarizeEvent) };
+      }
       case 'page/records': {
         const tabId = sender.tab?.id;
         if (this.dbg instanceof PageCaptureSource && tabId !== undefined && this.isSessionTab(tabId)) {

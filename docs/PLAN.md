@@ -235,4 +235,4 @@ We request `debugger`, `sidePanel`, `tabs`, `scripting`, `storage`, `unlimitedSt
 
 ## 11. Out of scope for v1
 
-We are not building video recording, backend upload or shareable links, LLM-powered summarization, live streaming to an agent, or Firefox and Safari ports. We are also not building DOM snapshot and replay (rrweb-style), though it is worth revisiting in v2 as an optional high-fidelity mode.
+We are not building video recording, backend upload or shareable links, LLM-powered summarization, live streaming to an agent, or Firefox and Safari ports. (A Safari port was added later; see [safari.md](safari.md).) We are also not building DOM snapshot and replay (rrweb-style), though it is worth revisiting in v2 as an optional high-fidelity mode.

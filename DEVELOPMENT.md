@@ -1,6 +1,6 @@
 # Development
 
-Session Recorder is a Chrome Manifest V3 extension built with WXT, React and TypeScript. User setup is in the [README](README.md) and [sharing guide](docs/sharing.md).
+Session Recorder is a Manifest V3 extension for Chrome and Safari, built with WXT, React and TypeScript. User setup is in the [README](README.md) and [sharing guide](docs/sharing.md).
 
 ## Build and load
 
@@ -23,7 +23,11 @@ pnpm build     # Production files in .output/chrome-mv3
 pnpm zip       # WXT ZIP package
 ```
 
-The `dev:firefox` script is a WXT development entry point, not a supported Firefox release. Capture relies on Chrome APIs including `debugger`, `sidePanel`, `offscreen` and `tabCapture`.
+```sh
+pnpm build:safari   # Safari files in .output/safari-mv3
+```
+
+Safari builds, the macOS app that carries them, and how capture differs there are covered in [docs/safari.md](docs/safari.md). The `dev:firefox` script is a WXT development entry point, not a supported Firefox release.
 
 ## Check changes
 
@@ -61,7 +65,8 @@ Personal credentials belong in the extension settings. Local `.env*` and `local.
 | `entrypoints/offscreen/` | Microphone and tab-video recording |
 | `entrypoints/mic-permission/` | Visible microphone-permission flow |
 | `lib/session/` | Session/event types, defaults, importance and protected signals |
-| `lib/capture/` | CDP, console, network, screenshots, tabs and redaction |
+| `lib/capture/` | CDP, console, network, screenshots, tabs and redaction; the Safari page hook and its capture source |
+| `lib/platform/` | Browser capability checks and the Chrome/Safari differences |
 | `lib/annotations/` | Annotation state, overlay, dictation and page vocabulary |
 | `lib/storage/` | IndexedDB and batched event writes |
 | `lib/export/` | Trimming, Markdown/HTML, token estimates, OpenAPI and ZIP bundles |
@@ -69,6 +74,7 @@ Personal credentials belong in the extension settings. Local `.env*` and `local.
 | `lib/proofline/` | Device authorization, managed AI, reports and service settings |
 | `lib/transcription/` | Provider adapters, streaming, keyterms and PCM conversion |
 | `e2e/`, `demo/` | Browser fixtures and capture test page |
+| `safari/`, `scripts/safari/` | macOS app for the Safari extension, build, install and real-Safari check |
 
 ## Architectural rules
 
@@ -84,7 +90,7 @@ See [internal modules](docs/internal-api.md), [event schema](docs/event-schema.m
 
 ## Chrome permissions
 
-The manifest is generated from `wxt.config.ts`.
+The manifest is generated from `wxt.config.ts`. The Safari build drops `debugger`, `sidePanel`, `offscreen`, `tabCapture` and `downloads` ([docs/safari.md](docs/safari.md)).
 
 | Permission | Use |
 | --- | --- |

@@ -4,7 +4,7 @@ Record a browser bug, point out what went wrong, and file a GitHub issue with th
 
 Session Recorder is a **free, open-source Chrome extension** for QA and product teams. It captures browser activity while you reproduce a problem, keeps your annotations and narration with the recording, and turns the session into a report a developer or coding agent can use.
 
-[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/session-recorder/dboiheheijgmfpfhbmjggiijpgondghh) · [Sharing setup](docs/sharing.md) · [Privacy](docs/PRIVACY.md) · [Report a problem](https://github.com/prooflinedev/session-recorder-chrome-extension/issues)
+[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/session-recorder/dboiheheijgmfpfhbmjggiijpgondghh) · [Safari for Mac](docs/safari.md) · [Sharing setup](docs/sharing.md) · [Privacy](docs/PRIVACY.md) · [Report a problem](https://github.com/prooflinedev/session-recorder-chrome-extension/issues)
 
 ## Record → annotate → file
 

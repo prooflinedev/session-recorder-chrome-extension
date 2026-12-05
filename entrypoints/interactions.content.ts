@@ -15,6 +15,7 @@ import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descr
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import { startPageRelay } from '@/lib/capture/page-relay';
+import { CHECK_HASH, SAFARI_CHECK, runSafariCheck } from '@/lib/dev/safari-check';
 import type {
   EventPayloadMap,
   EventType,
@@ -63,6 +64,9 @@ export default defineContentScript({
     const pageRelay = startPageRelay(document, (records) => {
       void sendMessage({ kind: 'page/records', records }).catch(() => {});
     });
+    if (SAFARI_CHECK && window === window.top && location.hash === CHECK_HASH) {
+      void runSafariCheck((op) => sendMessage({ kind: 'dev/check', op }));
+    }
     // Annotation owns input while the markup editor (`annotating`) or the
     // comment overlay (`pointing`) is open: no page event is captured and no
     // capture timer starts, so nothing fires after the annotation closes.
