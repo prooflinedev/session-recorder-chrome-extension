@@ -90,4 +90,13 @@ else
 fi
 
 (cd "$OUT" && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256")
+
+# Xcode registers every copy it builds with LaunchServices, and Safari lists
+# the extension of each one. Unregister the release build's copies so only
+# the installed app's extension shows up on this Mac.
+LS=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+for copy in "$APP" safari/build/SessionRecorder.xcarchive/Products/Applications/*.app \
+  safari/build/dd/Build/Intermediates.noindex/ArchiveIntermediates/*/InstallationBuildProductsLocation/Applications/*.app; do
+  [[ -d "$copy" ]] && "$LS" -u "$copy" 2>/dev/null || true
+done
 echo "Built $DMG ($VERSION)"
