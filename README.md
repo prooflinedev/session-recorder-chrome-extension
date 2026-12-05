@@ -55,6 +55,8 @@ Connecting Proofline uses workspace credits for all AI, including transcription,
 
 Hosted reports are private to their creator and selected readers. Outside readers need a free Proofline account. Local recording and personal-key integrations remain available independently.
 
+If Proofline can't be reached, recording, Stop and local export keep working. Requests give up after 30 seconds with a clear message, transcription waits and retries every minute until Proofline answers (without charging twice), and **Disconnect** works even while a connection attempt is stuck.
+
 ## Use a report with a coding agent
 
 Export a ZIP, unzip it, and give `report.md` to Claude Code, Codex, Cursor, ChatGPT, or another coding agent. Include the extracted folder when the agent can read screenshots and other attachments.

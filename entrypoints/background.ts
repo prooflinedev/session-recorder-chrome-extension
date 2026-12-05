@@ -4,6 +4,7 @@ import {
   transcriptionRequestId,
 } from '@/lib/transcription/retry';
 import { loadProoflineSettings, requireConnection } from '@/lib/proofline/settings';
+import { prooflineRecentlyUnavailable, prooflineUnavailableError } from '@/lib/proofline/client';
 import { extractPageKeyterms } from '@/lib/transcription/vocabulary';
 /**
  * Background service worker — the session orchestrator.
@@ -92,6 +93,10 @@ import {
 // ----------------------------------------------------------------------------
 
 const HEARTBEAT_ALARM = 'sr-heartbeat';
+/** Retries transcription that waited on an unreachable Proofline. */
+const PROOFLINE_RETRY_ALARM = 'sr-proofline-retry';
+/** storage.local: sessions with transcription waiting for Proofline. */
+const PROOFLINE_DEFERRED_KEY = 'prooflineDeferredSessions';
 const OFFSCREEN_PATH = 'offscreen.html';
 const MIC_PERMISSION_PATH = 'mic-permission.html';
 /** Main-world page hook (browsers without chrome.debugger; lib/capture/page-source). */
@@ -315,6 +320,10 @@ class Orchestrator {
 
     // Heartbeat: flush the event buffer + persist counts while recording.
     chrome.alarms.onAlarm.addListener((alarm) => {
+      if (alarm.name === PROOFLINE_RETRY_ALARM) {
+        void this.retryDeferredTranscription();
+        return;
+      }
       if (alarm.name !== HEARTBEAT_ALARM) return;
       void this.writer?.flush().catch(() => {});
       void this.persistSession();
@@ -1163,7 +1172,9 @@ class Orchestrator {
         if (!this.current || !this.pointing || sender.tab?.id !== this.dictationTarget?.tabId) return { ok: false, micOn: this.micOn };
         const config = await this.loadTranscriptionConfig();
         if (msg.on && !config) return { ok: false, micOn: this.micOn, error: 'Set up a transcription provider in Settings → Transcription to dictate comments.' };
-        try { if (msg.on) await this.vocabularyReady; await this.setMic(msg.on); return { ok: this.micOn === msg.on, micOn: this.micOn, error: this.lastError }; }
+        // Page vocabulary improves dictation but must not hold up the mic (it
+        // reaches the recorder when ready).
+        try { if (msg.on) await Promise.race([this.vocabularyReady, new Promise((r) => setTimeout(r, 3000))]); await this.setMic(msg.on); return { ok: this.micOn === msg.on, micOn: this.micOn, error: this.lastError }; }
         catch (error) { return { ok: false, micOn: this.micOn, error: errMessage(error) }; }
       }
       case 'annotation/exit':
@@ -2057,6 +2068,9 @@ class Orchestrator {
       if (!asset) return;
 
       if (config.managed) {
+        // Proofline just failed to answer: wait for the retry instead of
+        // decoding audio for a request that can't be sent.
+        if (prooflineRecentlyUnavailable()) throw prooflineUnavailableError();
         await this.ensureOffscreen('decode');
         const connection = requireConnection(await loadProoflineSettings());
         const request: NonNullable<VoiceSegmentPayload['transcriptionRequest']> = payload.transcriptionRequest ?? {
@@ -2092,6 +2106,7 @@ class Orchestrator {
           provider: config.managed ? `proofline/${config.provider}` : config.provider,
           transcriptionError: undefined,
           transcriptionTerminalFailure: undefined,
+          transcriptionWaiting: undefined,
         },
       } as SessionEvent;
       await appendEvents([updated]);
@@ -2099,6 +2114,7 @@ class Orchestrator {
     } catch (e) {
       const failed = transcriptionFailure(payload, e);
       failure = failed.transcriptionError;
+      if (failed.transcriptionWaiting) void this.deferUntilProoflineAnswers(sessionId);
       const updated = { ...event, payload: failed } as SessionEvent;
       await appendEvents([updated]).catch(() => {});
       this.updateRecent(updated);
@@ -2111,13 +2127,43 @@ class Orchestrator {
     }
   }
 
+  /** Remember a session whose transcription waits for Proofline, and retry it every minute. */
+  private async deferUntilProoflineAnswers(sessionId: string): Promise<void> {
+    try {
+      const got = await chrome.storage.local.get(PROOFLINE_DEFERRED_KEY);
+      const ids = new Set<string>((got[PROOFLINE_DEFERRED_KEY] as string[] | undefined) ?? []);
+      if (!ids.has(sessionId)) {
+        ids.add(sessionId);
+        await chrome.storage.local.set({ [PROOFLINE_DEFERRED_KEY]: [...ids] });
+      }
+      if (!(await chrome.alarms.get(PROOFLINE_RETRY_ALARM))) {
+        chrome.alarms.create(PROOFLINE_RETRY_ALARM, { periodInMinutes: 1 });
+      }
+    } catch {
+      /* the user can still retry each segment */
+    }
+  }
+
+  private async retryDeferredTranscription(): Promise<void> {
+    if (prooflineRecentlyUnavailable()) return;
+    const got = await chrome.storage.local.get(PROOFLINE_DEFERRED_KEY).catch(() => ({}) as Record<string, unknown>);
+    const ids = (got[PROOFLINE_DEFERRED_KEY] as string[] | undefined) ?? [];
+    await chrome.storage.local.remove(PROOFLINE_DEFERRED_KEY).catch(() => {});
+    if (!ids.length) {
+      await chrome.alarms.clear(PROOFLINE_RETRY_ALARM).catch(() => false);
+      return;
+    }
+    // Segments that fail again put their session back on the list.
+    for (const id of ids) await this.transcribePending(id);
+  }
+
   private async transcribePending(sessionId: string): Promise<void> {
     try {
       const events = await getEvents(sessionId);
       for (const e of events) {
         if (e.type !== 'voice-segment') continue;
         const p = e.payload as VoiceSegmentPayload;
-        if (!p.transcriptionError && (p.transcript === null || p.transcript === undefined)) {
+        if ((!p.transcriptionError || p.transcriptionWaiting) && (p.transcript === null || p.transcript === undefined)) {
           this.enqueueTranscription(e, sessionId);
         }
       }

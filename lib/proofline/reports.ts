@@ -152,6 +152,16 @@ export async function fileProoflineIssue(
     let job = resume
       ? await prooflineRequest<IssueJob>(settings, `${base}/issues/${attempt.id}`, {
           signal,
+        }).catch((error: unknown) => {
+          // No record of the request: it never reached Proofline (for example
+          // the earlier attempt timed out during an outage), so nothing was
+          // sent to GitHub and filing again creates no duplicate.
+          if (error instanceof ProoflineError && error.status === 404)
+            throw new GitHubRequestError(
+              'Proofline never received the earlier issue request, so nothing was sent to GitHub. File the issue again.',
+              true,
+            );
+          throw error;
         })
       : await prooflineRequest<IssueJob>(settings, `${base}/issue`, {
           method: 'POST',
