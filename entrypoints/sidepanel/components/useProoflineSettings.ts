@@ -82,8 +82,9 @@ export function useProoflineSettings() {
   async function perform(
     task: () => Promise<void>,
     status: State['status'] = 'saving',
+    force = false,
   ) {
-    if (controller.current) return;
+    if (controller.current && !force) return;
     dispatch({ type: 'start', status });
     try {
       await task();
@@ -191,7 +192,21 @@ export function useProoflineSettings() {
     state,
     connect,
     refresh,
-    disconnect: () => patch({ connection: undefined, aiMode: 'personal', publishing: 'cloudflare', github: 'personal' }),
+    // Disconnect works even while a sign-in is pending (Proofline may be down):
+    // it cancels the sign-in first.
+    disconnect: () => {
+      controller.current?.abort(new DOMException('Sign-in cancelled.', 'AbortError'));
+      return perform(async () => {
+        const next = await saveProoflineSettings({
+          ...(await loadProoflineSettings()),
+          connection: undefined,
+          aiMode: 'personal',
+          publishing: 'cloudflare',
+          github: 'personal',
+        });
+        dispatch({ type: 'loaded', settings: next });
+      }, 'saving', true);
+    },
     cancel: () =>
       controller.current?.abort(
         new DOMException('Sign-in cancelled.', 'AbortError'),

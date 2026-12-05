@@ -22,9 +22,13 @@ export interface ScreenshotDeps {
   ) => Promise<{ data: string }>; // = DebuggerManager.captureScreenshot
   getSettings: () => CaptureSettings;
   emit: (raw: RawEvent) => void;
+  /** Stores for `sessionId` only; rejects if that session is no longer current. */
   storeScreenshot: (
     jpegBase64: string,
+    sessionId: string | undefined,
   ) => Promise<{ assetId: string; size: number }>;
+  /** The current session's id, so a shot is never saved into the next one. */
+  sessionId?: () => string | undefined;
 }
 
 /** Per-tab debounce window for the `every-interaction` policy. */
@@ -147,6 +151,7 @@ export class ScreenshotScheduler {
     contextText?: string,
   ): Promise<void> {
     try {
+      const sessionId = this.deps.sessionId?.();
       const settings = this.deps.getSettings();
       const { data } = await this.deps.captureScreenshot(
         tabId,
@@ -205,7 +210,9 @@ export class ScreenshotScheduler {
         return; // near-duplicate — drop without storing or emitting
       }
 
-      const { assetId } = await this.deps.storeScreenshot(storeBase64);
+      if (this.deps.sessionId && this.deps.sessionId() !== sessionId) return;
+      const { assetId } = await this.deps.storeScreenshot(storeBase64, sessionId);
+      if (this.deps.sessionId && this.deps.sessionId() !== sessionId) return;
       this.deps.emit({
         type: 'screenshot',
         tabId,
@@ -222,6 +229,15 @@ export class ScreenshotScheduler {
     } catch {
       /* screenshot failures are non-fatal to the recording */
     }
+  }
+
+  /**
+   * Cancel automatic screenshots scheduled but not yet started (pause), so
+   * none shows what happens after it. Explicit captures are unaffected.
+   */
+  cancelPending(): void {
+    for (const timer of this.debounceTimers.values()) clearTimeout(timer);
+    this.debounceTimers.clear();
   }
 
   /** Clear pending timers and dedup state (session end / tab teardown). */

@@ -11,6 +11,7 @@ import {
   useSidepanel,
 } from '../store';
 import { isTranscriptionConfigured } from './VoiceSetupModal';
+import { resolveRecordTarget } from '@/lib/platform';
 interface State {
   busy: boolean;
   localError?: string;
@@ -103,8 +104,7 @@ export function useRecordSetup() {
     setBusy(true);
     setLocalError(undefined);
     try {
-      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      const tabId = tabs[0]?.id;
+      const tabId = await resolveRecordTarget();
       if (typeof tabId !== 'number') {
         setLocalError('No active tab to record.');
         return;

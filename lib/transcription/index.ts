@@ -23,6 +23,15 @@ export type {
   TranscriptionResult,
 } from './provider';
 
+/**
+ * The audio host that decodes for managed transcription, where several can be
+ * open (Safari: the recorder window and share pages). Undefined: any host.
+ */
+let decodeHostId: string | undefined;
+export function setDecodeHost(id: string | undefined): void {
+  decodeHostId = id;
+}
+
 const openai = new OpenAiCompatibleProvider();
 const deepgram = new DeepgramProvider();
 const elevenlabs = new ElevenLabsProvider();
@@ -61,11 +70,20 @@ export async function transcribe(
     let binary = '';
     for (let i = 0; i < bytes.length; i += 8192)
       binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    const decoded = (await chrome.runtime.sendMessage({
-      kind: 'audio/decode-pcm',
-      [OFFSCREEN_MARKER]: true,
-      dataUrl: `data:${audio.type || 'audio/webm'};base64,${btoa(binary)}`,
-    })) as { pcmBase64?: string; error?: string };
+    const dataUrl = `data:${audio.type || 'audio/webm'};base64,${btoa(binary)}`;
+    const decode = (hostId?: string) =>
+      chrome.runtime.sendMessage({
+        kind: 'audio/decode-pcm',
+        [OFFSCREEN_MARKER]: true,
+        ...(hostId ? { hostId } : {}),
+        dataUrl,
+      }) as Promise<{ pcmBase64?: string; error?: string } | undefined>;
+    let decoded = await decode(decodeHostId).catch(() => undefined);
+    // The chosen host closed since it answered: let any open host decode.
+    if (!decoded && decodeHostId) {
+      decodeHostId = undefined;
+      decoded = await decode().catch(() => undefined);
+    }
     if (!decoded?.pcmBase64)
       throw new Error(decoded?.error || 'Recorded audio could not be decoded.');
     const result = await runProoflineAi(

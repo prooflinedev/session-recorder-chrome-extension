@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useSidepanel } from './store';
+import { openTab } from '@/lib/platform';
 
 /** The background owns recording; settings and reports open in their own tabs. */
 export function usePanelView() {
@@ -17,13 +18,11 @@ export function usePanelView() {
     error,
     dismissError,
     openSettings: () => {
-      void chrome.tabs.create({ url: chrome.runtime.getURL('options.html') });
+      void openTab(chrome.runtime.getURL('options.html'));
     },
     live: !!session && ['recording', 'paused', 'stopping'].includes(session.status),
     openReport: (id: string) => {
-      void chrome.tabs.create({
-        url: `${chrome.runtime.getURL('share.html')}?session=${encodeURIComponent(id)}`,
-      });
+      void openTab(`${chrome.runtime.getURL('share.html')}?session=${encodeURIComponent(id)}`);
     },
   };
 }

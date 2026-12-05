@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Session Recorder Safari check</title>
+<h1>Session Recorder Safari check</h1>
+<p>Opened with <code>#sr-check</code>, the check build records this page end to end.</p>
+<button id="b" type="button">Button</button>
+<iframe src="/check-frame.html" width="300" height="60" title="frame"></iframe>
+<script>
+  // The scripted actions, run when the content script says the recording started.
+  addEventListener('message', async (e) => {
+    if (e.data?.srCheck !== 'go') return;
+    const json = await fetch('/api/items?q=1').then((r) => r.json());
+    await fetch('/api/items', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'sr-check-item' }) });
+    await new Promise((resolve) => {
+      const x = new XMLHttpRequest();
+      x.open('PUT', '/api/xhr');
+      x.setRequestHeader('content-type', 'application/json');
+      x.onloadend = resolve;
+      x.send('{"xhr":true}');
+    });
+    await fetch('http://127.0.0.1:1/unreachable').catch(() => {});
+    try { new WebSocket('ws://127.0.0.1:1/'); } catch {}
+    console.log('sr-check-log', json.items.length);
+    console.warn('sr-check-warn');
+    setTimeout(() => { throw new Error('sr-check-throw'); });
+    Promise.reject(new Error('sr-check-reject'));
+    history.pushState({}, '', '/check.html?step=2#sr-check');
+    document.getElementById('b').click();
+    document.querySelector('iframe').contentWindow.postMessage('go', '*');
+    setTimeout(() => postMessage({ srCheck: 'done' }, '*'), 1500);
+  });
+</script>

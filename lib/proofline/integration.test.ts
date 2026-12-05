@@ -10,6 +10,7 @@ import { publishProoflineReport } from './reports';
 import { configuredRepositories, loadSharingSettings } from '@/lib/sharing/settings';
 import type { ProoflinePublication } from '@/lib/sharing/draft';
 import { beginProoflineSignIn } from './auth';
+import { resetProoflineAvailability } from './client';
 const org = '10000000-0000-4000-8000-000000000001';
 const managed = (): ProoflineSettings => ({
   ...defaultProoflineSettings(),
@@ -32,6 +33,7 @@ const managed = (): ProoflineSettings => ({
 });
 let stored: Record<string, unknown>;
 beforeEach(() => {
+  resetProoflineAvailability();
   stored = {};
   vi.stubGlobal('chrome', {
     storage: {
@@ -360,7 +362,7 @@ it.each([
         ? refusal
         : outcome === 'failed'
           ? 'could not finish'
-          : 'Connection closed',
+          : 'Proofline is unreachable',
     );
     if (outcome === 'failed' || outcome === 'policy-after-admission')
       expect(save).toHaveBeenCalledWith(

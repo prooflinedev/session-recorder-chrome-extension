@@ -10,6 +10,10 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import './styles.css';
+import { initRecorderTarget } from '@/lib/platform';
+
+// Where the recorder runs in a window (Safari), it records the tab it was opened for.
+initRecorderTarget();
 
 interface BoundaryState {
   error?: Error;
