@@ -36,6 +36,12 @@ export class PageCaptureSource implements CaptureSource {
   private readonly eventHandlers: CdpEventHandler[] = [];
   private readonly detachHandlers: DetachHandler[] = [];
   private readonly bodies = new Map<string, { body: string; at: number }>();
+  /**
+   * Requests and sockets whose start this source saw, per tab. A response for
+   * anything else (in flight before capture attached, or before a restart) is
+   * dropped instead of becoming an entry with no URL.
+   */
+  private readonly known = new Map<number, Set<string>>();
   private captureChain: Promise<unknown> = Promise.resolve();
   private lastCapture = 0;
 
@@ -51,6 +57,7 @@ export class PageCaptureSource implements CaptureSource {
 
   async detach(tabId: number): Promise<void> {
     if (!this.attached.delete(tabId)) return;
+    this.known.delete(tabId);
     for (const key of [...this.bodies.keys()]) if (key.startsWith(`${tabId}:`)) this.bodies.delete(key);
     if (this.attached.size === 0) await this.deps.setRegistered(false).catch(() => {});
   }
@@ -107,10 +114,16 @@ export class PageCaptureSource implements CaptureSource {
     for (const h of this.detachHandlers) h(tabId, reason);
   }
 
+  /** Remove a hook registration left behind when nothing is being captured. */
+  async clearIfIdle(): Promise<void> {
+    if (this.attached.size === 0) await this.deps.setRegistered(false).catch(() => {});
+  }
+
   dispose(): void {
     const tabs = [...this.attached];
     this.attached.clear();
     this.bodies.clear();
+    this.known.clear();
     this.eventHandlers.length = 0;
     this.detachHandlers.length = 0;
     if (tabs.length) void this.deps.setRegistered(false).catch(() => {});
@@ -124,10 +137,31 @@ export class PageCaptureSource implements CaptureSource {
       try {
         // Only the top frame's history is the tab's route.
         if (rec.k === 'route' && frameId !== 0) continue;
+        if (!this.track(tabId, rec)) continue;
         this.translate(tabId, rec);
       } catch {
         /* one bad record must not drop the batch */
       }
+    }
+  }
+
+  /** Whether a record belongs to a request this source saw start. */
+  private track(tabId: number, rec: PageRecord): boolean {
+    let ids = this.known.get(tabId);
+    if (!ids) this.known.set(tabId, (ids = new Set()));
+    switch (rec.k) {
+      case 'req':
+      case 'ws-open':
+        ids.add(rec.id);
+        return true;
+      case 'res':
+      case 'fail':
+      case 'ws-close':
+        return ids.delete(rec.id);
+      case 'ws-frame':
+        return ids.has(rec.id);
+      default:
+        return true;
     }
   }
 

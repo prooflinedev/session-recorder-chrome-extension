@@ -41,9 +41,13 @@ export interface PageRelay {
 }
 
 export function startPageRelay(doc: Document, forward: (records: PageRecord[]) => void): PageRelay {
+  // Whether this frame's tab is being recorded; unknown until the content
+  // script hears from the background.
+  let on: boolean | undefined;
   const control = (msg: { ready?: boolean; on?: boolean }): void => {
     doc.dispatchEvent(new CustomEvent(PAGE_CONTROL_EVENT, { detail: JSON.stringify(msg) }));
   };
+  const hello = (): void => control(on === undefined ? { ready: true } : { ready: true, on });
   doc.addEventListener(PAGE_RECORDS_EVENT, (e) => {
     let records: PageRecord[];
     try {
@@ -55,7 +59,12 @@ export function startPageRelay(doc: Document, forward: (records: PageRecord[]) =
     for (const batch of chunkRecords(records)) forward(batch);
   });
   // The hook may already be waiting (it ran first), or start later and say hello.
-  doc.addEventListener(PAGE_HELLO_EVENT, () => control({ ready: true }));
-  control({ ready: true });
-  return { setOn: (on) => control({ on }) };
+  doc.addEventListener(PAGE_HELLO_EVENT, hello);
+  hello();
+  return {
+    setOn: (next) => {
+      on = next;
+      control({ on: next });
+    },
+  };
 }

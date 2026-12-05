@@ -148,6 +148,48 @@ function absolute(url: string, base: string): string {
   }
 }
 
+/**
+ * A response body as text, read from a clone and stopped (cancelling the clone)
+ * at the size cap or after `BODY_TIMEOUT_MS`, so streams never pile up.
+ */
+async function readCapped(res: Response): Promise<{ body: string; truncated?: boolean } | undefined> {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    reader = res.clone().body?.getReader();
+  } catch {
+    return undefined;
+  }
+  if (!reader) return undefined;
+  const r = reader;
+  const decoder = new TextDecoder();
+  let text = '';
+  let truncated = false;
+  const deadline = setTimeout(() => {
+    truncated = true;
+    void r.cancel().catch(() => {});
+  }, BODY_TIMEOUT_MS);
+  try {
+    for (;;) {
+      const { done, value } = await r.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+      if (text.length > PAGE_BODY_CAP_CHARS) {
+        text = text.slice(0, PAGE_BODY_CAP_CHARS);
+        truncated = true;
+        void r.cancel().catch(() => {});
+        break;
+      }
+    }
+    if (!truncated) text += decoder.decode();
+  } catch {
+    if (!text) return undefined;
+    truncated = true;
+  } finally {
+    clearTimeout(deadline);
+  }
+  return truncated ? { body: text, truncated: true } : { body: text };
+}
+
 export interface PageHookHandle {
   /** Restore every wrapped built-in (tests). */
   uninstall(): void;
@@ -183,23 +225,41 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
   const origFetch = w.fetch;
   if (typeof origFetch === 'function') {
     const wrapped = function (this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-      const p = origFetch.call(this ?? w, input, init) as Promise<Response>;
-      if (!isOn()) return p;
+      if (!isOn()) return origFetch.call(this ?? w, input, init) as Promise<Response>;
+      // Read what we need from a Request before fetch consumes its body.
+      let id = '';
+      let started = 0;
+      let meta: { url: string; method: string; headers: PageHeaders; body: Promise<string | undefined> } | undefined;
       try {
-        const id = nextId();
+        id = nextId();
+        started = now();
         const isReq = typeof Request !== 'undefined' && input instanceof Request;
-        const url = absolute(isReq ? (input as Request).url : String(input), w.location.href);
-        const method = (init?.method ?? (isReq ? (input as Request).method : 'GET')).toUpperCase();
-        const headers = { ...(isReq ? headersToRecord((input as Request).headers) : {}), ...headersToRecord(init?.headers) };
-        const bodyReady: Promise<string | undefined> =
-          init?.body !== undefined
-            ? Promise.resolve(bodyText(init.body))
-            : isReq && method !== 'GET' && method !== 'HEAD'
-              ? (input as Request).clone().text().then((t) => t.slice(0, PAGE_BODY_CAP_CHARS), () => undefined)
-              : Promise.resolve(undefined);
-        const started = now();
-        const requested = bodyReady.then((body) =>
-          send({ k: 'req', id, t: started, type: 'Fetch', method, url, headers, ...(body !== undefined ? { body } : {}) }),
+        const req = input as Request;
+        const method = (init?.method ?? (isReq ? req.method : 'GET')).toUpperCase();
+        let body: Promise<string | undefined> = Promise.resolve(undefined);
+        if (init?.body !== undefined) body = Promise.resolve(bodyText(init.body));
+        else if (isReq && method !== 'GET' && method !== 'HEAD') {
+          try {
+            body = req.clone().text().then((x) => x.slice(0, PAGE_BODY_CAP_CHARS), () => undefined);
+          } catch {
+            /* body already used */
+          }
+        }
+        meta = {
+          url: absolute(isReq ? req.url : String(input), w.location.href),
+          method,
+          headers: { ...(isReq ? headersToRecord(req.headers) : {}), ...headersToRecord(init?.headers) },
+          body,
+        };
+      } catch {
+        meta = undefined;
+      }
+      const p = origFetch.call(this ?? w, input, init) as Promise<Response>;
+      if (!meta) return p;
+      try {
+        const m = meta;
+        const requested = m.body.then((body) =>
+          send({ k: 'req', id, t: started, type: 'Fetch', method: m.method, url: m.url, headers: m.headers, ...(body !== undefined ? { body } : {}) }),
         );
         p.then(
           (res) => {
@@ -212,13 +272,7 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
               headers: headersToRecord(res.headers),
               mime,
             };
-            const readable = res.type !== 'opaque' && isTextMime(mime);
-            const body: Promise<{ body: string; truncated?: boolean } | undefined> = readable
-              ? Promise.race([
-                  res.clone().text().then(cap),
-                  new Promise<undefined>((r) => setTimeout(() => r(undefined), BODY_TIMEOUT_MS)),
-                ]).catch(() => undefined)
-              : Promise.resolve(undefined);
+            const body = res.type !== 'opaque' && isTextMime(mime) ? readCapped(res) : Promise.resolve(undefined);
             void Promise.all([requested, body]).then(([, b]) => send({ ...base, t: now(), ...(b ?? {}) }));
           },
           (err: unknown) => {
@@ -236,14 +290,36 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
   // ----------------------------------------------------------------- XHR ---
   const XHR = w.XMLHttpRequest?.prototype;
   if (XHR) {
-    type Meta = { method: string; url: string; headers: PageHeaders };
+    // `id` is the request in flight; listeners are added once per object and
+    // report only for it, so a reused XHR never reports an earlier request again.
+    type Meta = { method: string; url: string; headers: PageHeaders; id?: string; aborted?: boolean; listening?: boolean };
     const meta = new WeakMap<XMLHttpRequest, Meta>();
     const origOpen = XHR.open;
     const origSetHeader = XHR.setRequestHeader;
     const origSend = XHR.send;
+    const finish = (xhr: XMLHttpRequest, m: Meta): void => {
+      const id = m.id;
+      if (!id) return;
+      m.id = undefined;
+      if (m.aborted || xhr.status === 0) {
+        send({ k: 'fail', id, t: now(), error: m.aborted ? 'net::ERR_ABORTED' : 'net::ERR_FAILED' });
+        return;
+      }
+      const headers = parseRawHeaders(xhr.getAllResponseHeaders());
+      const mime = (headers['content-type'] ?? '').split(';')[0]!.trim();
+      let out: { body: string; truncated?: boolean } | undefined;
+      try {
+        if (xhr.responseType === '' || xhr.responseType === 'text') out = cap(xhr.responseText);
+        else if (xhr.responseType === 'json' && xhr.response != null) out = cap(stringify(xhr.response));
+      } catch {
+        out = undefined;
+      }
+      send({ k: 'res', id, t: now(), status: xhr.status, statusText: xhr.statusText, headers, mime, ...(out ?? {}) });
+    };
     replace(XHR, 'open', function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
       try {
-        meta.set(this, { method: String(method).toUpperCase(), url: absolute(String(url), w.location.href), headers: {} });
+        const prev = meta.get(this);
+        meta.set(this, { method: String(method).toUpperCase(), url: absolute(String(url), w.location.href), headers: {}, listening: prev?.listening });
       } catch {
         /* ignore */
       }
@@ -259,31 +335,36 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
       if (m && isOn()) {
         try {
           const id = nextId();
+          m.id = id;
+          m.aborted = false;
+          if (!m.listening) {
+            m.listening = true;
+            const xhr = this;
+            xhr.addEventListener('abort', () => {
+              const cur = meta.get(xhr);
+              if (cur) cur.aborted = true;
+            });
+            xhr.addEventListener('loadend', () => {
+              const cur = meta.get(xhr);
+              if (cur) finish(xhr, cur);
+            });
+          }
           const text = bodyText(body);
           send({ k: 'req', id, t: now(), type: 'XHR', method: m.method, url: m.url, headers: { ...m.headers }, ...(text !== undefined ? { body: text } : {}) });
-          let aborted = false;
-          this.addEventListener('abort', () => (aborted = true));
-          this.addEventListener('loadend', () => {
-            if (aborted || this.status === 0) {
-              send({ k: 'fail', id, t: now(), error: aborted ? 'net::ERR_ABORTED' : 'net::ERR_FAILED' });
-              return;
-            }
-            const headers = parseRawHeaders(this.getAllResponseHeaders());
-            const mime = (headers['content-type'] ?? '').split(';')[0]!.trim();
-            let out: { body: string; truncated?: boolean } | undefined;
-            try {
-              if (this.responseType === '' || this.responseType === 'text') out = cap(this.responseText);
-              else if (this.responseType === 'json' && this.response != null) out = cap(stringify(this.response));
-            } catch {
-              out = undefined;
-            }
-            send({ k: 'res', id, t: now(), status: this.status, statusText: this.statusText, headers, mime, ...(out ?? {}) });
-          });
         } catch {
           /* ignore */
         }
       }
-      return origSend.call(this, body as XMLHttpRequestBodyInit);
+      try {
+        return origSend.call(this, body as XMLHttpRequestBodyInit);
+      } catch (e) {
+        // send() refused (wrong state): close out the request reported above.
+        if (m?.id) {
+          send({ k: 'fail', id: m.id, t: now(), error: String((e as Error)?.message ?? e) });
+          m.id = undefined;
+        }
+        throw e;
+      }
     });
   }
 
@@ -291,8 +372,9 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
   const OrigWS = w.WebSocket;
   if (typeof OrigWS === 'function') {
     const Wrapped = new Proxy(OrigWS, {
-      construct(target, args: [string | URL, (string | string[])?]) {
-        const ws = new target(...args);
+      construct(target, args: [string | URL, (string | string[])?], newTarget) {
+        // Reflect.construct keeps subclasses (class X extends WebSocket) intact.
+        const ws = Reflect.construct(target, args, newTarget) as WebSocket;
         if (!isOn()) return ws;
         try {
           const id = nextId();

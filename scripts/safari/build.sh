@@ -39,6 +39,11 @@ common=(
   CURRENT_PROJECT_VERSION="$BUILD"
 )
 
+# The build phase that copies the web extension changes the bundle after Xcode
+# has decided whether signing is up to date, so a rebuild could keep a stale
+# signature. Start every build from fresh products.
+rm -rf "$OUT/dd/Build/Products"
+
 case "$MODE" in
   unsigned)
     xcodebuild "${common[@]}" -configuration Debug CODE_SIGNING_ALLOWED=NO build

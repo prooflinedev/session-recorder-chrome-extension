@@ -1,17 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { addListenerIfPresent, removeListenerIfPresent } from '@/lib/platform';
+import { addListenerIfPresent, capabilities, removeListenerIfPresent } from '@/lib/platform';
 
 const ALL_SITES: chrome.permissions.Permissions = { origins: ['<all_urls>'] };
 
 /**
  * Safari asks the user to allow an extension on websites, per site or for all
- * of them; until then nothing can be recorded. Chrome grants host access at
- * install, so this never shows there.
+ * of them; until then nothing can be recorded. Shown only where there is no
+ * side panel (Safari).
  */
 export function SiteAccess(): React.JSX.Element | null {
+  // Chrome users may restrict site access on purpose; leave that to Chrome.
+  const relevant = !capabilities.sidePanel();
   const [granted, setGranted] = useState<boolean | undefined>(undefined);
 
   useEffect(() => {
+    if (!relevant) return;
     let live = true;
     const check = () =>
       void chrome.permissions
@@ -32,7 +35,7 @@ export function SiteAccess(): React.JSX.Element | null {
       removeListenerIfPresent(removed, onChange);
       window.removeEventListener('focus', onChange);
     };
-  }, []);
+  }, [relevant]);
 
   if (granted !== false) return null;
 

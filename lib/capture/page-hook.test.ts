@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installPageHook, isTextMime, parseRawHeaders, parseStack, toRemoteObject, type PageHookHandle } from './page-hook';
-import type { PageRecord } from './page-protocol';
+import { PAGE_BODY_CAP_CHARS, type PageRecord } from './page-protocol';
 import { chunkRecords, startPageRelay } from './page-relay';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -113,6 +113,60 @@ describe('installPageHook', () => {
     expect(records).toMatchObject([{ k: 'open', url: 'https://b.test/doc' }]);
   });
 
+  it('records a fetch of a Request object with its body', async () => {
+    stub.mockImplementationOnce(async (input: Request) => {
+      await input.text(); // the real fetch consumes the body
+      return new Response('ok', { headers: { 'content-type': 'text/plain' } });
+    });
+    await window.fetch(new Request('http://localhost:3000/api/r', { method: 'POST', body: '{"r":1}' }));
+    await tick();
+    await tick();
+    await tick();
+    expect(records.map((r) => r.k)).toEqual(['req', 'res']);
+    expect(records[0]).toMatchObject({ method: 'POST', body: '{"r":1}' });
+  });
+
+  it('stops reading a response body at the cap', async () => {
+    const big = 'x'.repeat(PAGE_BODY_CAP_CHARS + 1000);
+    stub.mockResolvedValueOnce(new Response(big, { headers: { 'content-type': 'text/plain' } }));
+    await window.fetch('/big');
+    for (let i = 0; i < 20 && records.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+    const res = records.find((r) => r.k === 'res') as { body: string; truncated?: boolean };
+    expect(res.body.length).toBe(PAGE_BODY_CAP_CHARS);
+    expect(res.truncated).toBe(true);
+  });
+
+  it('keeps WebSocket subclasses working', () => {
+    class Chat extends WebSocket {
+      hello(): string {
+        return 'hi';
+      }
+    }
+    const ws = new Chat('ws://127.0.0.1:1/');
+    expect(ws).toBeInstanceOf(Chat);
+    expect(ws).toBeInstanceOf(WebSocket);
+    expect(ws.hello()).toBe('hi');
+    ws.close();
+    expect(records[0]).toMatchObject({ k: 'ws-open', url: 'ws://127.0.0.1:1/' });
+  });
+
+  it('reports each send of a reused XHR once', async () => {
+    const run = () =>
+      new Promise<void>((resolve) => {
+        const x = reused;
+        x.open('GET', 'http://127.0.0.1:1/x');
+        x.onloadend = () => resolve();
+        x.send();
+      });
+    const reused = new XMLHttpRequest();
+    await run();
+    await run();
+    const kinds = records.map((r) => `${r.k}:${(r as { id?: string }).id}`);
+    expect(kinds).toHaveLength(4);
+    expect(new Set(kinds).size).toBe(4);
+    expect(records.filter((r) => r.k === 'fail')).toHaveLength(2);
+  });
+
   it('restores the page built-ins on uninstall', () => {
     hook.uninstall();
     expect(window.fetch).toBe(stub);
@@ -140,5 +194,8 @@ describe('page relay', () => {
     expect(forwarded).toEqual([[{ k: 'open', t: 1, url: 'https://x.test/' }]]);
     relay.setOn(false);
     expect(controls.at(-1)).toEqual({ on: false });
+    // A hook that starts later learns the answer in the handshake.
+    document.dispatchEvent(new CustomEvent('__sr_page_hello'));
+    expect(controls.at(-1)).toEqual({ ready: true, on: false });
   });
 });

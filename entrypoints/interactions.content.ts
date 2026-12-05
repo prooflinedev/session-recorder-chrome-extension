@@ -61,9 +61,13 @@ export default defineContentScript({
     let active = false;
     // Safari: forwards the main-world page hook's network/console records.
     // Inert in Chrome, where no hook runs.
-    const pageRelay = startPageRelay(document, (records) => {
-      void sendMessage({ kind: 'page/records', records }).catch(() => {});
-    });
+    // Only the Safari build ships the hook; elsewhere there is nothing to relay.
+    const pageRelay =
+      import.meta.env.BROWSER === 'safari'
+        ? startPageRelay(document, (records) => {
+            void sendMessage({ kind: 'page/records', records }).catch(() => {});
+          })
+        : undefined;
     if (SAFARI_CHECK && window === window.top && location.hash === CHECK_HASH) {
       void runSafariCheck((op) => sendMessage({ kind: 'dev/check', op }));
     }
@@ -415,9 +419,10 @@ export default defineContentScript({
       // sends setActive(true) after an annotation exits (rather than
       // content/annotate{on:false}, which would race the next editor).
       if (next) setSuspended(false, pointing);
+      // Always tell the page hook, including the first "not recorded" answer.
+      pageRelay?.setOn(next);
       if (next === active) return;
       active = next;
-      pageRelay.setOn(active);
       if (active) attach();
       else detach();
     }

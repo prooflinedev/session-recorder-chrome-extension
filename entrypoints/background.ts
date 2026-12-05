@@ -661,6 +661,7 @@ class Orchestrator {
     for (const t of this.dbg.attachedTabs()) {
       await this.dbg.detach(t).catch(() => {});
     }
+    if (this.dbg instanceof PageCaptureSource) await this.dbg.clearIfIdle();
     this.multitab.stop();
     this.unregisterNavListeners();
     this.stopHeartbeat();
@@ -2176,7 +2177,11 @@ class Orchestrator {
       const live = sessions.find(
         (s) => s.status === 'recording' || s.status === 'paused',
       );
-      if (!live) return;
+      if (!live) {
+        // A restart can leave the page hook registered with nothing recording.
+        if (this.dbg instanceof PageCaptureSource) await this.dbg.clearIfIdle();
+        return;
+      }
 
       this.current = live;
       this.sessionStartEpoch = live.startedAt;

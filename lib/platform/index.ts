@@ -112,9 +112,11 @@ export async function openRecorderUI(tab: { id?: number; windowId?: number }): P
   }
   const stored = (await chrome.storage.session.get(RECORDER_WINDOW_KEY).catch(() => ({}))) as Record<string, unknown>;
   const existing = stored[RECORDER_WINDOW_KEY] as number | undefined;
-  if (existing !== undefined && existing !== tab.windowId) {
+  if (existing !== undefined) {
     try {
       await chrome.windows.update(existing, { focused: true });
+      // Clicked from the recorder window itself: just bring it forward.
+      if (existing === tab.windowId) return;
       await chrome.runtime
         // Marked as a broadcast (lib/messaging) so the background's own request
         // handler ignores it; the recorder page's initRecorderTarget reads it.

@@ -143,6 +143,18 @@ describe('PageCaptureSource', () => {
     expect(vi.mocked(deps.onPageNavigation!).mock.calls.map((c) => c[1].k)).toEqual(['route', 'open']);
   });
 
+  it('drops responses for requests it never saw start', async () => {
+    const { source, emitted } = wire();
+    await source.attach(1);
+    source.ingest(1, [
+      { k: 'res', id: 'early', t: 1, status: 200, statusText: '', headers: {}, mime: 'text/plain', body: 'x' },
+      { k: 'fail', id: 'early2', t: 1, error: 'x' },
+      { k: 'ws-frame', id: 'early3', t: 1, dir: 'recv', opcode: 1, data: 'x' },
+    ]);
+    await flush();
+    expect(emitted).toHaveLength(0);
+  });
+
   it('serves each response body once, then reports it gone', async () => {
     const source = new PageCaptureSource({
       injectHook: async () => {},
@@ -150,7 +162,10 @@ describe('PageCaptureSource', () => {
       captureVisibleTab: async () => '',
     });
     await source.attach(1);
-    source.ingest(1, [{ k: 'res', id: 'r', t: 1, status: 200, statusText: '', headers: {}, mime: 'text/plain', body: 'hello' }]);
+    source.ingest(1, [
+      { k: 'req', id: 'r', t: 0, type: 'Fetch', method: 'GET', url: 'https://a.test/', headers: {} },
+      { k: 'res', id: 'r', t: 1, status: 200, statusText: '', headers: {}, mime: 'text/plain', body: 'hello' },
+    ]);
     await expect(source.send(1, 'Network.getResponseBody', { requestId: 'r' })).resolves.toEqual({ body: 'hello', base64Encoded: false });
     await expect(source.send(1, 'Network.getResponseBody', { requestId: 'r' })).rejects.toThrow();
     await expect(source.send(1, 'Page.captureScreenshot')).rejects.toThrow();

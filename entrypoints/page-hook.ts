@@ -5,9 +5,11 @@
  * `document_start`, all frames) and injected into open session tabs at start.
  * Wraps the page's built-ins (lib/capture/page-hook) and hands batches of
  * records to the isolated-world relay in `interactions.content.ts` over DOM
- * events. Records wait in a bounded queue until the relay answers, because the
- * two worlds can start in either order. The relay turns reporting off when
- * the session stops or pauses.
+ * events. The hook is registered for every page while recording, but only
+ * session tabs report: until the relay says whether this tab is being recorded,
+ * records wait in a bounded queue (the two worlds start in either order, and
+ * early requests matter); if it isn't, or no answer comes, the hook goes quiet
+ * and reads no more bodies.
  */
 
 import { defineUnlistedScript } from 'wxt/utils/define-unlisted-script';
@@ -36,14 +38,22 @@ export default defineUnlistedScript({
     const stringify = w.JSON.stringify.bind(w.JSON);
     const parse = w.JSON.parse.bind(w.JSON);
 
-    let on = true;
+    // undefined: not told yet (collect and queue); true: report; false: quiet.
+    let on: boolean | undefined;
     let ready = false;
     let queue: PageRecord[] = [];
     let scheduled = false;
+    const UNDECIDED_MS = 10_000;
+    setTimeout(() => {
+      if (on === undefined) {
+        on = false;
+        queue = [];
+      }
+    }, UNDECIDED_MS);
 
     const flush = (): void => {
       scheduled = false;
-      if (!ready || !queue.length) return;
+      if (!ready || on !== true || !queue.length) return;
       const batch = queue;
       queue = [];
       doc.dispatchEvent(new CustomEventCtor(PAGE_RECORDS_EVENT, { detail: stringify(batch) }));
@@ -52,7 +62,7 @@ export default defineUnlistedScript({
     const emit = (rec: PageRecord): void => {
       if (queue.length >= PAGE_QUEUE_CAP) queue.shift();
       queue.push(rec);
-      if (ready && !scheduled) {
+      if (ready && on === true && !scheduled) {
         scheduled = true;
         setTimeout(flush, 0);
       }
@@ -61,22 +71,20 @@ export default defineUnlistedScript({
     doc.addEventListener(PAGE_CONTROL_EVENT, (e) => {
       try {
         const msg = parse(String((e as CustomEvent).detail)) as { ready?: boolean; on?: boolean };
+        if (msg.ready) ready = true;
         if (msg.on === false) {
           on = false;
           queue = [];
         } else if (msg.on === true) {
           on = true;
         }
-        if (msg.ready) {
-          ready = true;
-          flush();
-        }
+        flush();
       } catch {
         /* not ours */
       }
     });
 
-    installPageHook(w, emit, () => on);
+    installPageHook(w, emit, () => on !== false);
     doc.dispatchEvent(new CustomEventCtor(PAGE_HELLO_EVENT));
   },
 });

@@ -140,9 +140,9 @@ jobs:
         run: |
           set -euo pipefail
           export SR_NOTARY_KEY_PATH="$RUNNER_TEMP/notary.p8"
+          trap 'rm -f "$SR_NOTARY_KEY_PATH"' EXIT
           printf '%s' "$SR_NOTARY_KEY" > "$SR_NOTARY_KEY_PATH"
           scripts/release/safari.sh
-          rm -f "$SR_NOTARY_KEY_PATH"
       - name: Attach the DMG and checksum without replacing existing assets
         env:
           GH_TOKEN: ${{ github.token }}
