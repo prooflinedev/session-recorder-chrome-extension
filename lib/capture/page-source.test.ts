@@ -179,6 +179,26 @@ describe('PageCaptureSource', () => {
     expect(emitted).toHaveLength(0);
   });
 
+  it('redacts the fields of a rejected value before it becomes the error text', async () => {
+    const { source, emitted } = wire({ redactJson: (j) => j.replace(/"token":"[^"]*"/, '"token":"«redacted»"') });
+    await source.attach(1);
+    source.ingest(1, [{ k: 'exception', t: 1, origin: 'rejection', message: 'Uncaught (in promise)', reason: { type: 'object', description: '{"token":"secret"}', json: true } }]);
+    const message = (emitted[0]!.payload as ErrorPayload).message;
+    expect(message).toBe('Uncaught (in promise) {"token":"«redacted»"}');
+  });
+
+  it('drops screenshots queued before a pause, and takes ones asked for after it', async () => {
+    const { source, deps } = wire();
+    await source.attach(1);
+    const first = source.captureScreenshot(1, 80);
+    const queued = source.captureScreenshot(1, 80);
+    await first;
+    source.dropQueuedScreenshots();
+    await expect(queued).rejects.toThrow(/Capture stopped/);
+    await expect(source.captureScreenshot(1, 80)).resolves.toEqual({ data: 'QUJD' });
+    expect(deps.captureVisibleTab).toHaveBeenCalledTimes(2);
+  });
+
   it('serves each response body once, then reports it gone', async () => {
     const source = new PageCaptureSource({
       injectHook: async () => {},

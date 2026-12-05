@@ -36,6 +36,8 @@ const SEGMENT_MS = 30_000;
 const MANAGED_SEGMENT_MS = 5_000;
 /** Cadence while a comment composer waits for dictated text. */
 const DICTATION_SEGMENT_MS = 3_000;
+/** Audio saves during live transcription in the Safari recorder window. */
+const HOSTED_STREAM_SEGMENT_MS = 15_000;
 const LEVEL_INTERVAL_MS = 100; // ~10 posts/sec
 
 type RecState = 'idle' | 'recording' | 'paused';
@@ -497,11 +499,14 @@ async function handleStart(
 
   startRecorder();
   dictating = dictation;
+  // Hosted in the recorder window (Safari), the recording ends if that window
+  // closes, so audio is saved in short segments, live transcription included.
+  const hostedInWindow = window.top !== window;
   if (!streaming) {
-    // Hosted in the recorder window (Safari), the recording ends if that window
-    // closes, so short segments keep all but the last few seconds.
-    const hostedInWindow = window.top !== window;
     narrationSegmentMs = transcription?.managed || hostedInWindow ? MANAGED_SEGMENT_MS : SEGMENT_MS;
+    scheduleRotation();
+  } else if (hostedInWindow) {
+    narrationSegmentMs = HOSTED_STREAM_SEGMENT_MS;
     scheduleRotation();
   }
   return { ok: true, streaming };

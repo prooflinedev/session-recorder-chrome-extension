@@ -86,9 +86,10 @@ export function toRemoteObject(v: unknown, stringify: (v: unknown) => string): P
   }
   let text: string | undefined;
   try {
-    text = stringify(v);
+    // A plain copy first: JSON.stringify on the page's object would run its
+    // getters and toJSON, which can change the app being recorded.
+    text = stringify(plainCopy(v, 0, new WeakSet()));
   } catch {
-    // Cyclic or otherwise unserializable: no field values to show.
     return { type: 'object', subtype: Array.isArray(v) ? 'array' : undefined, description: Object.prototype.toString.call(v) };
   }
   // `json` asks the recorder to redact fields (password, token…) before the
@@ -97,6 +98,46 @@ export function toRemoteObject(v: unknown, stringify: (v: unknown) => string): P
     return { type: 'object', subtype: Array.isArray(v) ? 'array' : undefined, description: Array.isArray(v) ? `Array(${(v as unknown[]).length})` : 'Object' };
   }
   return { type: 'object', subtype: Array.isArray(v) ? 'array' : undefined, description: text, json: true };
+}
+
+const COPY_DEPTH = 4;
+const COPY_KEYS = 50;
+
+/**
+ * A JSON-safe copy of a logged value made from own data properties only:
+ * getters show as "[Getter]" and are never called, functions (including a
+ * toJSON) as "[Function]", cycles as "[Circular]". No page code runs, except
+ * the traps of a Proxy, which can't be told apart.
+ */
+export function plainCopy(v: unknown, depth: number, seen: WeakSet<object>): unknown {
+  const t = typeof v;
+  if (v === null || t === 'string' || t === 'number' || t === 'boolean') return v;
+  if (t === 'undefined') return undefined;
+  if (t === 'function') return '[Function]';
+  if (t === 'bigint' || t === 'symbol') return String(v);
+  const o = v as object;
+  if (seen.has(o)) return '[Circular]';
+  if (depth >= COPY_DEPTH) return Array.isArray(o) ? '[Array]' : '[Object]';
+  seen.add(o);
+  if (o instanceof Error) return { name: o.name, message: o.message };
+  if (o instanceof Date) return Date.prototype.toISOString.call(o);
+  if (typeof Element !== 'undefined' && o instanceof Element) return `<${o.tagName.toLowerCase()}>`;
+  const field = (key: PropertyKey): unknown => {
+    const d = Object.getOwnPropertyDescriptor(o, key);
+    if (!d) return undefined;
+    return 'value' in d ? plainCopy(d.value, depth + 1, seen) : '[Getter]';
+  };
+  if (Array.isArray(o)) {
+    const out: unknown[] = [];
+    for (let i = 0; i < Math.min(o.length, COPY_KEYS); i++) out.push(field(i) ?? null);
+    if (o.length > COPY_KEYS) out.push(`… ${o.length - COPY_KEYS} more`);
+    return out;
+  }
+  const out: Record<string, unknown> = {};
+  const keys = Object.keys(o);
+  for (const k of keys.slice(0, COPY_KEYS)) out[k] = field(k);
+  if (keys.length > COPY_KEYS) out['…'] = `${keys.length - COPY_KEYS} more`;
+  return out;
 }
 
 /** `Headers` (or a header init) to a plain lower-cased record. */
@@ -139,8 +180,16 @@ function bodyText(body: unknown): string | undefined {
   }
   if (typeof FormData !== 'undefined' && body instanceof FormData) {
     const parts: string[] = [];
-    body.forEach((v, k) => parts.push(`${encodeURIComponent(k)}=${typeof v === 'string' ? encodeURIComponent(v) : '[file]'}`));
-    return parts.join('&');
+    let length = 0;
+    let over = false;
+    body.forEach((v, k) => {
+      if (over) return;
+      const part = `${encodeURIComponent(k)}=${typeof v === 'string' ? encodeURIComponent(v) : '[file]'}`;
+      length += part.length + 1;
+      if (length > PAGE_BODY_CAP_CHARS) over = true;
+      else parts.push(part);
+    });
+    return over ? undefined : parts.join('&');
   }
   return undefined;
 }
@@ -228,6 +277,8 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
       /* never break the page */
     }
   };
+  // Relative URLs resolve against the document's base URL (<base href>), as the browser does.
+  const base = (): string => w.document?.baseURI || w.location.href;
   const replace = <T extends object, K extends keyof T>(obj: T, key: K, value: T[K]): void => {
     const orig = obj[key];
     obj[key] = value;
@@ -260,7 +311,7 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
           body = readWhole(cloneBody(req));
         }
         meta = {
-          url: absolute(isReq ? req.url : String(input), w.location.href),
+          url: absolute(isReq ? req.url : String(input), base()),
           method,
           headers,
           body,
@@ -335,7 +386,7 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
     replace(XHR, 'open', function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
       try {
         const prev = meta.get(this);
-        meta.set(this, { method: String(method).toUpperCase(), url: absolute(String(url), w.location.href), headers: {}, listening: prev?.listening });
+        meta.set(this, { method: String(method).toUpperCase(), url: absolute(String(url), base()), headers: {}, listening: prev?.listening });
       } catch {
         /* ignore */
       }
@@ -394,7 +445,7 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
         if (!isOn()) return ws;
         try {
           const id = nextId();
-          send({ k: 'ws-open', id, t: now(), url: absolute(String(args[0]), w.location.href) });
+          send({ k: 'ws-open', id, t: now(), url: absolute(String(args[0]), base()) });
           const frame = (dir: 'sent' | 'recv', data: unknown): void => {
             const text = typeof data === 'string';
             send({ k: 'ws-frame', id, t: now(), dir, opcode: text ? 1 : 2, data: text ? (data as string) : '' });
@@ -467,16 +518,14 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
   const onRejection = (e: PromiseRejectionEvent): void => {
     if (!isOn()) return;
     const r = e.reason as unknown;
-    const isErr = r instanceof Error;
-    const message = isErr ? `Uncaught (in promise) ${r.name}: ${r.message}` : `Uncaught (in promise) ${toRemoteObject(r, stringify).description ?? String((toRemoteObject(r, stringify) as { value?: unknown }).value)}`;
-    send({
-      k: 'exception',
-      t: now(),
-      origin: 'rejection',
-      message,
-      ...(isErr ? { description: `${message}\n${r.stack ?? ''}` } : {}),
-      stack: isErr ? parseStack(r.stack, false) : [],
-    });
+    if (r instanceof Error) {
+      const message = `Uncaught (in promise) ${r.name}: ${r.message}`;
+      send({ k: 'exception', t: now(), origin: 'rejection', message, description: `${message}\n${r.stack ?? ''}`, stack: parseStack(r.stack, false) });
+      return;
+    }
+    // Any other reason goes as a value, so its fields get the same redaction
+    // as logged objects before it becomes text.
+    send({ k: 'exception', t: now(), origin: 'rejection', message: 'Uncaught (in promise)', reason: toRemoteObject(r, stringify), stack: [] });
   };
   w.addEventListener('error', onError);
   w.addEventListener('unhandledrejection', onRejection);
@@ -506,7 +555,7 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
   if (typeof origOpen === 'function') {
     replace(w, 'open', function (this: Window, url?: string | URL, ...rest: unknown[]) {
       const r = (origOpen as (...a: unknown[]) => Window | null).call(this, url, ...rest);
-      if (url !== undefined && String(url)) send({ k: 'open', t: now(), url: absolute(String(url), w.location.href) });
+      if (url !== undefined && String(url)) send({ k: 'open', t: now(), url: absolute(String(url), base()) });
       return r;
     } as typeof w.open);
   }

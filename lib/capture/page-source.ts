@@ -35,6 +35,14 @@ export interface PageCaptureDeps {
   redactJson?: (json: string) => string;
 }
 
+/** A remote object as the text the console capturer would show. */
+function describe(o: PageRemoteObject): string {
+  if (o.description !== undefined) return o.description;
+  if (typeof o.value === 'string') return o.value;
+  if (o.value !== undefined) return JSON.stringify(o.value);
+  return o.type;
+}
+
 const stackTrace = (frames: PageCallFrame[] | undefined) => (frames?.length ? { callFrames: frames } : undefined);
 
 export class PageCaptureSource implements CaptureSource {
@@ -50,7 +58,7 @@ export class PageCaptureSource implements CaptureSource {
   private readonly known = new Map<number, Set<string>>();
   private captureChain: Promise<unknown> = Promise.resolve();
   private lastCapture = 0;
-  /** Bumped when a tab detaches, so screenshots queued before that are dropped. */
+  /** Bumped when a tab detaches or the session pauses, so screenshots queued before that are dropped. */
   private readonly generation = new Map<number, number>();
 
   constructor(private readonly deps: PageCaptureDeps) {}
@@ -140,6 +148,11 @@ export class PageCaptureSource implements CaptureSource {
     if (!this.attached.has(tabId)) return;
     void this.detach(tabId);
     for (const h of this.detachHandlers) h(tabId, reason);
+  }
+
+  /** Pause: screenshots requested so far are dropped; later ones are taken. */
+  dropQueuedScreenshots(): void {
+    for (const tabId of this.attached) this.generation.set(tabId, (this.generation.get(tabId) ?? 0) + 1);
   }
 
   /** Remove a hook registration left behind when nothing is being captured. */
@@ -268,7 +281,7 @@ export class PageCaptureSource implements CaptureSource {
         this.fire(tabId, 'Runtime.exceptionThrown', {
           timestamp: rec.t,
           exceptionDetails: {
-            text: rec.message,
+            text: rec.reason ? `${rec.message} ${describe(this.redactArg(rec.reason))}` : rec.message,
             ...(rec.description
               ? { exception: { type: 'object', subtype: 'error', description: rec.description } }
               : {}),

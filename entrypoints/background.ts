@@ -65,7 +65,7 @@ import {
 } from '@/lib/storage';
 import { createCaptureSource, type CaptureSource } from '@/lib/capture/source';
 import { PageCaptureSource } from '@/lib/capture/page-source';
-import { redactBody } from '@/lib/capture/redaction';
+import { redactBody, redactUrl } from '@/lib/capture/redaction';
 import { SAFARI_CHECK, isCheckPage, summarizeEvent } from '@/lib/dev/safari-check';
 import type { PageRecord } from '@/lib/capture/page-protocol';
 import { NetworkCapturer } from '@/lib/capture/network';
@@ -272,6 +272,7 @@ class Orchestrator {
       getSettings: () => this.activeSettings(),
       emit: (raw) => this.recordEvent(raw),
       storeScreenshot: this.storeScreenshot,
+      sessionId: () => this.current?.id,
     });
 
     this.multitab = new MultiTabTracker({
@@ -741,6 +742,9 @@ class Orchestrator {
     await this.setPointing(false);
     session.status = 'paused';
     this.setPageCapture(false);
+    // Screenshots already queued (Safari spaces them out) must not show what
+    // happens after Pause; ones the user asks for while paused still work.
+    if (this.dbg instanceof PageCaptureSource) this.dbg.dropQueuedScreenshots();
     // The offscreen doc may still be recording even when the flags are off
     // (rehydrate() resets them after a SW restart); pause/resume no-op when
     // the respective recorder is idle, so send unconditionally if it exists.
@@ -758,6 +762,14 @@ class Orchestrator {
     if (!session) return { ok: false };
     this.paused = false;
     session.status = 'recording';
+    // Pages loaded while paused were told capture is off; switch every session
+    // tab back on (a no-op for tabs that already are). Skipped while the markup
+    // editor is open, which owns the page's input.
+    if (!this.annotating) {
+      for (const t of session.tabs) {
+        void sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
+      }
+    }
     this.setPageCapture(true);
     if (this.micOn) void this.sendToOffscreen({ kind: 'audio/resume' });
     if (this.videoOn) await this.resumeVideo();
@@ -1396,7 +1408,7 @@ class Orchestrator {
       // voice-segment events. This is the full-session audio file — attach it to
       // the first streamed segment so it lands in the export; if there were no
       // transcripts, keep a bare audio-only segment.
-      const attached = await this.attachAudioToSegment(session.id, asset.id);
+      const attached = await this.attachAudioToSegment(session.id, asset.id, msg.tStart, msg.tEnd);
       if (!attached) {
         this.recordEvent({
           type: 'voice-segment',
@@ -1495,13 +1507,22 @@ class Orchestrator {
   private async attachAudioToSegment(
     sessionId: string,
     assetId: string,
+    tStart: number,
+    tEnd: number,
   ): Promise<boolean> {
     await this.writer?.flush();
     const events = await getEvents(sessionId);
     // Prefer narration, so the report plays the audio beside it. A recording of
     // dictation alone keeps its audio on a dictation segment, which already has
-    // its transcript and stays out of narration.
-    const unattached = events.filter((e) => e.type === 'voice-segment' && !e.payload.assetId);
+    // its transcript and stays out of narration. Only transcripts spoken during
+    // this audio file qualify (Safari saves live audio in several files).
+    const unattached = events.filter(
+      (e) =>
+        e.type === 'voice-segment' &&
+        !e.payload.assetId &&
+        e.payload.tStart >= tStart - 1000 &&
+        e.payload.tStart <= tEnd,
+    );
     const target = unattached.find((e) => !isDictatedSpeech(e)) ?? unattached[0];
     if (!target || target.type !== 'voice-segment') return false;
     target.payload.assetId = assetId;
@@ -2068,7 +2089,11 @@ class Orchestrator {
 
   private readonly storeScreenshot = async (
     jpegBase64: string,
+    sessionId: string | undefined,
   ): Promise<{ assetId: string; size: number }> => {
+    // The shot belongs to the session that asked for it; if that session has
+    // ended (or another started) while it was taken and processed, drop it.
+    if (!sessionId || this.current?.id !== sessionId) throw new Error('Session changed before the screenshot was saved');
     const bytes = base64ToBytes(jpegBase64);
     const blob = new Blob([bytes], { type: 'image/jpeg' });
     const asset = await this.putAssetBlob('screenshot', blob, 'image/jpeg');
@@ -2114,14 +2139,17 @@ class Orchestrator {
     if (!(await recorderWindowClosed(windowId))) return;
     if (!this.micOn) return;
     this.micOn = false;
-    this.micStreaming = false;
+    const streamed = this.micStreaming;
     this.recordEvent({
       type: 'session-note',
       payload: {
         kind: 'warning',
-        text: 'Microphone stopped: the Session Recorder window was closed. Narration up to the last few seconds is kept.',
+        text: streamed
+          ? 'Microphone stopped: the Session Recorder window was closed. Live transcripts are kept; audio after its last save (up to 15 seconds) is lost.'
+          : 'Microphone stopped: the Session Recorder window was closed. Narration after its last save (up to 5 seconds) is lost.',
       },
     });
+    this.micStreaming = false;
     this.broadcastState();
   }
 
@@ -2185,12 +2213,16 @@ class Orchestrator {
       this.multitab.expectOpenedTab(tabId, rec.url);
       return;
     }
+    // Routes come from the page itself; apply the session's URL redaction
+    // (login callbacks and reset links carry tokens in the query).
+    const s = this.activeSettings();
+    const url = s.redactionEnabled ? redactUrl(rec.url, s.customRedaction) : rec.url;
     const info = this.current?.tabs.find((t) => t.tabId === tabId);
-    if (info) info.url = rec.url;
+    if (info) info.url = url;
     this.recordEvent({
       type: 'spa-route',
       tabId,
-      payload: { url: rec.url, method: rec.method === 'popstate' ? 'popstate' : rec.method === 'pushState' ? 'pushState' : 'replaceState' },
+      payload: { url, method: rec.method === 'popstate' ? 'popstate' : rec.method === 'pushState' ? 'pushState' : 'replaceState' },
     });
   }
 

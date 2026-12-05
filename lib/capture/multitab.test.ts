@@ -155,51 +155,67 @@ describe('MultiTabTracker', () => {
   describe('Safari: new tabs without an opener', () => {
     let onUpdated: FakeEvent;
     beforeEach(() => {
+      vi.useFakeTimers();
       onUpdated = fakeEvent();
       vi.stubGlobal('chrome', { tabs: { onCreated, onActivated, onRemoved, onUpdated }, webNavigation: {} });
       tracker = new MultiTabTracker(deps as unknown as MultiTabDeps);
       tracker.start();
     });
+    afterEach(() => vi.useRealTimers());
 
-    it('adopts the tab once its URL matches the expected destination', () => {
-      tracker.expectOpenedTab(1, 'https://b.test/doc#top');
+    const url = (id: number, u: string) => onUpdated.fire(id, { url: u }, { id, url: u });
+
+    it('adopts the tab once its URL is the expected destination', () => {
+      tracker.expectOpenedTab(1, 'https://b.test/doc');
       onCreated.fire({ id: 30 });
+      url(30, 'about:blank');
       expect(deps.adopt).not.toHaveBeenCalled();
-      onUpdated.fire(30, { url: 'about:blank' }, { id: 30, url: 'about:blank' });
-      onUpdated.fire(30, { url: 'https://b.test/doc' }, { id: 30, url: 'https://b.test/doc' });
+      url(30, 'https://b.test/doc');
       expect(deps.adopt).toHaveBeenCalledWith(30, 1, 'https://b.test/doc');
     });
 
-    it('never adopts an unrelated tab after a canceled link or blocked popup', () => {
-      tracker.expectOpenedTab(1, 'https://b.test/doc');
+    it('pairs them when Safari announces the tab before the page reports the open', () => {
       onCreated.fire({ id: 31 });
-      onUpdated.fire(31, { url: 'https://mail.test/' }, { id: 31, url: 'https://mail.test/' });
+      vi.advanceTimersByTime(300);
+      tracker.expectOpenedTab(1, 'https://b.test/doc');
+      url(31, 'https://b.test/doc');
+      expect(deps.adopt).toHaveBeenCalledWith(31, 1, 'https://b.test/doc');
+    });
+
+    it('keeps hash routes apart', () => {
+      tracker.expectOpenedTab(1, 'https://app.test/#/help');
+      onCreated.fire({ id: 32, pendingUrl: 'https://app.test/#/payroll' });
+      expect(deps.adopt).not.toHaveBeenCalled();
+    });
+
+    it('never adopts a tab opened well after a canceled link or blocked popup', () => {
+      tracker.expectOpenedTab(1, 'https://b.test/doc');
+      vi.advanceTimersByTime(3_000);
+      onCreated.fire({ id: 33, pendingUrl: 'https://b.test/doc' });
       expect(deps.adopt).not.toHaveBeenCalled();
     });
 
     it('adopts nothing when two session tabs expect the same page', () => {
       tracker.expectOpenedTab(1, 'https://b.test/doc');
       tracker.expectOpenedTab(2, 'https://b.test/doc');
-      onCreated.fire({ id: 32, pendingUrl: 'https://b.test/doc' });
+      onCreated.fire({ id: 34, pendingUrl: 'https://b.test/doc' });
       expect(deps.adopt).not.toHaveBeenCalled();
     });
 
-    it('matches each expected open once', () => {
+    it('adopts nothing when two new tabs show the expected page', () => {
+      onCreated.fire({ id: 35 });
+      onCreated.fire({ id: 36 });
+      url(35, 'https://b.test/doc');
+      url(36, 'https://b.test/doc');
       tracker.expectOpenedTab(1, 'https://b.test/doc');
-      onCreated.fire({ id: 33, pendingUrl: 'https://b.test/doc' });
-      onCreated.fire({ id: 34, pendingUrl: 'https://b.test/doc' });
-      expect(deps.adopt).toHaveBeenCalledTimes(1);
-      expect(deps.adopt).toHaveBeenCalledWith(33, 1, 'https://b.test/doc');
+      expect(deps.adopt).not.toHaveBeenCalled();
     });
   });
 
-  it('does not adopt an opener-less tab after the expectation expires', () => {
-    vi.useFakeTimers();
+  it('ignores expected opens in Chrome, which reports openers itself', () => {
     tracker.start();
-    tracker.expectOpenedTab(1, 'https://b.test/', 1000);
-    vi.advanceTimersByTime(1500);
+    tracker.expectOpenedTab(1, 'https://b.test/');
     onCreated.fire({ id: 30, pendingUrl: 'https://b.test/' });
     expect(deps.adopt).not.toHaveBeenCalled();
-    vi.useRealTimers();
   });
 });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installPageHook, isTextMime, parseRawHeaders, parseStack, toRemoteObject, type PageHookHandle } from './page-hook';
+import { installPageHook, isTextMime, parseRawHeaders, parseStack, plainCopy, toRemoteObject, type PageHookHandle } from './page-hook';
 import { PAGE_BODY_CAP_CHARS, type PageRecord } from './page-protocol';
 import { chunkRecords, startPageRelay } from './page-relay';
 
@@ -30,7 +30,28 @@ describe('page hook helpers', () => {
     expect(toRemoteObject(new TypeError('bad'), s).description).toContain('bad');
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
-    expect(toRemoteObject(cyclic, s).description).toBe('[object Object]');
+    expect(toRemoteObject(cyclic, s).description).toBe('{"self":"[Circular]"}');
+  });
+
+  it('copies logged objects without running their getters or toJSON', () => {
+    let calls = 0;
+    const obj = {
+      a: 1,
+      get lazy() {
+        calls++;
+        return 'x';
+      },
+      toJSON() {
+        calls++;
+        return {};
+      },
+      nested: { b: [1, { c: 'd' }] },
+    };
+    (obj as Record<string, unknown>).self = obj;
+    const d = toRemoteObject(obj, JSON.stringify);
+    expect(calls).toBe(0);
+    expect(JSON.parse(d.description!)).toEqual({ a: 1, lazy: '[Getter]', toJSON: '[Function]', nested: { b: [1, { c: 'd' }] }, self: '[Circular]' });
+    expect(plainCopy(new Date(0), 0, new WeakSet())).toBe('1970-01-01T00:00:00.000Z');
   });
 
   it('parses raw XHR headers', () => {
@@ -98,7 +119,7 @@ describe('installPageHook', () => {
     window.dispatchEvent(ev);
     expect(records).toMatchObject([
       { k: 'exception', origin: 'error', message: 'Uncaught Error: boom' },
-      { k: 'exception', origin: 'rejection', message: 'Uncaught (in promise) nope' },
+      { k: 'exception', origin: 'rejection', message: 'Uncaught (in promise)', reason: { type: 'string', value: 'nope' } },
     ]);
   });
 
@@ -191,6 +212,32 @@ describe('installPageHook', () => {
     expect(kinds).toHaveLength(4);
     expect(new Set(kinds).size).toBe(4);
     expect(records.filter((r) => r.k === 'fail')).toHaveLength(2);
+  });
+
+  it('leaves out a multipart form over the cap', async () => {
+    const form = new FormData();
+    form.append('a', 'z'.repeat(PAGE_BODY_CAP_CHARS));
+    form.append('b', 'more');
+    await window.fetch('/form', { method: 'POST', body: form });
+    await tick();
+    expect((records[0] as { body?: string }).body).toBeUndefined();
+  });
+
+  it('resolves relative URLs against the document base', async () => {
+    const base = document.createElement('base');
+    base.href = 'https://api.example.test/v2/';
+    document.head.append(base);
+    await window.fetch('items');
+    base.remove();
+    await tick();
+    expect((records[0] as { url: string }).url).toBe('https://api.example.test/v2/items');
+  });
+
+  it('reports a non-Error rejection reason as a value, for redaction', () => {
+    const ev = new Event('unhandledrejection') as Event & { reason: unknown };
+    ev.reason = { code: 401, token: 'secret' };
+    window.dispatchEvent(ev);
+    expect(records[0]).toMatchObject({ k: 'exception', message: 'Uncaught (in promise)', reason: { type: 'object', json: true } });
   });
 
   it('restores the page built-ins on uninstall', () => {

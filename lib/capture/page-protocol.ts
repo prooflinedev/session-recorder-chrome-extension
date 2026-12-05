@@ -79,8 +79,10 @@ export type PageRecord =
       t: number;
       origin: 'error' | 'rejection';
       message: string;
-      /** Error.stack or String(reason): first line is the message. */
+      /** Error.stack: first line is the message. */
       description?: string;
+      /** A rejection reason that isn't an Error; appended to the message after redaction. */
+      reason?: PageRemoteObject;
       stack?: PageCallFrame[];
     }
   | { k: 'route'; t: number; url: string; method: 'pushState' | 'replaceState' | 'hash' | 'popstate' }
