@@ -8,6 +8,14 @@ import {
 } from '@/lib/platform';
 
 const ALL_SITES: chrome.permissions.Permissions = { origins: ['<all_urls>'] };
+/** How Safari records "Allow" for every website (http and https only). */
+const ALL_WEB_SITES: chrome.permissions.Permissions = { origins: ['*://*/*'] };
+
+/** All websites allowed, in either form the browser may record it. */
+async function allSitesAllowed(): Promise<boolean> {
+  const has = (p: chrome.permissions.Permissions) => chrome.permissions.contains(p).catch(() => false);
+  return (await has(ALL_SITES)) || (await has(ALL_WEB_SITES));
+}
 /** storage.local: the user chose to allow sites one at a time. */
 const DISMISSED_KEY = 'siteAccessDismissed';
 
@@ -45,7 +53,7 @@ export function SiteAccess(): React.JSX.Element | null {
       void (async () => {
         try {
           const dismissed = (await chrome.storage.local.get(DISMISSED_KEY))[DISMISSED_KEY] === true;
-          const ok = dismissed || (await chrome.permissions.contains(ALL_SITES)) || (await targetAllowed());
+          const ok = dismissed || (await allSitesAllowed()) || (await targetAllowed());
           if (live) setGranted(ok);
         } catch {
           if (live) setGranted(true);
@@ -77,7 +85,7 @@ export function SiteAccess(): React.JSX.Element | null {
       .request(ALL_SITES)
       .catch(() => false)
       .then(async () => {
-        const ok = (await chrome.permissions.contains(ALL_SITES).catch(() => false)) || (await targetAllowed());
+        const ok = (await allSitesAllowed()) || (await targetAllowed());
         setGranted(ok);
         if (!ok) setHelp(true);
       });
