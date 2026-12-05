@@ -1,6 +1,6 @@
 # Safari
 
-Session Recorder also runs in Safari on macOS. The same WXT codebase builds both browsers; a small macOS app in `safari/` carries the Safari extension. The app is downloaded from the Proofline website as a notarized DMG, not from the App Store.
+Session Recorder also runs in Safari on macOS. The same WXT codebase builds both browsers; a small macOS app in `safari/` carries the Safari extension. Everything happens in Safari (the extension's recorder window); the app is only a setup screen: the steps to turn the extension on while it is off, and a short "You're set" with **Open Safari** once it is on (it quits after opening Safari). The app is downloaded from the Proofline website as a notarized DMG, not from the App Store.
 
 Requirements: Safari 18 or later on macOS 14 or later. iOS is not supported.
 

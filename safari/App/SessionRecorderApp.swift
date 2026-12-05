@@ -1,8 +1,10 @@
 import SafariServices
 import SwiftUI
 
-/// The app exists to carry the Safari extension: it explains how to turn the
-/// extension on, shows whether it is on, and says when a newer version is out.
+/// The app exists to carry the Safari extension. Recording happens in Safari
+/// (the extension's recorder window); this app is only a setup screen: the
+/// steps while the extension is off, and a short "you're set" with a way back
+/// to Safari once it is on. It also says when a newer version is out.
 @main
 struct SessionRecorderApp: App {
   @NSApplicationDelegateAdaptor private var delegate: AppDelegate
@@ -10,7 +12,7 @@ struct SessionRecorderApp: App {
   var body: some Scene {
     WindowGroup {
       SetupView()
-        .frame(minWidth: 520, idealWidth: 560, minHeight: 520)
+        .frame(width: 480)
         // One window: links from the extension reuse it.
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
     }
@@ -69,6 +71,17 @@ final class SetupModel: ObservableObject {
     }
   }
 
+  /// Bring Safari forward, where recording happens, and step aside.
+  func openSafariAndQuit() {
+    if let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
+      NSWorkspace.shared.openApplication(at: safari, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
+        Task { @MainActor in NSApp.terminate(nil) }
+      }
+    } else {
+      NSApp.terminate(nil)
+    }
+  }
+
   func openSafariSettings() {
     SFSafariApplication.showPreferencesForExtension(withIdentifier: AppInfo.extensionID) { _ in
       Task { @MainActor in self.refresh() }
@@ -86,42 +99,19 @@ struct SetupView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
-      HStack(spacing: 14) {
-        Image(nsImage: NSApp.applicationIconImage)
-          .resizable()
-          .frame(width: 64, height: 64)
-        VStack(alignment: .leading, spacing: 4) {
-          Text("Session Recorder for Safari").font(.title2.weight(.semibold))
-          Text("Record steps to reproduce a bug with screenshots, console logs and network requests.")
-            .foregroundStyle(.secondary)
-        }
-      }
-
-      status
-
-      VStack(alignment: .leading, spacing: 10) {
-        Step(number: 1, text: "Turn on Session Recorder in Safari Settings > Extensions.")
-        Step(number: 2, text: "In the same pane, allow it on all websites, or allow single sites when Safari asks.")
-        Step(number: 3, text: "Click the Session Recorder button in Safari's toolbar to open the recorder window, then press Record.")
-      }
-
-      HStack {
-        Button("Open Safari Extension Settings") { model.openSafariSettings() }
-          .keyboardShortcut(.defaultAction)
-        Button("Check Again") { model.refresh() }
-      }
+      if model.state == .on { ready } else { setup }
 
       if case .available(let version, let url) = model.update {
         HStack {
           Image(systemName: "arrow.down.circle")
           Text("Version \(version) is available.")
+          Spacer()
           Button("Download") { openURL(url) }
         }
         .padding(10)
         .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
       }
 
-      Spacer(minLength: 0)
       Divider()
       HStack {
         Text("Version \(AppInfo.version)").foregroundStyle(.secondary)
@@ -132,6 +122,7 @@ struct SetupView: View {
       .font(.callout)
     }
     .padding(24)
+    .fixedSize(horizontal: false, vertical: true)
     .onAppear { model.refresh() }
     // sessionrecorder://safari-settings, from the extension's site-access banner.
     .onOpenURL { url in
@@ -143,6 +134,63 @@ struct SetupView: View {
     }
   }
 
+  /// The extension is on: nothing to do here but go back to Safari.
+  private var ready: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 14) {
+        Image(nsImage: NSApp.applicationIconImage)
+          .resizable()
+          .frame(width: 56, height: 56)
+        VStack(alignment: .leading, spacing: 4) {
+          Text("You're set").font(.title2.weight(.semibold))
+          Label("Session Recorder is on in Safari.", systemImage: "checkmark.circle.fill")
+            .foregroundStyle(.green)
+            .font(.callout)
+        }
+      }
+      Text("In Safari, click the Session Recorder button in the toolbar to open the recorder, then press Record. Your recordings are listed there.")
+        .fixedSize(horizontal: false, vertical: true)
+      HStack {
+        Button("Open Safari") { model.openSafariAndQuit() }
+          .keyboardShortcut(.defaultAction)
+          .controlSize(.large)
+        Spacer()
+        Button("Extension Settings") { model.openSafariSettings() }
+          .buttonStyle(.link)
+      }
+    }
+  }
+
+  /// The extension is off, or Safari hasn't answered yet: how to turn it on.
+  private var setup: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      HStack(spacing: 14) {
+        Image(nsImage: NSApp.applicationIconImage)
+          .resizable()
+          .frame(width: 56, height: 56)
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Turn on Session Recorder").font(.title2.weight(.semibold))
+          Text("Record steps to reproduce a bug with screenshots, console logs and network requests.")
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+
+      status
+
+      VStack(alignment: .leading, spacing: 10) {
+        Step(number: 1, text: "In Safari Settings > Extensions, turn on Session Recorder.")
+        Step(number: 2, text: "Click Edit Websites… and allow it on all websites (or allow single sites when Safari asks).")
+      }
+
+      HStack {
+        Button("Open Safari Extension Settings") { model.openSafariSettings() }
+          .keyboardShortcut(.defaultAction)
+        Button("Check Again") { model.refresh() }
+      }
+    }
+  }
+
   @ViewBuilder private var status: some View {
     HStack(spacing: 8) {
       switch model.state {
@@ -150,14 +198,14 @@ struct SetupView: View {
         ProgressView().controlSize(.small)
         Text("Checking Safari…")
       case .on:
-        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        Text("The extension is on in Safari.")
+        EmptyView()
       case .off:
         Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
-        Text("The extension is off. Turn it on in Safari's settings.")
+        Text("The extension is off.")
       case .unknown(let reason):
         Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
         Text("\(reason) If Session Recorder isn't in Safari Settings > Extensions, quit Safari and open it again.")
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
     .font(.callout)
