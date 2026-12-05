@@ -38,11 +38,33 @@ final class SetupModel: ObservableObject {
   @Published var state: State = .checking
   @Published var update: UpdateCheck.Result?
 
+  private var retry: Task<Void, Never>?
+
+  /// Ask Safari whether the extension is on. Right after the app is installed
+  /// or updated, Safari hasn't registered the extension yet and answers with
+  /// SFErrorDomain error 1 (no extension found): keep showing what we had and
+  /// ask again, every 2 s for half a minute, before saying so.
   func refresh() {
-    SFSafariExtensionManager.getStateOfSafariExtension(withIdentifier: AppInfo.extensionID) { state, error in
-      Task { @MainActor in
-        if let state { self.state = state.isEnabled ? .on : .off }
-        else { self.state = .unknown(error?.localizedDescription ?? "Safari did not answer.") }
+    retry?.cancel()
+    retry = Task { @MainActor in
+      for attempt in 0..<15 {
+        if attempt > 0 {
+          try? await Task.sleep(for: .seconds(2))
+          if Task.isCancelled { return }
+        }
+        if let enabled = await Self.readState() {
+          state = enabled ? .on : .off
+          return
+        }
+      }
+      if state == .checking { state = .unknown("Safari doesn't list the extension yet.") }
+    }
+  }
+
+  private static func readState() async -> Bool? {
+    await withCheckedContinuation { done in
+      SFSafariExtensionManager.getStateOfSafariExtension(withIdentifier: AppInfo.extensionID) { state, _ in
+        done.resume(returning: state?.isEnabled)
       }
     }
   }
@@ -135,7 +157,7 @@ struct SetupView: View {
         Text("The extension is off. Turn it on in Safari's settings.")
       case .unknown(let reason):
         Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
-        Text("Couldn't read the extension's state: \(reason)")
+        Text("\(reason) If Session Recorder isn't in Safari Settings > Extensions, quit Safari and open it again.")
       }
     }
     .font(.callout)
