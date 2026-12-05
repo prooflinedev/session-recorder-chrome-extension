@@ -90,6 +90,79 @@ jobs:
             fi
           done
 
+  safari:
+    # Developer ID signed, notarized DMG of the Safari app, attached to the
+    # release for download from the Proofline website. See docs/safari.md.
+    needs: package
+    if: github.repository == 'prooflinedev/session-recorder-chrome-extension'
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: safari-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          brew install xcodegen
+      - name: Import the Developer ID certificate into a temporary keychain
+        env:
+          SR_DEVELOPER_ID_P12: ${{ secrets.SR_DEVELOPER_ID_P12 }}
+          SR_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.SR_DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${SR_DEVELOPER_ID_P12:?Set the SR_DEVELOPER_ID_P12 secret (base64 .p12)}"
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$SR_DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$SR_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+      - name: Build, notarize and check the DMG
+        env:
+          SR_TEAM_ID: ${{ vars.SR_TEAM_ID }}
+          SR_NOTARY_KEY: ${{ secrets.SR_NOTARY_KEY }}
+          SR_NOTARY_KEY_ID: ${{ secrets.SR_NOTARY_KEY_ID }}
+          SR_NOTARY_ISSUER: ${{ secrets.SR_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          export SR_NOTARY_KEY_PATH="$RUNNER_TEMP/notary.p8"
+          printf '%s' "$SR_NOTARY_KEY" > "$SR_NOTARY_KEY_PATH"
+          scripts/release/safari.sh
+          rm -f "$SR_NOTARY_KEY_PATH"
+      - name: Attach the DMG and checksum without replacing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          shasum -a 256 --check session-recorder-safari.dmg.sha256
+          existing="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+          for asset in session-recorder-safari.dmg session-recorder-safari.dmg.sha256; do
+            if echo "$existing" | grep -Fxq "$asset"; then
+              echo "Release already has $asset; leaving it in place." >&2
+            else
+              gh release upload "$RELEASE_TAG" "$asset"
+            fi
+          done
+      - name: Remove the temporary keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+
   chrome-web-store:
     needs: [package, release-assets]
     runs-on: ubuntu-latest

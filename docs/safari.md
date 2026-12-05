@@ -59,4 +59,20 @@ Still manual: the recorder window (toolbar click, Record, Stop), microphone narr
 
 ## Release
 
-See `scripts/release/safari.sh`. A release archives the app with Developer ID signing, packages a DMG, notarizes and staples it, and checks it with `spctl`. The release workflow runs it on macOS for a `vX.Y.Z` GitHub release and attaches the DMG next to the Chrome ZIP. The app checks the latest GitHub release and shows a download link when a newer version is out.
+`scripts/release/safari.sh` builds the release app (`scripts/safari/build.sh release`), checks that it is Developer ID signed by the right team with the hardened runtime and no debug entitlements, refuses check builds, packages `release-assets/session-recorder-safari.dmg`, signs it, notarizes and staples it, and checks the result with `stapler validate` and `spctl` as Gatekeeper would. `SR_SKIP_NOTARIZE=1` does everything except notarization, for a dry run.
+
+```sh
+SR_TEAM_ID=<team id> SR_NOTARY_PROFILE=<notarytool profile> scripts/release/safari.sh
+```
+
+For a published `vX.Y.Z` GitHub release, the `safari` job in the release workflow runs the same script on macOS and attaches the DMG and its checksum next to the Chrome ZIP. It needs, in a `safari-release` environment:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `SR_TEAM_ID` | variable | The Developer ID team id |
+| `SR_DEVELOPER_ID_P12` | secret | Base64 of the Developer ID Application certificate and key (`.p12`) |
+| `SR_DEVELOPER_ID_P12_PASSWORD` | secret | Its password |
+| `SR_NOTARY_KEY` | secret | An App Store Connect API key (`.p8` contents) allowed to notarize |
+| `SR_NOTARY_KEY_ID`, `SR_NOTARY_ISSUER` | secrets | That key's id and issuer id |
+
+The Proofline website's download link should point at the latest release's `session-recorder-safari.dmg`; the marketing site lives in the Proofline repository (`apps/marketing`). Nothing updates the app automatically: on launch it asks GitHub for the latest release and shows a download link when it is newer (`safari/App/UpdateCheck.swift`).

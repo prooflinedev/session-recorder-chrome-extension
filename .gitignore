@@ -28,3 +28,4 @@ local.env
 # Safari app (generated project and build output)
 safari/SessionRecorder.xcodeproj/
 safari/build/
+release-assets/
