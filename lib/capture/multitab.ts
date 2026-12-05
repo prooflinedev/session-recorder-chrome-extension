@@ -17,6 +17,12 @@ import { addListenerIfPresent, removeListenerIfPresent } from '@/lib/platform';
 const PAIR_MS = 2_000;
 /** How long a new tab may take to show the URL it is loading. */
 const URL_WAIT_MS = 10_000;
+/**
+ * How long a match waits on another new tab that hasn't shown a URL yet. A
+ * popup reports its URL at once; a blank tab the user opened never does, and
+ * waiting longer would miss the popup's first page load.
+ */
+const RIVAL_WAIT_MS = 1_500;
 
 /** A URL a new tab is heading to (not its initial blank page). */
 function isDestination(url: string | undefined): url is string {
@@ -115,9 +121,13 @@ export class MultiTabTracker {
         continue;
       }
       // Another new tab from the same moment hasn't shown its URL yet: it may be
-      // the one the page opened, so wait until it does (or gives up).
+      // the one the page opened, so wait briefly for it (RIVAL_WAIT_MS).
       const undecided = [...this.candidates].some(
-        ([id, o]) => id !== tabId && !o.url && hits.some((h) => Math.abs(o.createdAt - h.at) <= PAIR_MS),
+        ([id, o]) =>
+          id !== tabId &&
+          !o.url &&
+          Date.now() - o.createdAt < RIVAL_WAIT_MS &&
+          hits.some((h) => Math.abs(o.createdAt - h.at) <= PAIR_MS),
       );
       if (undecided) {
         this.scheduleResolve();
@@ -146,7 +156,7 @@ export class MultiTabTracker {
     this.resolveTimer = setTimeout(() => {
       this.resolveTimer = undefined;
       if (this.started) this.resolve();
-    }, URL_WAIT_MS + 50);
+    }, RIVAL_WAIT_MS + 50);
   }
 
   private prune(): void {

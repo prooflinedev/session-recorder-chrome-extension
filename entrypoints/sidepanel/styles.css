@@ -178,6 +178,11 @@ button {
   margin: 0;
 }
 
+.site-access__actions {
+  display: flex;
+  gap: 8px;
+}
+
 .app__body {
   flex: 1;
   min-height: 0;

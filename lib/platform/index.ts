@@ -172,6 +172,11 @@ export function initRecorderTarget(): void {
   });
 }
 
+/** The tab this recorder window records, if it runs in a window. */
+export function recorderTargetTabId(): number | undefined {
+  return targetTabId;
+}
+
 /**
  * The tab Record applies to: the window's target where the recorder runs in a
  * window, else the active tab next to the side panel.

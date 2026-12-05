@@ -439,7 +439,7 @@ class Orchestrator {
       id: newId('ses'),
       name: sessionNameFor(tab, now),
       startedAt: now,
-      initialUrl: tab.url ?? '',
+      initialUrl: this.cleanUrl(tab.url ?? '', settings),
       tabs: [primary],
       settings,
       status: 'recording',
@@ -1242,6 +1242,10 @@ class Orchestrator {
         this.routeDictation(msg.sessionId, msg.text, false, msg.tStart);
         broadcast({ kind: 'transcript/live', text: msg.text, final: false });
         return { ok: true };
+      case 'audio/streamEnded':
+        // Audio saved from now on has no live transcripts: transcribe it as batch.
+        if (this.current?.id === msg.sessionId) this.micStreaming = false;
+        return { ok: true };
       case 'transcript/error': {
         const target = this.dictationTarget;
         if (target && target.sessionId === msg.sessionId) void sendToTab(target.tabId, { kind: 'content/dictation-status', id: target.id, pending: false, error: msg.error });
@@ -1905,12 +1909,24 @@ class Orchestrator {
    *  don't both call createDocument — the second would throw. */
   private offscreenCreating: Promise<void> | null = null;
 
-  private async ensureOffscreen(): Promise<void> {
+  /**
+   * `need` matters only without offscreen documents (Safari), where the page
+   * is hosted in hidden frames: the recorder window's host records the
+   * microphone, and the share page also hosts a decode-only one, so audio can
+   * be decoded for transcription after the recorder window is closed.
+   */
+  private async ensureOffscreen(need: 'mic' | 'decode' = 'mic'): Promise<void> {
     if (this.offscreenCreating) return this.offscreenCreating;
     if (!capabilities.offscreen()) {
-      // No offscreen documents (Safari): the recorder window hosts the same
-      // page in a hidden frame (sidepanel AudioHost). It must be open.
-      if (await this.hasOffscreen()) return;
+      if (await this.hasOffscreen(need)) return;
+      if (need === 'decode') {
+        // Stop opens the share page; give its host a moment to load.
+        for (let i = 0; i < 10; i++) {
+          await new Promise((r) => setTimeout(r, 500));
+          if (await this.hasOffscreen(need)) return;
+        }
+        throw new Error('Open the Session Recorder window or the report page to transcribe this narration.');
+      }
       throw new Error('Keep the Session Recorder window open to record with the microphone.');
     }
     if (await this.hasOffscreen()) return;
@@ -1933,10 +1949,10 @@ class Orchestrator {
     }
   }
 
-  private async hasOffscreen(): Promise<boolean> {
+  private async hasOffscreen(need: 'mic' | 'decode' = 'mic'): Promise<boolean> {
     if (!capabilities.offscreen()) {
       const reply = await Promise.race([
-        chrome.runtime.sendMessage({ kind: 'offscreen/ping', [OFFSCREEN_MARKER]: true }).catch(() => undefined),
+        chrome.runtime.sendMessage({ kind: 'offscreen/ping', need, [OFFSCREEN_MARKER]: true }).catch(() => undefined),
         new Promise<undefined>((r) => setTimeout(() => r(undefined), 1000)),
       ]);
       return (reply as { ok?: boolean } | undefined)?.ok === true;
@@ -2015,7 +2031,7 @@ class Orchestrator {
       if (!asset) return;
 
       if (config.managed) {
-        await this.ensureOffscreen();
+        await this.ensureOffscreen('decode');
         const connection = requireConnection(await loadProoflineSettings());
         const request: NonNullable<VoiceSegmentPayload['transcriptionRequest']> = payload.transcriptionRequest ?? {
           id: await transcriptionRequestId(sessionId, event.id, payload.transcriptionGeneration),

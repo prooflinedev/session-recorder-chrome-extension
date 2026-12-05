@@ -105,6 +105,8 @@ export type RequestMessage =
   | { kind: 'transcript/final'; sessionId: string; tStart: number; tEnd: number; text: string; words?: { word: string; t: number }[]; provider: string }
   | { kind: 'transcript/interim'; sessionId: string; text: string; tStart?: number }
   | { kind: 'transcript/error'; sessionId: string; error: string }
+  // Live transcription ended mid-take; later audio segments are batch ones.
+  | { kind: 'audio/streamEnded'; sessionId: string }
   // --- storage ---
   | { kind: 'storage/estimate' };
 
@@ -145,6 +147,7 @@ export type ResponseFor = {
   'session/rename': { ok: boolean };
   'capture/event': { ok: boolean };
   'capture/fileBlob': { ok: boolean };
+  'audio/streamEnded': { ok: boolean };
   'page/records': { ok: boolean };
   'dev/check': { ok: boolean; error?: string; events?: unknown[] };
   'content/hello': { active: boolean; annotating: boolean; pointing: boolean; micOn: boolean };

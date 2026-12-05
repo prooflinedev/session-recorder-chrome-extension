@@ -227,7 +227,9 @@ describe('MultiTabTracker', () => {
       onCreated.fire({ id: 42 });
       tracker.expectOpenedTab(1, 'https://b.test/doc');
       url(41, 'https://b.test/doc');
-      vi.advanceTimersByTime(10_100);
+      vi.advanceTimersByTime(1_000);
+      expect(deps.adopt).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(600); // a blank rival holds the match for 1.5 s at most
       expect(deps.adopt).toHaveBeenCalledWith(41, 1, 'https://b.test/doc');
     });
 

@@ -48,6 +48,31 @@ let streamLost = false;
  */
 let streamGaps: { start: number; ms: number }[] = [];
 let pauseStartedAt: number | undefined;
+/** Tell the background once the audio recorded while streaming has been saved. */
+let announceStreamEnd = false;
+
+/**
+ * The live connection dropped. Save the audio recorded so far now (it belongs
+ * with the transcripts already received), then have the background treat
+ * later audio as batch segments, which it transcribes after the fact.
+ */
+function onStreamLost(): void {
+  if (streamLost) return;
+  streamLost = true;
+  announceStreamEnd = true;
+  if (state === 'recording' && recorder?.state === 'recording') {
+    stopReason = 'segment';
+    recorder.stop();
+  } else {
+    sendStreamEnded();
+  }
+}
+
+function sendStreamEnded(): void {
+  if (!announceStreamEnd) return;
+  announceStreamEnd = false;
+  void sendMessage({ kind: 'audio/streamEnded', sessionId }).catch(() => {});
+}
 
 /** Audio saves during live transcription in the Safari recorder window. */
 const HOSTED_STREAM_SEGMENT_MS = 15_000;
@@ -158,6 +183,7 @@ async function handleStop(): Promise<void> {
   // actually been handed to the background (it tears this document down as soon
   // as we resolve, which would otherwise kill an in-flight segment).
   await emitSegment(blob, tStart, tEnd);
+  sendStreamEnded();
 
   if (reason === 'segment') {
     if (state === 'recording') startRecorder();
@@ -347,7 +373,11 @@ async function startStreaming(
 
     sock.onmessage = (ev) => {
       if (typeof ev.data !== 'string') return;
-      const now = (elapsed() - streamOffset) / 1000;
+      // ElevenLabs messages carry no audio times, so they are timed by this
+      // clock, which must count audio sent, like the provider's: paused time
+      // is left out here and added back by at().
+      const pausedMs = gaps.reduce((sum, g) => sum + g.ms, 0) + (pauseStartedAt !== undefined ? elapsed() - pauseStartedAt : 0);
+      const now = (elapsed() - streamOffset - pausedMs) / 1000;
       const p = isEleven ? parseElevenLabsMessage(ev.data, elevenSegmentStart ?? now, now) : parseDeepgramMessage(ev.data);
       if (isEleven && p.kind !== 'other' && elevenSegmentStart === undefined) elevenSegmentStart = p.start;
       if (p.kind === 'other') {
@@ -388,12 +418,12 @@ async function startStreaming(
       // Keep recording audio; the open composer shows that dictation stopped.
       // A socket retired by a vocabulary refresh no longer carries dictation.
       if (sock !== streamSocket) return;
-      streamLost = true;
+      onStreamLost();
       void sendMessage({ kind: 'transcript/error', sessionId, error: 'Live transcription disconnected.' }).catch(() => {});
     };
     sock.onclose = () => {
       // Closed by the provider mid-take (not our own flush or teardown).
-      if (sock === streamSocket && !flushingStream && state !== 'idle') streamLost = true;
+      if (sock === streamSocket && !flushingStream && state !== 'idle') onStreamLost();
     };
 
     streamSocket = sock;
@@ -599,14 +629,23 @@ async function handleStopControl(): Promise<void> {
   return Promise.resolve();
 }
 
+/**
+ * Safari hosts this page in hidden frames instead of an offscreen document:
+ * the recorder window's copy does everything, the share page's copy
+ * (`?role=decode`) only decodes audio for transcription, so it never records
+ * a second microphone.
+ */
+const DECODE_ONLY = new URLSearchParams(location.search).get('role') === 'decode';
+
 chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
-  const msg = raw as { kind?: unknown };
+  const msg = raw as { kind?: unknown; need?: unknown };
   if (!msg || typeof msg.kind !== 'string') return false;
+  if (DECODE_ONLY && msg.kind !== 'offscreen/ping' && msg.kind !== 'audio/decode-pcm') return false;
 
   switch (msg.kind) {
-    // Where this page is hosted in the recorder window instead of an offscreen
-    // document (Safari), the background checks that it is there.
+    // The background checks that a host is there (Safari).
     case 'offscreen/ping':
+      if (DECODE_ONLY && msg.need !== 'decode') return false;
       sendResponse({ ok: true });
       return false;
     case 'audio/decode-pcm': {
