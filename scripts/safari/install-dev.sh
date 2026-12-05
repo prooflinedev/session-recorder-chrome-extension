@@ -14,15 +14,30 @@ LS=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.f
 mkdir -p "$HOME/Applications"
 osascript -e 'quit app "Session Recorder"' >/dev/null 2>&1 || true
 
-"$LS" -f "$BUILT"                    # a registered copy exists throughout the swap
+EXT_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$BUILT/Contents/PlugIns/Session Recorder Extension.appex/Contents/Info.plist")
+registered() { pluginkit -m -v -i "$EXT_ID" 2>/dev/null | grep -qF "$APP/Contents/PlugIns/"; }
+
+# Some copy must stay registered for the whole swap. If Safari sees none,
+# even for a moment, it treats the extension as uninstalled: it gives it a
+# new identity and its storage (every recording) is gone. Multitool's
+# playbook, lesson 5.2. So: register the installed copy, confirm Safari sees
+# it, and only then unregister Xcode's copy (which carries the same id).
+"$LS" -f "$BUILT"
 rm -rf "$APP.new" && ditto "$BUILT" "$APP.new" && rm -rf "$APP" && mv "$APP.new" "$APP"
 codesign --verify --deep --strict "$APP" || { echo "The installed app's signature is broken." >&2; exit 1; }
-# The build folder's copy carries the same extension id. Unregister it BEFORE
-# registering the installed copy: unregistering it afterwards can take the
-# installed copy's extension with it (Multitool's tools/install-mac.sh). The
-# installed path stays registered from the previous install meanwhile.
-"$LS" -u "$BUILT" 2>/dev/null || true
 "$LS" -f "$APP"
 for x in "$APP"/Contents/PlugIns/*.appex; do pluginkit -a "$x" 2>/dev/null || true; done
+for _ in $(seq 1 40); do registered && break; sleep 0.25; done
+if ! registered; then
+  echo "Safari doesn't list the installed copy yet; keeping Xcode's copy registered so nothing is lost." >&2
+  exit 1
+fi
+"$LS" -u "$BUILT" 2>/dev/null || true
+# Unregistering Xcode's copy can drop the installed copy's extension too:
+# register it again and check.
+"$LS" -f "$APP"
+for x in "$APP"/Contents/PlugIns/*.appex; do pluginkit -a "$x" 2>/dev/null || true; done
+for _ in $(seq 1 40); do registered && break; sleep 0.25; done
+registered || { echo "The installed copy is no longer registered; run this script again." >&2; exit 1; }
 open "$APP" 2>/dev/null || true   # LaunchServices can refuse while the old copy quits
 echo "Installed $APP. Turn it on in Safari Settings > Extensions the first time."

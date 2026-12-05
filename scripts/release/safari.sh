@@ -93,10 +93,18 @@ fi
 
 # Xcode registers every copy it builds with LaunchServices, and Safari lists
 # the extension of each one. Unregister the release build's copies so only
-# the installed app's extension shows up on this Mac.
+# the installed app's extension shows up on this Mac, re-registering an
+# installed copy afterwards so Safari never sees the extension vanish (which
+# would delete its storage).
 LS=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+INSTALLED="$HOME/Applications/Session Recorder.app"
+[[ -d "$INSTALLED" ]] && "$LS" -f "$INSTALLED"
 for copy in "$APP" safari/build/SessionRecorder.xcarchive/Products/Applications/*.app \
   safari/build/dd/Build/Intermediates.noindex/ArchiveIntermediates/*/InstallationBuildProductsLocation/Applications/*.app; do
   [[ -d "$copy" ]] && "$LS" -u "$copy" 2>/dev/null || true
 done
+if [[ -d "$INSTALLED" ]]; then
+  "$LS" -f "$INSTALLED"
+  for x in "$INSTALLED"/Contents/PlugIns/*.appex; do pluginkit -a "$x" 2>/dev/null || true; done
+fi
 echo "Built $DMG ($VERSION)"
