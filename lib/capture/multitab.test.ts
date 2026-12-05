@@ -143,4 +143,12 @@ describe('MultiTabTracker', () => {
     expect(deps.onActivated).toHaveBeenCalledTimes(1);
     expect(deps.onClosed).toHaveBeenCalledTimes(1);
   });
+
+  it('starts and stops without onCreatedNavigationTarget (Safari)', () => {
+    vi.stubGlobal('chrome', { tabs: { onCreated, onActivated, onRemoved }, webNavigation: {} });
+    const t = new MultiTabTracker(deps as unknown as MultiTabDeps);
+    expect(() => t.start()).not.toThrow();
+    expect(onCreated.addListener).toHaveBeenCalled();
+    expect(() => t.stop()).not.toThrow();
+  });
 });

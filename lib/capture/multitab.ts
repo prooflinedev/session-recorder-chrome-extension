@@ -11,6 +11,8 @@
  * them, so tracking can be toggled with the session lifecycle.
  */
 
+import { addListenerIfPresent, removeListenerIfPresent } from '@/lib/platform';
+
 export interface MultiTabDeps {
   isSessionTab: (tabId: number) => boolean;
   adopt: (tabId: number, openerTabId?: number, urlHint?: string) => Promise<void>;
@@ -79,7 +81,8 @@ export class MultiTabTracker {
     chrome.tabs.onCreated.addListener(this.onCreated);
     chrome.tabs.onActivated.addListener(this.onActivated);
     chrome.tabs.onRemoved.addListener(this.onRemoved);
-    chrome.webNavigation.onCreatedNavigationTarget.addListener(this.onCreatedNavTarget);
+    // Missing in Safari; new tabs are still seen through tabs.onCreated.
+    addListenerIfPresent(chrome.webNavigation?.onCreatedNavigationTarget, this.onCreatedNavTarget);
   }
 
   stop(): void {
@@ -88,6 +91,6 @@ export class MultiTabTracker {
     chrome.tabs.onCreated.removeListener(this.onCreated);
     chrome.tabs.onActivated.removeListener(this.onActivated);
     chrome.tabs.onRemoved.removeListener(this.onRemoved);
-    chrome.webNavigation.onCreatedNavigationTarget.removeListener(this.onCreatedNavTarget);
+    removeListenerIfPresent(chrome.webNavigation?.onCreatedNavigationTarget, this.onCreatedNavTarget);
   }
 }

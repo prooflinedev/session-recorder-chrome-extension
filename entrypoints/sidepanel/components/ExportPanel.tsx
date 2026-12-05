@@ -2,7 +2,7 @@
  * Export panel for a single session. Reads the session's events + assets
  * directly from IndexedDB, shows the four verbosity levels (L0..L3) with their
  * estimated token counts and a one-line "omits…" note, and on Download builds
- * the bundle, zips it, and hands the blob to `chrome.downloads`.
+ * the bundle, zips it, and saves the blob (`saveBlob` in lib/platform).
  *
  * Everything here runs against the full-fidelity data in IndexedDB, so a session
  * can be re-exported at any level after the fact.
@@ -23,6 +23,7 @@ import { buildReportHtml } from '@/lib/export/report-html';
 import { broadcast, onBroadcast, type TokenEstimate } from '@/lib/messaging';
 import type { VerbosityLevel } from '@/lib/session/types';
 import { fileToDataUrl, sessionFolderName } from '../store';
+import { saveBlob } from '@/lib/platform';
 
 interface ExportPanelProps {
   sessionId: string;
@@ -97,7 +98,6 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
     setBuilding(true);
     setBuildError(undefined);
     setPhase('Preparing…');
-    let url: string | undefined;
     try {
       const session = await getSession(sessionId);
       if (!session) throw new Error('Session not found.');
@@ -148,20 +148,13 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
       const bytes = await zipFiles(files, folder);
 
       setPhase('Downloading…');
-      const blob = new Blob([bytes], { type: 'application/zip' });
-      url = URL.createObjectURL(blob);
-      await chrome.downloads.download({ url, filename: `${folder}.zip` });
+      await saveBlob(new Blob([bytes], { type: 'application/zip' }), `${folder}.zip`);
       setPhase('Downloaded');
     } catch (err) {
       setBuildError(describe(err));
       setPhase('');
     } finally {
       setBuilding(false);
-      // Give the download a moment to start reading the blob before revoking.
-      if (url) {
-        const toRevoke = url;
-        setTimeout(() => URL.revokeObjectURL(toRevoke), 60_000);
-      }
     }
   };
 

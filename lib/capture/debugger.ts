@@ -9,6 +9,8 @@
  * work in plain async/await.
  */
 
+import type { CaptureSource } from './source';
+
 /** A CDP protocol event, routed to every registered handler. */
 export type CdpEventHandler = (
   tabId: number,
@@ -68,7 +70,7 @@ function toReadableError(rawMessage: string | undefined, tabId: number): Error {
   return new Error(`Debugger error on tab ${tabId}: ${raw}`);
 }
 
-export class DebuggerManager {
+export class DebuggerManager implements CaptureSource {
   private readonly attached = new Set<number>();
   private readonly eventHandlers: CdpEventHandler[] = [];
   private readonly detachHandlers: DetachHandler[] = [];

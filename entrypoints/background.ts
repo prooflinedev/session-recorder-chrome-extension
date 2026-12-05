@@ -63,7 +63,7 @@ import {
   storageEstimate,
   updateSession,
 } from '@/lib/storage';
-import { DebuggerManager } from '@/lib/capture/debugger';
+import { createCaptureSource, type CaptureSource } from '@/lib/capture/source';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
 import { ScreenshotScheduler } from '@/lib/capture/screenshots';
@@ -73,6 +73,13 @@ import { transcribe } from '@/lib/transcription';
 import type { TranscriptionConfig } from '@/lib/transcription/provider';
 import { estimateForLevels } from '@/lib/export/bundle';
 import { nameRecordedSession } from '@/lib/sharing/session-title';
+import {
+  addListenerIfPresent,
+  capabilities,
+  openRecorderUI,
+  removeListenerIfPresent,
+  restrictStorageToTrustedContexts,
+} from '@/lib/platform';
 
 // ----------------------------------------------------------------------------
 // Constants
@@ -211,14 +218,15 @@ class Orchestrator {
   private transTotal = 0;
 
   // --- capture modules ---
-  private readonly dbg: DebuggerManager;
+  /** Deep capture: chrome.debugger in Chrome (see lib/capture/source.ts). */
+  private readonly dbg: CaptureSource;
   private readonly network: NetworkCapturer;
   private readonly console: ConsoleCapturer;
   private readonly screenshots: ScreenshotScheduler;
   private readonly multitab: MultiTabTracker;
 
   constructor() {
-    this.dbg = new DebuggerManager();
+    this.dbg = createCaptureSource();
 
     this.network = new NetworkCapturer({
       send: (tabId, method, params) => this.dbg.send(tabId, method, params),
@@ -254,7 +262,7 @@ class Orchestrator {
   // --------------------------------------------------------------------------
 
   init(): void {
-    // CDP fan-out: one shared listener in DebuggerManager, routed here.
+    // CDP fan-out: one shared listener in the capture source, routed here.
     this.dbg.onEvent((tabId, method, params) => {
       if (method.startsWith('Network.')) {
         this.network.handle(tabId, method, params);
@@ -279,10 +287,9 @@ class Orchestrator {
       void this.persistSession();
     });
 
-    // Toolbar click opens the side panel for that tab.
+    // Toolbar click opens the recorder UI (side panel, or a window) for that tab.
     chrome.action.onClicked.addListener((tab) => {
-      if (tab.id === undefined) return;
-      void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+      void openRecorderUI(tab).catch(() => {});
     });
 
     // Service-worker lifecycle: recover a live session.
@@ -937,21 +944,20 @@ class Orchestrator {
   private registerNavListeners(): void {
     if (this.navRegistered) return;
     this.navRegistered = true;
-    chrome.webNavigation.onCommitted.addListener(this.onNavCommitted);
-    chrome.webNavigation.onHistoryStateUpdated.addListener(this.onHistoryStateUpdated);
-    chrome.webNavigation.onReferenceFragmentUpdated.addListener(
-      this.onReferenceFragmentUpdated,
-    );
+    // Safari has onCommitted only; addListener on a missing event would throw.
+    const nav = chrome.webNavigation;
+    addListenerIfPresent(nav?.onCommitted, this.onNavCommitted);
+    addListenerIfPresent(nav?.onHistoryStateUpdated, this.onHistoryStateUpdated);
+    addListenerIfPresent(nav?.onReferenceFragmentUpdated, this.onReferenceFragmentUpdated);
   }
 
   private unregisterNavListeners(): void {
     if (!this.navRegistered) return;
     this.navRegistered = false;
-    chrome.webNavigation.onCommitted.removeListener(this.onNavCommitted);
-    chrome.webNavigation.onHistoryStateUpdated.removeListener(this.onHistoryStateUpdated);
-    chrome.webNavigation.onReferenceFragmentUpdated.removeListener(
-      this.onReferenceFragmentUpdated,
-    );
+    const nav = chrome.webNavigation;
+    removeListenerIfPresent(nav?.onCommitted, this.onNavCommitted);
+    removeListenerIfPresent(nav?.onHistoryStateUpdated, this.onHistoryStateUpdated);
+    removeListenerIfPresent(nav?.onReferenceFragmentUpdated, this.onReferenceFragmentUpdated);
   }
 
   // --------------------------------------------------------------------------
@@ -1672,7 +1678,7 @@ class Orchestrator {
   private getTabStreamId(tabId: number): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       const tabCapture = chrome.tabCapture;
-      if (!tabCapture || typeof tabCapture.getMediaStreamId !== 'function') {
+      if (!capabilities.tabCapture()) {
         reject(new Error('Tab capture is not available in this browser.'));
         return;
       }
@@ -1775,6 +1781,9 @@ class Orchestrator {
 
   private async ensureOffscreen(): Promise<void> {
     if (this.offscreenCreating) return this.offscreenCreating;
+    if (!capabilities.offscreen()) {
+      throw new Error('Microphone and video recording are not available in this browser yet.');
+    }
     if (await this.hasOffscreen()) return;
     this.offscreenCreating = chrome.offscreen
       .createDocument({
@@ -1790,7 +1799,9 @@ class Orchestrator {
   }
 
   private async closeOffscreen(): Promise<void> {
-    if (await this.hasOffscreen()) await chrome.offscreen.closeDocument();
+    if (capabilities.offscreen() && (await this.hasOffscreen())) {
+      await chrome.offscreen.closeDocument();
+    }
   }
 
   private async hasOffscreen(): Promise<boolean> {
@@ -2201,7 +2212,7 @@ class Orchestrator {
 // ----------------------------------------------------------------------------
 
 export default defineBackground(() => {
-  void chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  void restrictStorageToTrustedContexts().catch(() => {});
   const orchestrator = new Orchestrator();
   orchestrator.init();
   // Test hook for the E2E suite (service-worker global only; not web-exposed).

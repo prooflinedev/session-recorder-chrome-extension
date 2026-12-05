@@ -1,0 +1,136 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  addListenerIfPresent,
+  capabilities,
+  openRecorderUI,
+  removeListenerIfPresent,
+  restrictStorageToTrustedContexts,
+  saveBlob,
+} from './index';
+
+/** Roughly what Safari 27 exposes (measured in the Phase 0 spike). */
+function safariLike() {
+  return {
+    runtime: { getURL: (p: string) => `safari-web-extension://id/${p}` },
+    storage: { local: { get: vi.fn(), set: vi.fn() } },
+    tabs: {},
+    windows: { create: vi.fn(async () => ({ id: 9 })) },
+    webNavigation: { onCommitted: { addListener: vi.fn(), removeListener: vi.fn() } },
+  };
+}
+
+function chromeLike() {
+  return {
+    ...safariLike(),
+    debugger: { attach: vi.fn() },
+    sidePanel: { open: vi.fn(async () => {}) },
+    offscreen: { createDocument: vi.fn() },
+    tabCapture: { getMediaStreamId: vi.fn() },
+    downloads: { download: vi.fn(async () => 1) },
+    storage: { local: { get: vi.fn(), set: vi.fn(), setAccessLevel: vi.fn(async () => {}) } },
+  };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  URL.createObjectURL = vi.fn(() => 'blob:test');
+  URL.revokeObjectURL = vi.fn();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('capabilities', () => {
+  it('reports every Chrome-only API in Chrome', () => {
+    vi.stubGlobal('chrome', chromeLike());
+    expect(Object.values(capabilities).map((c) => c())).toEqual([true, true, true, true, true, true]);
+  });
+
+  it('reports none of them in Safari', () => {
+    vi.stubGlobal('chrome', safariLike());
+    expect(Object.values(capabilities).map((c) => c())).toEqual([false, false, false, false, false, false]);
+  });
+});
+
+describe('restrictStorageToTrustedContexts', () => {
+  it('sets the access level where supported', async () => {
+    const c = chromeLike();
+    vi.stubGlobal('chrome', c);
+    await expect(restrictStorageToTrustedContexts()).resolves.toBe(true);
+    expect(c.storage.local.setAccessLevel).toHaveBeenCalledWith({ accessLevel: 'TRUSTED_CONTEXTS' });
+  });
+
+  it('is a no-op where unsupported', async () => {
+    vi.stubGlobal('chrome', safariLike());
+    await expect(restrictStorageToTrustedContexts()).resolves.toBe(false);
+  });
+});
+
+describe('saveBlob', () => {
+  it('uses the downloads API in Chrome and revokes the URL later', async () => {
+    const c = chromeLike();
+    vi.stubGlobal('chrome', c);
+    await saveBlob(new Blob(['x']), 'a.zip');
+    expect(c.downloads.download).toHaveBeenCalledWith({ url: 'blob:test', filename: 'a.zip' });
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(60_000);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:test');
+  });
+
+  it('clicks a temporary download link without the downloads API', async () => {
+    vi.stubGlobal('chrome', safariLike());
+    const clicked: HTMLAnchorElement[] = [];
+    const spy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push(this);
+    });
+    await saveBlob(new Blob(['x']), 'b.zip');
+    expect(clicked).toHaveLength(1);
+    expect(clicked[0]?.download).toBe('b.zip');
+    expect(clicked[0]?.href).toBe('blob:test');
+    expect(document.querySelector('a[download]')).toBeNull();
+    spy.mockRestore();
+  });
+});
+
+describe('listeners on events that may be missing', () => {
+  it('adds and removes when the event exists, and skips when it does not', () => {
+    const ev = { addListener: vi.fn(), removeListener: vi.fn() };
+    const fn = () => {};
+    expect(addListenerIfPresent(ev, fn)).toBe(true);
+    removeListenerIfPresent(ev, fn);
+    expect(ev.addListener).toHaveBeenCalledWith(fn);
+    expect(ev.removeListener).toHaveBeenCalledWith(fn);
+    expect(addListenerIfPresent(undefined, fn)).toBe(false);
+    expect(() => removeListenerIfPresent(undefined, fn)).not.toThrow();
+  });
+});
+
+describe('openRecorderUI', () => {
+  it('opens the side panel in Chrome', async () => {
+    const c = chromeLike();
+    vi.stubGlobal('chrome', c);
+    await openRecorderUI({ id: 5, windowId: 1 });
+    expect(c.sidePanel.open).toHaveBeenCalledWith({ tabId: 5 });
+    expect(c.windows.create).not.toHaveBeenCalled();
+  });
+
+  it('opens the recorder page in a window for that tab elsewhere', async () => {
+    const c = safariLike();
+    vi.stubGlobal('chrome', c);
+    await openRecorderUI({ id: 5, windowId: 1 });
+    expect(c.windows.create).toHaveBeenCalledWith(expect.objectContaining({
+      url: 'safari-web-extension://id/sidepanel.html?tabId=5',
+      type: 'popup',
+    }));
+  });
+
+  it('does nothing without a tab id', async () => {
+    const c = safariLike();
+    vi.stubGlobal('chrome', c);
+    await openRecorderUI({});
+    expect(c.windows.create).not.toHaveBeenCalled();
+  });
+});
