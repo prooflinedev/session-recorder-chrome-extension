@@ -178,6 +178,14 @@ button {
   margin: 0;
 }
 
+.site-access__steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .site-access__actions {
   display: flex;
   gap: 8px;

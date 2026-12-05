@@ -49,6 +49,10 @@ targets:
         LSApplicationCategoryType: public.app-category.developer-tools
         NSHumanReadableCopyright: "© 2026 Proofline"
         SRExtensionBundleID: $(SR_BUNDLE_ID).extension
+        # The extension opens Safari's settings through the app (site access).
+        CFBundleURLTypes:
+          - CFBundleURLName: $(SR_BUNDLE_ID)
+            CFBundleURLSchemes: [sessionrecorder]
     entitlements:
       path: build/gen/App.entitlements
       properties:

@@ -4,14 +4,14 @@
  * Chrome-only permissions and keys, a description over 112 characters, and a
  * missing page hook. Run after `pnpm build:safari`, or pass --build.
  */
-import { execFileSync } from 'node:child_process';
+import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const dir = path.join(root, '.output/safari-mv3');
-if (process.argv.includes('--build')) execFileSync('pnpm', ['build:safari'], { cwd: root, stdio: 'inherit' });
+if (process.argv.includes('--build')) execSync(`${process.env.PNPM || 'pnpm'} build:safari`, { cwd: root, stdio: 'inherit' });
 
 const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
 const problems = [];

@@ -140,6 +140,22 @@ async function openRecorderWindow(tab: { id: number; windowId?: number }): Promi
   if (win?.id !== undefined) await chrome.storage.session.set({ [RECORDER_WINDOW_KEY]: win.id }).catch(() => {});
 }
 
+/**
+ * Safari: open Safari's settings at this extension, through the app that
+ * carries it (native message -> the app's sessionrecorder:// link). Resolves
+ * whether the app said it opened them.
+ */
+export async function openSafariExtensionSettings(): Promise<boolean> {
+  try {
+    const reply = (await chrome.runtime.sendNativeMessage('sh.proofline.session-recorder', { type: 'open-settings' })) as
+      | { opened?: boolean }
+      | undefined;
+    return reply?.opened === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a recorder window is open (Safari). */
 export async function recorderWindowOpen(): Promise<boolean> {
   const stored = (await chrome.storage.session.get(RECORDER_WINDOW_KEY).catch(() => ({}))) as Record<string, unknown>;

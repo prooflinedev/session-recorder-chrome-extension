@@ -17,7 +17,9 @@ const CHROME_PERMISSIONS = [
   'alarms',
 ];
 const CHROME_ONLY = new Set(['sidePanel', 'debugger', 'offscreen', 'tabCapture', 'downloads']);
-const SAFARI_PERMISSIONS = CHROME_PERMISSIONS.filter((p) => !CHROME_ONLY.has(p));
+// nativeMessaging: the recorder asks the macOS app to open Safari's settings
+// for website access (Safari shows no prompt for it).
+const SAFARI_PERMISSIONS = [...CHROME_PERMISSIONS.filter((p) => !CHROME_ONLY.has(p)), 'nativeMessaging'];
 
 export default defineConfig({
   modules: ['@wxt-dev/module-react'],

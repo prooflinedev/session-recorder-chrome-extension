@@ -1,5 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { addListenerIfPresent, capabilities, recorderTargetTabId, removeListenerIfPresent } from '@/lib/platform';
+import {
+  addListenerIfPresent,
+  capabilities,
+  openSafariExtensionSettings,
+  recorderTargetTabId,
+  removeListenerIfPresent,
+} from '@/lib/platform';
 
 const ALL_SITES: chrome.permissions.Permissions = { origins: ['<all_urls>'] };
 /** storage.local: the user chose to allow sites one at a time. */
@@ -27,6 +33,8 @@ export function SiteAccess(): React.JSX.Element | null {
   // Chrome users may restrict site access on purpose; leave that to Chrome.
   const relevant = !capabilities.sidePanel();
   const [granted, setGranted] = useState<boolean | undefined>(undefined);
+  const [help, setHelp] = useState(false);
+  const [settingsFailed, setSettingsFailed] = useState(false);
 
   useEffect(() => {
     if (!relevant) return;
@@ -61,12 +69,22 @@ export function SiteAccess(): React.JSX.Element | null {
 
   if (granted !== false) return null;
 
-  // permissions.request must run directly in the click: Safari ignores it after an await.
+  // permissions.request must run directly in the click: Safari ignores it after
+  // an await. Safari shows no prompt for access the manifest already requires,
+  // so when nothing was granted, show where to allow it instead.
   const allow = () => {
     void chrome.permissions
       .request(ALL_SITES)
-      .then((ok) => setGranted(ok))
-      .catch(() => {});
+      .catch(() => false)
+      .then(async () => {
+        const ok = (await chrome.permissions.contains(ALL_SITES).catch(() => false)) || (await targetAllowed());
+        setGranted(ok);
+        if (!ok) setHelp(true);
+      });
+  };
+
+  const openSettings = () => {
+    void openSafariExtensionSettings().then((opened) => setSettingsFailed(!opened));
   };
 
   const dismiss = () => {
@@ -74,11 +92,32 @@ export function SiteAccess(): React.JSX.Element | null {
     void chrome.storage.local.set({ [DISMISSED_KEY]: true }).catch(() => {});
   };
 
+  if (help) {
+    return (
+      <div className="site-access" role="status">
+        <p>Safari asks you to allow website access in its settings:</p>
+        <ol className="site-access__steps">
+          <li>Open Safari Settings, then Extensions, and select Session Recorder.</li>
+          <li>Click <b>Edit Websites…</b></li>
+          <li>Set <b>Other Websites</b> (or <b>All Websites</b>) to <b>Allow</b>.</li>
+        </ol>
+        {settingsFailed && <p>Couldn't open Safari Settings. Open it from the Safari menu.</p>}
+        <div className="site-access__actions">
+          <button type="button" className="btn" onClick={openSettings}>
+            Open Safari Settings
+          </button>
+          <button type="button" className="btn btn--ghost" onClick={dismiss}>
+            Not now
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="site-access" role="status">
       <p>
-        Allow Session Recorder on websites so it can record the pages you test. You can also allow
-        single sites from the toolbar button.
+        Allow Session Recorder on websites so it can record the pages you test.
       </p>
       <div className="site-access__actions">
         <button type="button" className="btn" onClick={allow}>

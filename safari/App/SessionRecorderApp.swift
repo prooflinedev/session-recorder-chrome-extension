@@ -11,7 +11,10 @@ struct SessionRecorderApp: App {
     WindowGroup {
       SetupView()
         .frame(minWidth: 520, idealWidth: 560, minHeight: 520)
+        // One window: links from the extension reuse it.
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
     }
+    .handlesExternalEvents(matching: ["*"])
     .windowResizability(.contentSize)
   }
 }
@@ -108,6 +111,10 @@ struct SetupView: View {
     }
     .padding(24)
     .onAppear { model.refresh() }
+    // sessionrecorder://safari-settings, from the extension's site-access banner.
+    .onOpenURL { url in
+      if url.host == "safari-settings" { model.openSafariSettings() }
+    }
     .task { await model.checkForUpdate() }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       model.refresh()
