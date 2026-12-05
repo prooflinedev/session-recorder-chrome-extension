@@ -23,6 +23,15 @@ export type {
   TranscriptionResult,
 } from './provider';
 
+/**
+ * The audio host that decodes for managed transcription, where several can be
+ * open (Safari: the recorder window and share pages). Undefined: any host.
+ */
+let decodeHostId: string | undefined;
+export function setDecodeHost(id: string | undefined): void {
+  decodeHostId = id;
+}
+
 const openai = new OpenAiCompatibleProvider();
 const deepgram = new DeepgramProvider();
 const elevenlabs = new ElevenLabsProvider();
@@ -64,6 +73,7 @@ export async function transcribe(
     const decoded = (await chrome.runtime.sendMessage({
       kind: 'audio/decode-pcm',
       [OFFSCREEN_MARKER]: true,
+      ...(decodeHostId ? { hostId: decodeHostId } : {}),
       dataUrl: `data:${audio.type || 'audio/webm'};base64,${btoa(binary)}`,
     })) as { pcmBase64?: string; error?: string };
     if (!decoded?.pcmBase64)

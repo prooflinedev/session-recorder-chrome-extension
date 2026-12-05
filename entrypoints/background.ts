@@ -73,7 +73,7 @@ import { ConsoleCapturer } from '@/lib/capture/console';
 import { ScreenshotScheduler } from '@/lib/capture/screenshots';
 import { MultiTabTracker } from '@/lib/capture/multitab';
 import { newId } from '@/lib/util/ids';
-import { transcribe } from '@/lib/transcription';
+import { setDecodeHost, transcribe } from '@/lib/transcription';
 import type { TranscriptionConfig } from '@/lib/transcription/provider';
 import { estimateForLevels } from '@/lib/export/bundle';
 import { nameRecordedSession } from '@/lib/sharing/session-title';
@@ -222,6 +222,9 @@ class Orchestrator {
 
   /** Resume came while the markup editor was open (see annotation exit). */
   private resumedDuringMarkup = false;
+
+  /** Until then, managed transcription finds no Safari decode host without waiting. */
+  private noDecodeHostUntil = 0;
 
   /** Session started by the real-Safari check (check builds only). */
   private checkSessionId: string | undefined;
@@ -1920,10 +1923,15 @@ class Orchestrator {
     if (!capabilities.offscreen()) {
       if (await this.hasOffscreen(need)) return;
       if (need === 'decode') {
-        // Stop opens the share page; give its host a moment to load.
-        for (let i = 0; i < 10; i++) {
-          await new Promise((r) => setTimeout(r, 500));
-          if (await this.hasOffscreen(need)) return;
+        // Stop opens the share page; give its host a moment to load, once.
+        // After a wait that found none, later segments fail at once for a
+        // minute instead of each waiting again.
+        if (Date.now() >= this.noDecodeHostUntil) {
+          for (let i = 0; i < 10; i++) {
+            await new Promise((r) => setTimeout(r, 500));
+            if (await this.hasOffscreen(need)) return;
+          }
+          this.noDecodeHostUntil = Date.now() + 60_000;
         }
         throw new Error('Open the Session Recorder window or the report page to transcribe this narration.');
       }
@@ -1955,7 +1963,13 @@ class Orchestrator {
         chrome.runtime.sendMessage({ kind: 'offscreen/ping', need, [OFFSCREEN_MARKER]: true }).catch(() => undefined),
         new Promise<undefined>((r) => setTimeout(() => r(undefined), 1000)),
       ]);
-      return (reply as { ok?: boolean } | undefined)?.ok === true;
+      const r = reply as { ok?: boolean; hostId?: string } | undefined;
+      if (need === 'decode' && r?.ok) {
+        // Decode requests go to this host only, not every open share page.
+        setDecodeHost(r.hostId);
+        this.noDecodeHostUntil = 0;
+      }
+      return r?.ok === true;
     }
     try {
       const contexts = await chrome.runtime.getContexts({

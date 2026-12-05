@@ -60,7 +60,10 @@ function onStreamLost(): void {
   if (streamLost) return;
   streamLost = true;
   announceStreamEnd = true;
-  if (state === 'recording' && recorder?.state === 'recording') {
+  // With transcripts in the current file, save it now so it stays with them.
+  // Without any, keep recording into it: once the background knows the stream
+  // ended, the whole file is saved as a batch segment and transcribed.
+  if (state === 'recording' && recorder?.state === 'recording' && finalsInSegment > 0) {
     stopReason = 'segment';
     recorder.stop();
   } else {
@@ -257,6 +260,9 @@ function stopLevelLoop(): void {
 }
 
 function teardown(): void {
+  // Pause bookkeeping belongs to this take only.
+  pauseStartedAt = undefined;
+  streamGaps = [];
   if (segmentTimer !== null) {
     clearInterval(segmentTimer);
     segmentTimer = null;
@@ -636,6 +642,8 @@ async function handleStopControl(): Promise<void> {
  * a second microphone.
  */
 const DECODE_ONLY = new URLSearchParams(location.search).get('role') === 'decode';
+/** Lets the background address one host when several are open (Safari). */
+const HOST_ID = crypto.randomUUID();
 
 chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
   const msg = raw as { kind?: unknown; need?: unknown };
@@ -646,9 +654,11 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
     // The background checks that a host is there (Safari).
     case 'offscreen/ping':
       if (DECODE_ONLY && msg.need !== 'decode') return false;
-      sendResponse({ ok: true });
+      sendResponse({ ok: true, hostId: HOST_ID });
       return false;
     case 'audio/decode-pcm': {
+      const target = (raw as { hostId?: string }).hostId;
+      if (target && target !== HOST_ID) return false; // another host decodes it
       const dataUrl = (raw as { dataUrl: string }).dataUrl;
       void decodePcm16(dataUrl).then(pcmBase64 => sendResponse({ pcmBase64 })).catch(() => sendResponse({ error: 'Recorded audio could not be decoded.' }));
       return true;
