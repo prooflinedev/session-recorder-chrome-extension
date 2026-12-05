@@ -140,6 +140,19 @@ async function openRecorderWindow(tab: { id: number; windowId?: number }): Promi
   if (win?.id !== undefined) await chrome.storage.session.set({ [RECORDER_WINDOW_KEY]: win.id }).catch(() => {});
 }
 
+/** Whether a recorder window is open (Safari). */
+export async function recorderWindowOpen(): Promise<boolean> {
+  const stored = (await chrome.storage.session.get(RECORDER_WINDOW_KEY).catch(() => ({}))) as Record<string, unknown>;
+  const id = stored[RECORDER_WINDOW_KEY];
+  if (typeof id !== 'number') return false;
+  try {
+    await chrome.windows.get(id);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether `windowId` was the recorder window; forgets it if so. */
 export async function recorderWindowClosed(windowId: number): Promise<boolean> {
   const stored = (await chrome.storage.session.get(RECORDER_WINDOW_KEY).catch(() => ({}))) as Record<string, unknown>;

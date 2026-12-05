@@ -69,6 +69,11 @@ function onStreamLost(): void {
   } else {
     sendStreamEnded();
   }
+  // From here on this take is a batch recording: regular segments, split
+  // where a comment composer opens or closes, transcribed as they are saved.
+  stopStreaming();
+  narrationSegmentMs = window.top !== window ? MANAGED_SEGMENT_MS : SEGMENT_MS;
+  if (state !== 'idle') scheduleRotation();
 }
 
 function sendStreamEnded(): void {

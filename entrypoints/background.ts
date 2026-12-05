@@ -82,6 +82,7 @@ import {
   capabilities,
   openRecorderUI,
   recorderWindowClosed,
+  recorderWindowOpen,
   removeListenerIfPresent,
   restrictStorageToTrustedContexts,
 } from '@/lib/platform';
@@ -670,7 +671,7 @@ class Orchestrator {
     // restarts) may still be recording. If it exists, flush both recorders
     // unconditionally — video BEFORE mic, and only close the document after
     // both stop handshakes, so no in-flight segment is killed.
-    if (this.videoOn || this.micOn || (await this.hasOffscreen())) {
+    if (this.videoOn || this.micOn || (await this.mayHaveAudioHost())) {
       await this.sendToOffscreen({ kind: 'video/stop' });
       await this.sendToOffscreen({ kind: 'audio/stop' });
       this.videoOn = false;
@@ -756,7 +757,7 @@ class Orchestrator {
     // The offscreen doc may still be recording even when the flags are off
     // (rehydrate() resets them after a SW restart); pause/resume no-op when
     // the respective recorder is idle, so send unconditionally if it exists.
-    if (this.micOn || this.videoOn || (await this.hasOffscreen())) {
+    if (this.micOn || this.videoOn || (await this.mayHaveAudioHost())) {
       void this.sendToOffscreen({ kind: 'audio/pause' });
       void this.sendToOffscreen({ kind: 'video/pause' });
     }
@@ -1957,6 +1958,16 @@ class Orchestrator {
     }
   }
 
+  /**
+   * Pause and stop check for a recorder that may still run after a restart.
+   * In Safari it lives in the recorder window, so with that window closed
+   * there is nothing to ask (and no ping timeout to wait out).
+   */
+  private async mayHaveAudioHost(): Promise<boolean> {
+    if (!capabilities.offscreen() && !(await recorderWindowOpen())) return false;
+    return this.hasOffscreen();
+  }
+
   private async hasOffscreen(need: 'mic' | 'decode' = 'mic'): Promise<boolean> {
     if (!capabilities.offscreen()) {
       const reply = await Promise.race([
@@ -1964,6 +1975,7 @@ class Orchestrator {
         new Promise<undefined>((r) => setTimeout(() => r(undefined), 1000)),
       ]);
       const r = reply as { ok?: boolean; hostId?: string } | undefined;
+      if (need === 'decode' && !r?.ok) setDecodeHost(undefined);
       if (need === 'decode' && r?.ok) {
         // Decode requests go to this host only, not every open share page.
         setDecodeHost(r.hostId);

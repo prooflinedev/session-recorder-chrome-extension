@@ -5,6 +5,7 @@ import {
   capabilities,
   openRecorderUI,
   recorderTargetFromSearch,
+  recorderWindowOpen,
   removeListenerIfPresent,
   restrictStorageToTrustedContexts,
   saveBlob,
@@ -21,7 +22,11 @@ function safariLike() {
       session: { get: vi.fn(async () => ({ ...session })), set: vi.fn(async (v: object) => Object.assign(session, v)) },
     },
     tabs: {},
-    windows: { create: vi.fn(async () => ({ id: 9 })), update: vi.fn(async () => ({})) },
+    windows: {
+      create: vi.fn(async () => ({ id: 9 })),
+      update: vi.fn(async () => ({})),
+      get: vi.fn(async (id: number) => (id === 9 ? { id } : Promise.reject(new Error('No window')))),
+    },
     webNavigation: { onCommitted: { addListener: vi.fn(), removeListener: vi.fn() } },
   };
 }
@@ -160,6 +165,15 @@ describe('openRecorderUI', () => {
     await Promise.all([openRecorderUI({ id: 5, windowId: 1 }), openRecorderUI({ id: 5, windowId: 1 })]);
     expect(c.windows.create).toHaveBeenCalledTimes(1);
     expect(c.windows.update).toHaveBeenCalledWith(9, { focused: true });
+  });
+
+  it('knows whether the recorder window is open', async () => {
+    vi.stubGlobal('chrome', safariLike());
+    await expect(recorderWindowOpen()).resolves.toBe(false);
+    session.recorderWindow = 9;
+    await expect(recorderWindowOpen()).resolves.toBe(true);
+    session.recorderWindow = 12;
+    await expect(recorderWindowOpen()).resolves.toBe(false);
   });
 
   it('opens a new window when the stored one is gone', async () => {
