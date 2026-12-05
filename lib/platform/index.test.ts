@@ -4,18 +4,24 @@ import {
   addListenerIfPresent,
   capabilities,
   openRecorderUI,
+  recorderTargetFromSearch,
   removeListenerIfPresent,
   restrictStorageToTrustedContexts,
   saveBlob,
 } from './index';
 
+let session: Record<string, unknown> = {};
+
 /** Roughly what Safari 27 exposes (measured in the Phase 0 spike). */
 function safariLike() {
   return {
-    runtime: { getURL: (p: string) => `safari-web-extension://id/${p}` },
-    storage: { local: { get: vi.fn(), set: vi.fn() } },
+    runtime: { getURL: (p: string) => `safari-web-extension://id/${p}`, sendMessage: vi.fn(async () => undefined) },
+    storage: {
+      local: { get: vi.fn(), set: vi.fn() },
+      session: { get: vi.fn(async () => ({ ...session })), set: vi.fn(async (v: object) => Object.assign(session, v)) },
+    },
     tabs: {},
-    windows: { create: vi.fn(async () => ({ id: 9 })) },
+    windows: { create: vi.fn(async () => ({ id: 9 })), update: vi.fn(async () => ({})) },
     webNavigation: { onCommitted: { addListener: vi.fn(), removeListener: vi.fn() } },
   };
 }
@@ -28,11 +34,12 @@ function chromeLike() {
     offscreen: { createDocument: vi.fn() },
     tabCapture: { getMediaStreamId: vi.fn() },
     downloads: { download: vi.fn(async () => 1) },
-    storage: { local: { get: vi.fn(), set: vi.fn(), setAccessLevel: vi.fn(async () => {}) } },
+    storage: { local: { get: vi.fn(), set: vi.fn(), setAccessLevel: vi.fn(async () => {}) }, session: { get: vi.fn(), set: vi.fn() } },
   };
 }
 
 beforeEach(() => {
+  session = {};
   vi.useFakeTimers();
   URL.createObjectURL = vi.fn(() => 'blob:test');
   URL.revokeObjectURL = vi.fn();
@@ -132,5 +139,34 @@ describe('openRecorderUI', () => {
     vi.stubGlobal('chrome', c);
     await openRecorderUI({});
     expect(c.windows.create).not.toHaveBeenCalled();
+  });
+
+  it('focuses the open recorder window and points it at the new tab', async () => {
+    const c = safariLike();
+    vi.stubGlobal('chrome', c);
+    await openRecorderUI({ id: 5, windowId: 1 });
+    expect(session.recorderWindow).toBe(9);
+    await openRecorderUI({ id: 6, windowId: 1 });
+    expect(c.windows.create).toHaveBeenCalledTimes(1);
+    expect(c.windows.update).toHaveBeenCalledWith(9, { focused: true });
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'recorder/target', tabId: 6 }));
+  });
+
+  it('opens a new window when the stored one is gone', async () => {
+    const c = safariLike();
+    c.windows.update = vi.fn(async () => Promise.reject(new Error('No window with id: 9.')));
+    vi.stubGlobal('chrome', c);
+    session.recorderWindow = 9;
+    await openRecorderUI({ id: 5, windowId: 1 });
+    expect(c.windows.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('recorderTargetFromSearch', () => {
+  it('reads a tab id and ignores anything else', () => {
+    expect(recorderTargetFromSearch('?tabId=42')).toBe(42);
+    expect(recorderTargetFromSearch('')).toBeUndefined();
+    expect(recorderTargetFromSearch('?tabId=abc')).toBeUndefined();
+    expect(recorderTargetFromSearch('?tabId=-1')).toBeUndefined();
   });
 });

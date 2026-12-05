@@ -88,10 +88,15 @@ export function removeListenerIfPresent<F>(event: MaybeEvent<F>, fn: F): void {
 
 export const RECORDER_PAGE = 'sidepanel.html';
 const RECORDER_WINDOW = { width: 400, height: 760 };
+/** storage.session key: the recorder window, where there is no side panel. */
+const RECORDER_WINDOW_KEY = 'recorderWindow';
+/** Broadcast kind telling an open recorder window which tab to record. */
+export const RECORDER_TARGET_KIND = 'recorder/target';
 
 /**
  * Show the recorder UI for a tab: the side panel where the browser has one,
- * else the same page in a small window that is told which tab to record.
+ * else the same page in a small window that is told which tab to record. A
+ * second click focuses the open window and points it at the new tab.
  */
 export async function openRecorderUI(tab: { id?: number; windowId?: number }): Promise<void> {
   if (tab.id === undefined) return;
@@ -99,6 +104,82 @@ export async function openRecorderUI(tab: { id?: number; windowId?: number }): P
     await chrome.sidePanel.open({ tabId: tab.id });
     return;
   }
+  const stored = (await chrome.storage.session.get(RECORDER_WINDOW_KEY).catch(() => ({}))) as Record<string, unknown>;
+  const existing = stored[RECORDER_WINDOW_KEY] as number | undefined;
+  if (existing !== undefined && existing !== tab.windowId) {
+    try {
+      await chrome.windows.update(existing, { focused: true });
+      await chrome.runtime
+        // Marked as a broadcast (lib/messaging) so the background's own request
+        // handler ignores it; the recorder page's initRecorderTarget reads it.
+        .sendMessage({ kind: RECORDER_TARGET_KIND, tabId: tab.id, __sr_broadcast__: true })
+        .catch(() => {});
+      return;
+    } catch {
+      /* closed: open a new one */
+    }
+  }
   const url = chrome.runtime.getURL(`${RECORDER_PAGE}?tabId=${tab.id}`);
-  await chrome.windows.create({ url, type: 'popup', ...RECORDER_WINDOW });
+  const win = await chrome.windows.create({ url, type: 'popup', ...RECORDER_WINDOW });
+  if (win?.id !== undefined) await chrome.storage.session.set({ [RECORDER_WINDOW_KEY]: win.id }).catch(() => {});
+}
+
+// ----------------------------------------------------------------------------
+// Recorder page side: which tab to record, and where to open other pages.
+// ----------------------------------------------------------------------------
+
+let targetTabId: number | undefined;
+
+/** The tab the recorder window was opened for (`?tabId=`), if any. */
+export function recorderTargetFromSearch(search: string): number | undefined {
+  const raw = new URLSearchParams(search).get('tabId');
+  const n = raw === null ? NaN : Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : undefined;
+}
+
+/** In the recorder page: remember the target and follow retargeting. */
+export function initRecorderTarget(): void {
+  if (typeof location === 'undefined') return;
+  targetTabId = recorderTargetFromSearch(location.search);
+  if (targetTabId === undefined) return;
+  chrome.runtime.onMessage.addListener((msg: { kind?: string; tabId?: unknown }) => {
+    if (msg?.kind === RECORDER_TARGET_KIND && typeof msg.tabId === 'number') targetTabId = msg.tabId;
+    return false;
+  });
+}
+
+/**
+ * The tab Record applies to: the window's target where the recorder runs in a
+ * window, else the active tab next to the side panel.
+ */
+export async function resolveRecordTarget(): Promise<number | undefined> {
+  if (targetTabId !== undefined) {
+    try {
+      const tab = await chrome.tabs.get(targetTabId);
+      if (tab.id !== undefined) return tab.id;
+    } catch {
+      /* closed */
+    }
+    return undefined;
+  }
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tabs[0]?.id;
+}
+
+/**
+ * Open a page in a new tab. From the recorder window, put it in the recorded
+ * tab's browser window rather than the small recorder window.
+ */
+export async function openTab(url: string): Promise<chrome.tabs.Tab | undefined> {
+  if (targetTabId !== undefined) {
+    try {
+      const { windowId } = await chrome.tabs.get(targetTabId);
+      const tab = await chrome.tabs.create({ url, windowId });
+      await chrome.windows.update(windowId, { focused: true }).catch(() => {});
+      return tab;
+    } catch {
+      /* target gone: fall through */
+    }
+  }
+  return chrome.tabs.create({ url });
 }

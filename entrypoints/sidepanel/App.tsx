@@ -11,6 +11,7 @@ import { RecordingControls } from './components/RecordingControls';
 import { CaptureBar } from './components/CaptureBar';
 import { Timeline } from './components/Timeline';
 import { SessionList } from './components/SessionList';
+import { SiteAccess } from './components/SiteAccess';
 
 export function App(): React.JSX.Element {
   const {
@@ -42,6 +43,7 @@ export function App(): React.JSX.Element {
           </button>
         </div>
       )}
+      <SiteAccess />
       <main className="app__body">
         {!ready ? (
           <p className="app__loading">Loading…</p>

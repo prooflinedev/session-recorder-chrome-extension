@@ -160,6 +160,24 @@ button {
   background: rgba(0, 0, 0, 0.06);
 }
 
+.site-access {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 14px 0;
+  padding: 10px;
+  background: var(--accent-tint);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.site-access p {
+  margin: 0;
+}
+
 .app__body {
   flex: 1;
   min-height: 0;

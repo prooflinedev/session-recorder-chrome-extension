@@ -23,7 +23,7 @@ import { buildReportHtml } from '@/lib/export/report-html';
 import { broadcast, onBroadcast, type TokenEstimate } from '@/lib/messaging';
 import type { VerbosityLevel } from '@/lib/session/types';
 import { fileToDataUrl, sessionFolderName } from '../store';
-import { saveBlob } from '@/lib/platform';
+import { openTab, saveBlob } from '@/lib/platform';
 
 interface ExportPanelProps {
   sessionId: string;
@@ -240,7 +240,7 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
         </div>
       )}
       {buildError && <p className="export__error">{buildError}</p>}
-      <button type="button" className="btn export__share" onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL(`/share.html?session=${encodeURIComponent(sessionId)}&level=${level}`) })}>
+      <button type="button" className="btn export__share" onClick={() => void openTab(chrome.runtime.getURL(`/share.html?session=${encodeURIComponent(sessionId)}&level=${level}`))}>
         Share report & create issue
       </button>
     </div>
