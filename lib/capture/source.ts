@@ -5,11 +5,13 @@
  * (`Network.getResponseBody`, `Page.captureScreenshot`). In Chrome the source is
  * `chrome.debugger` (`DebuggerManager`). Browsers without it get another source
  * that speaks the same event shapes, so the capturers' assembly and redaction
- * logic is shared.
+ * logic is shared. Browsers without it (Safari) use `PageCaptureSource`, fed by
+ * a hook in the page's own JavaScript world.
  */
 
 import { capabilities } from '@/lib/platform';
 import { DebuggerManager, type CdpEventHandler, type DetachHandler } from './debugger';
+import { PageCaptureSource, type PageCaptureDeps } from './page-source';
 
 export type { CdpEventHandler, DetachHandler };
 
@@ -29,40 +31,8 @@ export interface CaptureSource {
   dispose(): void;
 }
 
-/**
- * The source for a browser with no deep-capture backend yet: every attach fails
- * with a readable reason, which the orchestrator records as degraded mode.
- */
-export class UnavailableCaptureSource implements CaptureSource {
-  constructor(private readonly reason: string) {}
-  attach(_tabId: number): Promise<void> {
-    return Promise.reject(new Error(this.reason));
-  }
-  detach(_tabId: number): Promise<void> {
-    return Promise.resolve();
-  }
-  isAttached(_tabId: number): boolean {
-    return false;
-  }
-  attachedTabs(): number[] {
-    return [];
-  }
-  send<T>(_tabId: number, _method: string, _params?: object): Promise<T> {
-    return Promise.reject(new Error(this.reason));
-  }
-  captureScreenshot(_tabId: number, _quality: number): Promise<{ data: string }> {
-    return Promise.reject(new Error(this.reason));
-  }
-  onEvent(_h: CdpEventHandler): void {}
-  onDetach(_h: DetachHandler): void {}
-  dispose(): void {}
-}
-
-export const NO_DEEP_CAPTURE_REASON =
-  'this browser has no debugger access for network and console capture';
-
-/** The deep-capture source for this browser. */
-export function createCaptureSource(): CaptureSource {
+/** The deep-capture source for this browser: the debugger, else the page hook. */
+export function createCaptureSource(pageDeps: PageCaptureDeps): CaptureSource {
   if (capabilities.debugger()) return new DebuggerManager();
-  return new UnavailableCaptureSource(NO_DEEP_CAPTURE_REASON);
+  return new PageCaptureSource(pageDeps);
 }

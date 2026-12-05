@@ -21,6 +21,7 @@ import type {
   VerbosityLevel,
 } from './session/types';
 import type { TranscriptionConfig } from './transcription/provider';
+import type { PageRecord } from './capture/page-protocol';
 
 /** Transcription config handed to the offscreen doc for live streaming. */
 export type StreamTranscriptionConfig = TranscriptionConfig;
@@ -43,6 +44,8 @@ export type RequestMessage =
   // --- capture (content -> bg) ---
   | { kind: 'capture/event'; event: RawEvent }
   | { kind: 'capture/fileBlob'; event: RawEvent; dataUrl: string }
+  // Main-world page hook records, relayed by the content script (Safari only).
+  | { kind: 'page/records'; records: PageRecord[] }
   // --- content handshake / annotation results (content -> bg) ---
   | { kind: 'content/hello' }
   | { kind: 'dictation/focus'; id: string; context: string }
@@ -140,6 +143,7 @@ export type ResponseFor = {
   'session/rename': { ok: boolean };
   'capture/event': { ok: boolean };
   'capture/fileBlob': { ok: boolean };
+  'page/records': { ok: boolean };
   'content/hello': { active: boolean; annotating: boolean; pointing: boolean; micOn: boolean };
   'dictation/focus': { ok: boolean; micOn: boolean };
   'dictation/blur': { ok: boolean };

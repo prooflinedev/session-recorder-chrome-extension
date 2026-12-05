@@ -1,0 +1,211 @@
+/**
+ * Deep capture from the main-world page hook, for browsers without
+ * `chrome.debugger` (Safari).
+ *
+ * Turns `PageRecord`s into the CDP-shaped events `NetworkCapturer` and
+ * `ConsoleCapturer` already parse, so their assembly, truncation and redaction
+ * logic is shared with Chrome. `Network.getResponseBody` is answered from the
+ * body the hook read. Screenshots come from `tabs.captureVisibleTab`, which only
+ * sees a tab while it is the active tab of its window.
+ */
+
+import type { PageCallFrame, PageRecord } from './page-protocol';
+import type { CaptureSource, CdpEventHandler, DetachHandler } from './source';
+
+/** Bodies kept for `Network.getResponseBody`, dropped once read or on detach. */
+const BODY_KEEP_MS = 60_000;
+/** Chrome allows two captureVisibleTab calls a second; stay under that everywhere. */
+const MIN_CAPTURE_GAP_MS = 550;
+const CAPTURE_TIMEOUT_MS = 5_000;
+
+export interface PageCaptureDeps {
+  /** Inject the hook into a tab already open when capture starts. */
+  injectHook: (tabId: number) => Promise<void>;
+  /** Register the hook for pages that load while capturing; undo when idle. */
+  setRegistered: (on: boolean) => Promise<void>;
+  /** Visible-tab JPEG as a data URL, for screenshots. */
+  captureVisibleTab: (tabId: number, quality: number) => Promise<string>;
+  /** Called for route records (`spa-route`) and window.open (`open`). */
+  onPageNavigation?: (tabId: number, rec: Extract<PageRecord, { k: 'route' | 'open' }>) => void;
+}
+
+const stackTrace = (frames: PageCallFrame[] | undefined) => (frames?.length ? { callFrames: frames } : undefined);
+
+export class PageCaptureSource implements CaptureSource {
+  private readonly attached = new Set<number>();
+  private readonly eventHandlers: CdpEventHandler[] = [];
+  private readonly detachHandlers: DetachHandler[] = [];
+  private readonly bodies = new Map<string, { body: string; at: number }>();
+  private captureChain: Promise<unknown> = Promise.resolve();
+  private lastCapture = 0;
+
+  constructor(private readonly deps: PageCaptureDeps) {}
+
+  async attach(tabId: number): Promise<void> {
+    if (this.attached.has(tabId)) return;
+    if (this.attached.size === 0) await this.deps.setRegistered(true);
+    this.attached.add(tabId);
+    // A failed injection (restricted page) still leaves later loads covered.
+    await this.deps.injectHook(tabId).catch(() => {});
+  }
+
+  async detach(tabId: number): Promise<void> {
+    if (!this.attached.delete(tabId)) return;
+    for (const key of [...this.bodies.keys()]) if (key.startsWith(`${tabId}:`)) this.bodies.delete(key);
+    if (this.attached.size === 0) await this.deps.setRegistered(false).catch(() => {});
+  }
+
+  isAttached(tabId: number): boolean {
+    return this.attached.has(tabId);
+  }
+
+  attachedTabs(): number[] {
+    return [...this.attached];
+  }
+
+  async send<T = Record<string, unknown>>(tabId: number, method: string, params?: object): Promise<T> {
+    if (method === 'Network.getResponseBody') {
+      const id = String((params as { requestId?: unknown } | undefined)?.requestId ?? '');
+      const key = `${tabId}:${id}`;
+      const hit = this.bodies.get(key);
+      this.bodies.delete(key);
+      if (!hit) throw new Error('No resource with given identifier found');
+      return { body: hit.body, base64Encoded: false } as T;
+    }
+    throw new Error(`${method} is not available without the debugger`);
+  }
+
+  captureScreenshot(tabId: number, quality: number): Promise<{ data: string }> {
+    const run = async (): Promise<{ data: string }> => {
+      const wait = this.lastCapture + MIN_CAPTURE_GAP_MS - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      this.lastCapture = Date.now();
+      const url = await Promise.race([
+        this.deps.captureVisibleTab(tabId, quality),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Screenshot timed out')), CAPTURE_TIMEOUT_MS)),
+      ]);
+      const comma = url.indexOf(',');
+      return { data: comma >= 0 ? url.slice(comma + 1) : url };
+    };
+    const next = this.captureChain.then(run, run);
+    this.captureChain = next.catch(() => {});
+    return next;
+  }
+
+  onEvent(h: CdpEventHandler): void {
+    this.eventHandlers.push(h);
+  }
+
+  onDetach(h: DetachHandler): void {
+    this.detachHandlers.push(h);
+  }
+
+  /** The tab closed or navigated somewhere the hook can't run. */
+  lost(tabId: number, reason: string): void {
+    if (!this.attached.has(tabId)) return;
+    void this.detach(tabId);
+    for (const h of this.detachHandlers) h(tabId, reason);
+  }
+
+  dispose(): void {
+    const tabs = [...this.attached];
+    this.attached.clear();
+    this.bodies.clear();
+    this.eventHandlers.length = 0;
+    this.detachHandlers.length = 0;
+    if (tabs.length) void this.deps.setRegistered(false).catch(() => {});
+  }
+
+  /** Records relayed from a tab's page hook. Ignored for tabs not attached. */
+  ingest(tabId: number, records: PageRecord[], frameId = 0): void {
+    if (!this.attached.has(tabId)) return;
+    this.pruneBodies();
+    for (const rec of records) {
+      try {
+        // Only the top frame's history is the tab's route.
+        if (rec.k === 'route' && frameId !== 0) continue;
+        this.translate(tabId, rec);
+      } catch {
+        /* one bad record must not drop the batch */
+      }
+    }
+  }
+
+  private fire(tabId: number, method: string, params: Record<string, unknown>): void {
+    for (const h of this.eventHandlers) h(tabId, method, params);
+  }
+
+  private pruneBodies(): void {
+    const cutoff = Date.now() - BODY_KEEP_MS;
+    for (const [k, v] of this.bodies) if (v.at < cutoff) this.bodies.delete(k);
+  }
+
+  private translate(tabId: number, rec: PageRecord): void {
+    const ts = (t: number) => t / 1000;
+    switch (rec.k) {
+      case 'req': {
+        const request: Record<string, unknown> = { method: rec.method, url: rec.url, headers: rec.headers };
+        if (rec.body !== undefined) request.postData = rec.body;
+        this.fire(tabId, 'Network.requestWillBeSent', {
+          requestId: rec.id,
+          request,
+          initiator: { type: 'script' },
+          type: rec.type,
+          wallTime: ts(rec.t),
+          timestamp: ts(rec.t),
+        });
+        return;
+      }
+      case 'res': {
+        this.fire(tabId, 'Network.responseReceived', {
+          requestId: rec.id,
+          hasExtraInfo: false,
+          response: { status: rec.status, statusText: rec.statusText, headers: rec.headers, mimeType: rec.mime },
+        });
+        if (rec.body !== undefined) this.bodies.set(`${tabId}:${rec.id}`, { body: rec.body, at: Date.now() });
+        this.fire(tabId, 'Network.loadingFinished', { requestId: rec.id, timestamp: ts(rec.t) });
+        return;
+      }
+      case 'fail':
+        this.fire(tabId, 'Network.loadingFailed', { requestId: rec.id, errorText: rec.error, timestamp: ts(rec.t) });
+        return;
+      case 'ws-open':
+        this.fire(tabId, 'Network.webSocketCreated', { requestId: rec.id, url: rec.url, initiator: { type: 'script' } });
+        return;
+      case 'ws-frame':
+        this.fire(tabId, rec.dir === 'sent' ? 'Network.webSocketFrameSent' : 'Network.webSocketFrameReceived', {
+          requestId: rec.id,
+          timestamp: ts(rec.t),
+          response: { opcode: rec.opcode, payloadData: rec.data },
+        });
+        return;
+      case 'ws-close':
+        this.fire(tabId, 'Network.webSocketClosed', { requestId: rec.id, timestamp: ts(rec.t) });
+        return;
+      case 'console':
+        this.fire(tabId, 'Runtime.consoleAPICalled', {
+          type: rec.level,
+          args: rec.args,
+          timestamp: rec.t,
+          ...(stackTrace(rec.stack) ? { stackTrace: stackTrace(rec.stack) } : {}),
+        });
+        return;
+      case 'exception':
+        this.fire(tabId, 'Runtime.exceptionThrown', {
+          timestamp: rec.t,
+          exceptionDetails: {
+            text: rec.message,
+            ...(rec.description
+              ? { exception: { type: 'object', subtype: 'error', description: rec.description } }
+              : {}),
+            ...(stackTrace(rec.stack) ? { stackTrace: stackTrace(rec.stack) } : {}),
+          },
+        });
+        return;
+      case 'route':
+      case 'open':
+        this.deps.onPageNavigation?.(tabId, rec);
+        return;
+    }
+  }
+}

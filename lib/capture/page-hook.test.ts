@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installPageHook, isTextMime, parseRawHeaders, parseStack, toRemoteObject, type PageHookHandle } from './page-hook';
+import type { PageRecord } from './page-protocol';
+import { chunkRecords, startPageRelay } from './page-relay';
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe('page hook helpers', () => {
+  it('parses Chrome and Safari stacks, 0-based, skipping the hook itself', () => {
+    const chrome = 'Error\n    at fetchItems (https://a.test/app.js:10:5)\n    at https://a.test/main.js:2:1\n    at x (chrome-extension://id/page-hook.js:1:1)';
+    expect(parseStack(chrome)).toEqual([
+      { functionName: 'fetchItems', url: 'https://a.test/app.js', lineNumber: 9, columnNumber: 4 },
+      { functionName: '', url: 'https://a.test/main.js', lineNumber: 1, columnNumber: 0 },
+    ]);
+    const safari = 'wrapped@safari-web-extension://id/page-hook.js:3:9\nload@https://a.test/app.js:7:12\n@https://a.test/app.js:1:1';
+    expect(parseStack(safari).map((f) => `${f.functionName}:${f.lineNumber}`)).toEqual(['load:6', ':0']);
+  });
+
+  it('knows which bodies are text', () => {
+    expect(['application/json', 'application/vnd.api+json', 'text/html', 'application/x-www-form-urlencoded'].every(isTextMime)).toBe(true);
+    expect(['text/event-stream', 'image/png', 'application/octet-stream', ''].some(isTextMime)).toBe(false);
+  });
+
+  it('describes console arguments as remote objects', () => {
+    const s = JSON.stringify;
+    expect(toRemoteObject('a', s)).toEqual({ type: 'string', value: 'a' });
+    expect(toRemoteObject(null, s)).toEqual({ type: 'object', subtype: 'null', value: null });
+    expect(toRemoteObject({ a: 1 }, s).description).toBe('{"a":1}');
+    expect(toRemoteObject(new TypeError('bad'), s).description).toContain('bad');
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(toRemoteObject(cyclic, s).description).toBe('[object Object]');
+  });
+
+  it('parses raw XHR headers', () => {
+    expect(parseRawHeaders('Content-Type: application/json\r\nX-Id: 1\r\n')).toEqual({ 'content-type': 'application/json', 'x-id': '1' });
+  });
+});
+
+describe('installPageHook', () => {
+  let records: PageRecord[];
+  let on: boolean;
+  let hook: PageHookHandle;
+  let realFetch: typeof window.fetch;
+  let stub: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    records = [];
+    on = true;
+    realFetch = window.fetch;
+    stub = vi.fn(async () =>
+      new Response('{"ok":true}', { status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' } }),
+    );
+    window.fetch = stub as unknown as typeof window.fetch;
+    hook = installPageHook(window as Window & typeof globalThis, (r) => records.push(r), () => on);
+  });
+
+  afterEach(() => {
+    hook.uninstall();
+    window.fetch = realFetch;
+  });
+
+  it('reports a fetch with request and response bodies, returning the real response', async () => {
+    const res = await window.fetch('/api/items?x=1', { method: 'post', body: '{"a":1}', headers: { 'X-Test': 'y' } });
+    expect(await res.json()).toEqual({ ok: true });
+    await tick();
+    await tick();
+    const [req, out] = records;
+    expect(req).toMatchObject({ k: 'req', type: 'Fetch', method: 'POST', url: 'http://localhost:3000/api/items?x=1', headers: { 'x-test': 'y' }, body: '{"a":1}' });
+    expect(out).toMatchObject({ k: 'res', id: (req as { id: string }).id, status: 200, mime: 'application/json', body: '{"ok":true}' });
+  });
+
+  it('reports a failed fetch and still rejects for the page', async () => {
+    stub.mockRejectedValueOnce(new TypeError('Load failed'));
+    await expect(window.fetch('https://down.test/')).rejects.toThrow('Load failed');
+    await tick();
+    expect(records.map((r) => r.k)).toEqual(['req', 'fail']);
+  });
+
+  it('reports console calls and history changes, and nothing while off', () => {
+    const spy = vi.spyOn(console, 'log');
+    console.warn('careful', { n: 1 });
+    history.pushState({}, '', '/next');
+    on = false;
+    console.warn('quiet');
+    history.pushState({}, '', '/later');
+    expect(records.map((r) => r.k)).toEqual(['console', 'route']);
+    expect(records[0]).toMatchObject({ level: 'warning', args: [{ type: 'string', value: 'careful' }, { type: 'object', description: '{"n":1}' }] });
+    expect(records[1]).toMatchObject({ method: 'pushState', url: 'http://localhost:3000/next' });
+    spy.mockRestore();
+  });
+
+  it('reports uncaught errors and unhandled rejections', () => {
+    window.dispatchEvent(new ErrorEvent('error', { message: 'Uncaught Error: boom', error: new Error('boom'), filename: 'https://a.test/app.js', lineno: 3, colno: 4 }));
+    const ev = new Event('unhandledrejection') as Event & { reason: unknown };
+    ev.reason = 'nope';
+    window.dispatchEvent(ev);
+    expect(records).toMatchObject([
+      { k: 'exception', origin: 'error', message: 'Uncaught Error: boom' },
+      { k: 'exception', origin: 'rejection', message: 'Uncaught (in promise) nope' },
+    ]);
+  });
+
+  it('reports links that open a new tab', () => {
+    const a = document.createElement('a');
+    a.href = 'https://b.test/doc';
+    a.target = '_blank';
+    a.addEventListener('click', (e) => e.preventDefault());
+    document.body.append(a);
+    a.click();
+    a.remove();
+    expect(records).toMatchObject([{ k: 'open', url: 'https://b.test/doc' }]);
+  });
+
+  it('restores the page built-ins on uninstall', () => {
+    hook.uninstall();
+    expect(window.fetch).toBe(stub);
+    expect(String(history.pushState)).not.toContain('send(');
+  });
+});
+
+describe('page relay', () => {
+  it('splits records into batches under the cap', () => {
+    const rec = (n: number): PageRecord => ({ k: 'console', t: n, level: 'log', args: [{ type: 'string', value: 'x'.repeat(100) }] });
+    const batches = chunkRecords([rec(1), rec(2), rec(3)], 400);
+    expect(batches.map((b) => b.length)).toEqual([2, 1]);
+  });
+
+  it('hands records from the hook to the background after the handshake, and switches the hook off', () => {
+    const forwarded: PageRecord[][] = [];
+    const controls: unknown[] = [];
+    document.addEventListener('__sr_page_control', (e) => controls.push(JSON.parse(String((e as CustomEvent).detail))));
+    const relay = startPageRelay(document, (r) => forwarded.push(r));
+    expect(controls).toEqual([{ ready: true }]);
+    document.dispatchEvent(new CustomEvent('__sr_page_hello'));
+    expect(controls).toEqual([{ ready: true }, { ready: true }]);
+    document.dispatchEvent(new CustomEvent('__sr_page_records', { detail: JSON.stringify([{ k: 'open', t: 1, url: 'https://x.test/' }]) }));
+    document.dispatchEvent(new CustomEvent('__sr_page_records', { detail: 'not json' }));
+    expect(forwarded).toEqual([[{ k: 'open', t: 1, url: 'https://x.test/' }]]);
+    relay.setOn(false);
+    expect(controls.at(-1)).toEqual({ on: false });
+  });
+});

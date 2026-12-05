@@ -4,7 +4,8 @@
  * Dormant by default. On activation it attaches capture-phase DOM listeners and
  * forwards user interactions (click / input / scroll / key) to the background as
  * `capture/event` messages. Navigation and SPA routing are captured in the
- * background via chrome.webNavigation, NOT here. All posts are fire-and-forget;
+ * background via chrome.webNavigation (or, in Safari, the page hook whose
+ * records this script relays), NOT here. All posts are fire-and-forget;
  * this script never throws into page code.
  */
 
@@ -13,6 +14,7 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descriptor';
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
+import { startPageRelay } from '@/lib/capture/page-relay';
 import type {
   EventPayloadMap,
   EventType,
@@ -56,6 +58,11 @@ export default defineContentScript({
     w.__srInteractions = true;
 
     let active = false;
+    // Safari: forwards the main-world page hook's network/console records.
+    // Inert in Chrome, where no hook runs.
+    const pageRelay = startPageRelay(document, (records) => {
+      void sendMessage({ kind: 'page/records', records }).catch(() => {});
+    });
     // Annotation owns input while the markup editor (`annotating`) or the
     // comment overlay (`pointing`) is open: no page event is captured and no
     // capture timer starts, so nothing fires after the annotation closes.
@@ -406,6 +413,7 @@ export default defineContentScript({
       if (next) setSuspended(false, pointing);
       if (next === active) return;
       active = next;
+      pageRelay.setOn(active);
       if (active) attach();
       else detach();
     }

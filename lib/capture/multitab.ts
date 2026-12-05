@@ -29,9 +29,22 @@ export class MultiTabTracker {
   // only runs after its first await — so dedupe synchronously here.
   private readonly pendingAdopt = new Set<number>();
 
+  /**
+   * A session page just opened a tab (Safari's page hook saw window.open or a
+   * _blank link). Safari reports neither openerTabId nor the URL in
+   * tabs.onCreated, so the next new tab within the window is that one.
+   */
+  private expected: { openerTabId: number; url: string; until: number } | undefined;
+
   // Bound listener refs, kept so stop() can remove the exact same functions.
   private readonly onCreated = (tab: chrome.tabs.Tab): void => {
     const { id, openerTabId } = tab;
+    const expected = this.expected;
+    if (id !== undefined && openerTabId === undefined && expected && Date.now() <= expected.until) {
+      this.expected = undefined;
+      this.requestAdopt(id, expected.openerTabId, tab.pendingUrl ?? tab.url ?? expected.url);
+      return;
+    }
     if (id === undefined || openerTabId === undefined) return;
     if (this.deps.isSessionTab(openerTabId)) {
       this.requestAdopt(id, openerTabId, tab.pendingUrl);
@@ -75,6 +88,11 @@ export class MultiTabTracker {
       .finally(() => this.pendingAdopt.delete(tabId));
   }
 
+  /** Adopt the next tab created without an opener within `windowMs`. */
+  expectOpenedTab(openerTabId: number, url: string, windowMs = 3000): void {
+    this.expected = { openerTabId, url, until: Date.now() + windowMs };
+  }
+
   start(): void {
     if (this.started) return;
     this.started = true;
@@ -88,6 +106,7 @@ export class MultiTabTracker {
   stop(): void {
     if (!this.started) return;
     this.started = false;
+    this.expected = undefined;
     chrome.tabs.onCreated.removeListener(this.onCreated);
     chrome.tabs.onActivated.removeListener(this.onActivated);
     chrome.tabs.onRemoved.removeListener(this.onRemoved);

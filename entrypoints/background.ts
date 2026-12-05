@@ -64,6 +64,8 @@ import {
   updateSession,
 } from '@/lib/storage';
 import { createCaptureSource, type CaptureSource } from '@/lib/capture/source';
+import { PageCaptureSource } from '@/lib/capture/page-source';
+import type { PageRecord } from '@/lib/capture/page-protocol';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
 import { ScreenshotScheduler } from '@/lib/capture/screenshots';
@@ -88,6 +90,14 @@ import {
 const HEARTBEAT_ALARM = 'sr-heartbeat';
 const OFFSCREEN_PATH = 'offscreen.html';
 const MIC_PERMISSION_PATH = 'mic-permission.html';
+/** Main-world page hook (browsers without chrome.debugger; lib/capture/page-source). */
+const PAGE_HOOK_FILE = 'page-hook.js';
+const PAGE_HOOK_SCRIPT_ID = 'sr-page-hook';
+/** Shown in every report recorded through the page hook, so readers know its limits. */
+const PAGE_CAPTURE_NOTE =
+  'Network and console were captured from inside the page (this browser has no debugger access): ' +
+  'fetch, XHR and WebSocket traffic only, response headers limited to what the server exposes to the page, ' +
+  'no redirect hops, and no capture in workers or in frames without their own address.';
 
 /**
  * Event types still accepted while paused: the user's explicit signals, plus
@@ -226,7 +236,12 @@ class Orchestrator {
   private readonly multitab: MultiTabTracker;
 
   constructor() {
-    this.dbg = createCaptureSource();
+    this.dbg = createCaptureSource({
+      injectHook: (tabId) => this.injectPageHook(tabId),
+      setRegistered: (on) => this.setPageHookRegistered(on),
+      captureVisibleTab: (tabId, quality) => this.captureVisible(tabId, quality),
+      onPageNavigation: (tabId, rec) => this.onPageNavigation(tabId, rec),
+    });
 
     this.network = new NetworkCapturer({
       send: (tabId, method, params) => this.dbg.send(tabId, method, params),
@@ -461,6 +476,17 @@ class Orchestrator {
     // unavailable (no debugger attached).
     if (!degradedReason) {
       await this.screenshots.capture(tabId, 'nav', 'Session start');
+    }
+
+    if (!degradedReason && this.dbg instanceof PageCaptureSource) {
+      this.recordEvent({
+        type: 'session-note',
+        tabId,
+        payload: {
+          kind: 'info',
+          text: PAGE_CAPTURE_NOTE,
+        },
+      });
     }
 
     if (degradedReason) {
@@ -814,6 +840,8 @@ class Orchestrator {
 
     info.attached = false;
     info.detachedAt = Date.now();
+    // The debugger reports its own detach; the page hook can't.
+    if (this.dbg instanceof PageCaptureSource) void this.dbg.detach(tabId);
     this.recordEvent({
       type: 'tab-closed',
       tabId,
@@ -1032,6 +1060,13 @@ class Orchestrator {
       }
       case 'capture/fileBlob':
         return this.handleFileBlob(msg.event, msg.dataUrl, sender);
+      case 'page/records': {
+        const tabId = sender.tab?.id;
+        if (this.dbg instanceof PageCaptureSource && tabId !== undefined && this.isSessionTab(tabId)) {
+          this.dbg.ingest(tabId, msg.records, sender.frameId ?? 0);
+        }
+        return { ok: true };
+      }
 
       // --- content handshake / annotation ---
       case 'content/hello': {
@@ -2007,6 +2042,67 @@ class Orchestrator {
     await putAsset(asset);
     if (this.current) this.current.assetBytes += asset.size;
     return asset;
+  }
+
+  // --------------------------------------------------------------------------
+  // Page hook (browsers without chrome.debugger)
+  // --------------------------------------------------------------------------
+
+  /** Inject the main-world hook into every frame of an already-open tab. */
+  private async injectPageHook(tabId: number): Promise<void> {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: [PAGE_HOOK_FILE],
+      world: 'MAIN',
+    });
+  }
+
+  /** Register (or remove) the hook for pages that load while recording. */
+  private async setPageHookRegistered(on: boolean): Promise<void> {
+    const existing = await chrome.scripting
+      .getRegisteredContentScripts({ ids: [PAGE_HOOK_SCRIPT_ID] })
+      .catch(() => [] as chrome.scripting.RegisteredContentScript[]);
+    if (on && !existing.length) {
+      await chrome.scripting.registerContentScripts([
+        {
+          id: PAGE_HOOK_SCRIPT_ID,
+          matches: ['<all_urls>'],
+          js: [PAGE_HOOK_FILE],
+          runAt: 'document_start',
+          allFrames: true,
+          world: 'MAIN',
+          persistAcrossSessions: false,
+        },
+      ]);
+    } else if (!on && existing.length) {
+      await chrome.scripting.unregisterContentScripts({ ids: [PAGE_HOOK_SCRIPT_ID] });
+    }
+  }
+
+  /** The visible area of a tab, only while it is the active tab of its window. */
+  private async captureVisible(tabId: number, quality: number): Promise<string> {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab.active) throw new Error('The tab is not visible.');
+    return chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality });
+  }
+
+  /** SPA routes and window.open from the page hook (no webNavigation events). */
+  private onPageNavigation(
+    tabId: number,
+    rec: Extract<PageRecord, { k: 'route' | 'open' }>,
+  ): void {
+    if (!this.isSessionTab(tabId)) return;
+    if (rec.k === 'open') {
+      this.multitab.expectOpenedTab(tabId, rec.url);
+      return;
+    }
+    const info = this.current?.tabs.find((t) => t.tabId === tabId);
+    if (info) info.url = rec.url;
+    this.recordEvent({
+      type: 'spa-route',
+      tabId,
+      payload: { url: rec.url, method: rec.method === 'popstate' ? 'popstate' : rec.method === 'pushState' ? 'pushState' : 'replaceState' },
+    });
   }
 
   /**

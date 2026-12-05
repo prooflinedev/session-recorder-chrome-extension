@@ -151,4 +151,23 @@ describe('MultiTabTracker', () => {
     expect(onCreated.addListener).toHaveBeenCalled();
     expect(() => t.stop()).not.toThrow();
   });
+
+  it('adopts the next opener-less tab after the page hook saw a new-tab open (Safari)', () => {
+    tracker.start();
+    tracker.expectOpenedTab(1, 'https://b.test/');
+    onCreated.fire({ id: 30 });
+    expect(deps.adopt).toHaveBeenCalledWith(30, 1, 'https://b.test/');
+    onCreated.fire({ id: 31 });
+    expect(deps.adopt).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not adopt an opener-less tab after the expectation expires', () => {
+    vi.useFakeTimers();
+    tracker.start();
+    tracker.expectOpenedTab(1, 'https://b.test/', 1000);
+    vi.advanceTimersByTime(1500);
+    onCreated.fire({ id: 30 });
+    expect(deps.adopt).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
 });
