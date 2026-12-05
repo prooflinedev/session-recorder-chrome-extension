@@ -107,18 +107,17 @@ export const RECORDER_TARGET_KIND = 'recorder/target';
 let opening: Promise<void> = Promise.resolve();
 
 export function openRecorderUI(tab: { id?: number; windowId?: number }): Promise<void> {
-  // One click at a time: a quick second click must find the window the first
-  // one opened rather than open another (each window hosts a microphone).
-  opening = opening.catch(() => {}).then(() => openRecorderUINow(tab));
+  if (tab.id === undefined) return Promise.resolve();
+  // Chrome allows sidePanel.open only synchronously inside the toolbar click:
+  // call it before anything is awaited or queued.
+  if (capabilities.sidePanel()) return chrome.sidePanel.open({ tabId: tab.id });
+  // Safari: one click at a time, so a quick second click finds the window the
+  // first one opened rather than open another (each window hosts a microphone).
+  opening = opening.catch(() => {}).then(() => openRecorderWindow(tab as { id: number; windowId?: number }));
   return opening;
 }
 
-async function openRecorderUINow(tab: { id?: number; windowId?: number }): Promise<void> {
-  if (tab.id === undefined) return;
-  if (capabilities.sidePanel()) {
-    await chrome.sidePanel.open({ tabId: tab.id });
-    return;
-  }
+async function openRecorderWindow(tab: { id: number; windowId?: number }): Promise<void> {
   const stored = (await chrome.storage.session.get(RECORDER_WINDOW_KEY).catch(() => ({}))) as Record<string, unknown>;
   const existing = stored[RECORDER_WINDOW_KEY] as number | undefined;
   if (existing !== undefined) {

@@ -252,6 +252,25 @@ describe('installPageHook', () => {
     expect(records[0]).toMatchObject({ k: 'exception', message: 'Uncaught (in promise)', reason: { type: 'object', json: true } });
   });
 
+  it('reports an XHR reused from its load handler as completed, not aborted', async () => {
+    const x = new XMLHttpRequest();
+    await new Promise<void>((resolve) => {
+      let n = 0;
+      x.onload = () => {
+        if (++n === 1) {
+          x.open('GET', 'data:text/plain,second');
+          x.send();
+        } else resolve();
+      };
+      x.open('GET', 'data:text/plain,first');
+      x.send();
+    });
+    await tick();
+    const res = records.filter((r) => r.k === 'res') as { body?: string; status: number }[];
+    expect(records.filter((r) => r.k === 'fail')).toHaveLength(0);
+    expect(res.map((r) => r.body)).toEqual(['first', 'second']);
+  });
+
   it('closes out an in-flight XHR that is opened again', () => {
     const x = new XMLHttpRequest();
     x.open('GET', 'http://127.0.0.1:1/a');

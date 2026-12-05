@@ -116,11 +116,13 @@ describe('listeners on events that may be missing', () => {
 });
 
 describe('openRecorderUI', () => {
-  it('opens the side panel in Chrome', async () => {
+  it('opens the side panel in Chrome synchronously, inside the click', async () => {
     const c = chromeLike();
     vi.stubGlobal('chrome', c);
-    await openRecorderUI({ id: 5, windowId: 1 });
+    const pending = openRecorderUI({ id: 5, windowId: 1 });
+    // Chrome rejects sidePanel.open once the click handler has returned.
     expect(c.sidePanel.open).toHaveBeenCalledWith({ tabId: 5 });
+    await pending;
     expect(c.windows.create).not.toHaveBeenCalled();
   });
 

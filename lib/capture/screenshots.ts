@@ -231,6 +231,15 @@ export class ScreenshotScheduler {
     }
   }
 
+  /**
+   * Cancel automatic screenshots scheduled but not yet started (pause), so
+   * none shows what happens after it. Explicit captures are unaffected.
+   */
+  cancelPending(): void {
+    for (const timer of this.debounceTimers.values()) clearTimeout(timer);
+    this.debounceTimers.clear();
+  }
+
   /** Clear pending timers and dedup state (session end / tab teardown). */
   reset(): void {
     for (const timer of this.debounceTimers.values()) {

@@ -29,6 +29,7 @@ import {
   DEEPGRAM_CLOSE_MESSAGE,
   DEEPGRAM_SAMPLE_RATE,
 } from '@/lib/transcription/deepgram-live';
+import { toSessionMs } from '@/lib/transcription/stream-time';
 
 const MIME_PREFERRED = 'audio/webm;codecs=opus';
 const SEGMENT_MS = 30_000;
@@ -38,6 +39,16 @@ const MANAGED_SEGMENT_MS = 5_000;
 const DICTATION_SEGMENT_MS = 3_000;
 /** Final live transcripts received since the current audio file began. */
 let finalsInSegment = 0;
+/** The live connection dropped: save audio on the timer again (see rotateSegment). */
+let streamLost = false;
+/**
+ * Pauses since the current live connection began, in session time. The
+ * provider's clock only counts audio it received, and none is sent while
+ * paused, so its timestamps are shifted past each pause (toSessionMs).
+ */
+let streamGaps: { start: number; ms: number }[] = [];
+let pauseStartedAt: number | undefined;
+
 /** Audio saves during live transcription in the Safari recorder window. */
 const HOSTED_STREAM_SEGMENT_MS = 15_000;
 const LEVEL_INTERVAL_MS = 100; // ~10 posts/sec
@@ -188,7 +199,7 @@ function rotateSegment(): void {
   // During live transcription a saved file is attached to the transcripts
   // spoken in it; a file with none would become an empty voice entry. Keep
   // recording into the same file until someone has spoken.
-  if (streaming && finalsInSegment === 0) return;
+  if (streaming && !streamLost && finalsInSegment === 0) return;
   stopReason = 'segment';
   recorder.stop();
 }
@@ -289,6 +300,8 @@ async function startStreaming(
     });
     if (state === 'idle') { sock.close(); return false; }
     streamOffset = Math.max(0, elapsed() - Math.round(bufferedBytes / 32));
+    const gaps: { start: number; ms: number }[] = [];
+    const at = (seconds: number) => toSessionMs(streamOffset, seconds, gaps);
     sock.binaryType = 'arraybuffer';
     const inRate = audioCtx.sampleRate;
 
@@ -345,17 +358,17 @@ async function startStreaming(
         return;
       }
       if (p.kind === 'interim') {
-        void sendMessage({ kind: 'transcript/interim', sessionId, text: p.text, tStart: Math.round(streamOffset + p.start * 1000) }).catch(
+        void sendMessage({ kind: 'transcript/interim', sessionId, text: p.text, tStart: at(p.start) }).catch(
           () => {},
         );
         return;
       }
       // final
-      const tStart = Math.round(streamOffset + p.start * 1000);
-      const tEnd = Math.round(streamOffset + (p.start + p.duration) * 1000);
+      const tStart = at(p.start);
+      const tEnd = at(p.start + p.duration);
       const words = p.words.map((w) => ({
         word: w.word,
-        t: Math.round(streamOffset + w.t * 1000),
+        t: at(w.t),
       }));
       finalsInSegment++;
       void sendMessage({
@@ -375,10 +388,17 @@ async function startStreaming(
       // Keep recording audio; the open composer shows that dictation stopped.
       // A socket retired by a vocabulary refresh no longer carries dictation.
       if (sock !== streamSocket) return;
+      streamLost = true;
       void sendMessage({ kind: 'transcript/error', sessionId, error: 'Live transcription disconnected.' }).catch(() => {});
+    };
+    sock.onclose = () => {
+      // Closed by the provider mid-take (not our own flush or teardown).
+      if (sock === streamSocket && !flushingStream && state !== 'idle') streamLost = true;
     };
 
     streamSocket = sock;
+    streamGaps = gaps;
+    streamLost = false;
     liveConfig = config;
     streamNode = node;
     streamProvider = config.provider;
@@ -523,6 +543,7 @@ async function handleStart(
 function handlePause(): void {
   if (state !== 'recording') return;
   state = 'paused';
+  pauseStartedAt = elapsed();
   stopLevelLoop();
   if (recorder && recorder.state === 'recording') {
     stopReason = 'pause';
@@ -533,6 +554,10 @@ function handlePause(): void {
 function handleResume(): void {
   if (state !== 'paused' || !stream) return;
   state = 'recording';
+  if (pauseStartedAt !== undefined) {
+    streamGaps.push({ start: pauseStartedAt, ms: Math.max(0, elapsed() - pauseStartedAt) });
+    pauseStartedAt = undefined;
+  }
   startRecorder();
   startLevelLoop();
 }

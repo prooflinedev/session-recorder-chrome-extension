@@ -68,6 +68,16 @@ describe('PageCaptureSource', () => {
     expect(registered).toBe(true);
   });
 
+  it('reports a failed registration even when the current page was hooked', async () => {
+    const { source, deps } = wire({ setRegistered: vi.fn(async () => Promise.reject(new Error('denied'))) });
+    await expect(source.attach(1)).rejects.toThrow(/current page only.*\(denied\)/);
+    expect(deps.injectHook).toHaveBeenCalledWith(1);
+    expect(source.isAttached(1)).toBe(true);
+    // The queue still works for later calls.
+    vi.mocked(deps.setRegistered).mockResolvedValue(undefined);
+    await expect(source.attach(2)).resolves.toBeUndefined();
+  });
+
   it('reports a failed injection but keeps capturing later pages of the tab', async () => {
     const { source, deps } = wire({ injectHook: vi.fn(async () => Promise.reject(new Error('no access'))) });
     await expect(source.attach(1)).rejects.toThrow(/could not start on the current page \(no access\)/);

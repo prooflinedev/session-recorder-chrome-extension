@@ -73,14 +73,25 @@ export class PageCaptureSource implements CaptureSource {
   async attach(tabId: number): Promise<void> {
     if (this.attached.has(tabId)) return;
     this.attached.add(tabId);
-    await this.syncRegistration();
+    let registerError: unknown;
+    try {
+      await this.syncRegistration();
+    } catch (e) {
+      registerError = e;
+    }
     try {
       await this.deps.injectHook(tabId);
     } catch (e) {
       const why = (e as Error)?.message ?? String(e);
       throw new Error(
-        `network and console capture could not start on the current page (${why}); pages this tab loads later are captured`,
+        registerError === undefined
+          ? `network and console capture could not start on the current page (${why}); pages this tab loads later are captured`
+          : `network and console capture could not start (${why})`,
       );
+    }
+    if (registerError !== undefined) {
+      const why = (registerError as Error)?.message ?? String(registerError);
+      throw new Error(`network and console capture covers the current page only and stops when this tab loads another page (${why})`);
     }
   }
 
@@ -89,7 +100,7 @@ export class PageCaptureSource implements CaptureSource {
     this.generation.set(tabId, (this.generation.get(tabId) ?? 0) + 1);
     this.known.delete(tabId);
     for (const key of [...this.bodies.keys()]) if (key.startsWith(`${tabId}:`)) this.bodies.delete(key);
-    await this.syncRegistration();
+    await this.syncRegistration().catch(() => {});
   }
 
   /**
@@ -98,8 +109,10 @@ export class PageCaptureSource implements CaptureSource {
    * tab racing an attach of the next can't leave the hook unregistered.
    */
   private syncRegistration(): Promise<void> {
-    this.registration = this.registration.then(() => this.deps.setRegistered(this.attached.size > 0)).catch(() => {});
-    return this.registration;
+    // The chain survives a failure; the caller that asked still gets the error.
+    const run = this.registration.then(() => this.deps.setRegistered(this.attached.size > 0));
+    this.registration = run.catch(() => {});
+    return run;
   }
 
   isAttached(tabId: number): boolean {
@@ -168,7 +181,7 @@ export class PageCaptureSource implements CaptureSource {
 
   /** Remove a hook registration left behind when nothing is being captured. */
   async clearIfIdle(): Promise<void> {
-    if (this.attached.size === 0) await this.syncRegistration();
+    if (this.attached.size === 0) await this.syncRegistration().catch(() => {});
   }
 
   dispose(): void {
@@ -178,7 +191,7 @@ export class PageCaptureSource implements CaptureSource {
     this.known.clear();
     this.eventHandlers.length = 0;
     this.detachHandlers.length = 0;
-    if (tabs.length) void this.syncRegistration();
+    if (tabs.length) void this.syncRegistration().catch(() => {});
   }
 
   /** Records relayed from a tab's page hook. Ignored for tabs not attached. */

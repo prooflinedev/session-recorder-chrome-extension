@@ -312,6 +312,13 @@ describe('redactBody — other', () => {
 });
 
 describe('redactUrl', () => {
+  it('redacts credentials in a fragment query and in fragment parameters', () => {
+    expect(redactUrl('https://app.test/#/reset?token=abc&step=2', EMPTY_RULES)).toBe('https://app.test/#/reset?token=«redacted»&step=2');
+    expect(redactUrl('https://app.test/cb#access_token=xyz&state=s1', EMPTY_RULES)).toBe('https://app.test/cb#access_token=«redacted»&state=s1');
+    expect(redactUrl('https://app.test/?token=1#/a?token=2', EMPTY_RULES)).toBe('https://app.test/?token=«redacted»#/a?token=«redacted»');
+    expect(redactUrl('https://app.test/#/help', EMPTY_RULES)).toBe('https://app.test/#/help');
+  });
+
   it('redacts matching query-param values, keeps structure', () => {
     const out = redactUrl(
       'https://api.example.com/v1/data?token=abc123&page=2',

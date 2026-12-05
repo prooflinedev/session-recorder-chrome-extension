@@ -114,6 +114,15 @@ export class MultiTabTracker {
         if (Date.now() - c.createdAt > PAIR_MS) this.candidates.delete(tabId);
         continue;
       }
+      // Another new tab from the same moment hasn't shown its URL yet: it may be
+      // the one the page opened, so wait until it does (or gives up).
+      const undecided = [...this.candidates].some(
+        ([id, o]) => id !== tabId && !o.url && hits.some((h) => Math.abs(o.createdAt - h.at) <= PAIR_MS),
+      );
+      if (undecided) {
+        this.scheduleResolve();
+        continue;
+      }
       const rivals = [...this.candidates].filter(([id, o]) => id !== tabId && pairs(o).some((h) => hits.includes(h)));
       const openers = new Set(hits.map((h) => h.openerTabId));
       if (openers.size !== 1 || rivals.length) {
@@ -129,10 +138,26 @@ export class MultiTabTracker {
     }
   }
 
+  private resolveTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Look again once undecided candidates have had time to show a URL. */
+  private scheduleResolve(): void {
+    if (this.resolveTimer !== undefined) return;
+    this.resolveTimer = setTimeout(() => {
+      this.resolveTimer = undefined;
+      if (this.started) this.resolve();
+    }, URL_WAIT_MS + 50);
+  }
+
   private prune(): void {
     const now = Date.now();
     this.expected = this.expected.filter((e) => now - e.at <= PAIR_MS + URL_WAIT_MS);
-    for (const [id, c] of this.candidates) if (now - c.createdAt > URL_WAIT_MS) this.candidates.delete(id);
+    for (const [id, c] of this.candidates) {
+      // A tab that never showed a URL gives up after URL_WAIT_MS; one that did
+      // may be waiting on such a tab, so it lasts as long as expectations do.
+      const limit = c.url ? PAIR_MS + URL_WAIT_MS + 1000 : URL_WAIT_MS;
+      if (now - c.createdAt > limit) this.candidates.delete(id);
+    }
   }
 
   private readonly onActivated = (
@@ -186,6 +211,8 @@ export class MultiTabTracker {
     this.started = false;
     this.expected = [];
     this.candidates.clear();
+    if (this.resolveTimer !== undefined) clearTimeout(this.resolveTimer);
+    this.resolveTimer = undefined;
     removeListenerIfPresent(chrome.tabs.onUpdated, this.onUpdated);
     chrome.tabs.onCreated.removeListener(this.onCreated);
     chrome.tabs.onActivated.removeListener(this.onActivated);

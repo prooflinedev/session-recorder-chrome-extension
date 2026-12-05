@@ -383,7 +383,7 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
     const origSend = XHR.send;
     const finish = (xhr: XMLHttpRequest, m: Meta): void => {
       const id = m.id;
-      if (!id) return;
+      if (!id || xhr.readyState !== 4) return;
       m.id = undefined;
       if (m.aborted || xhr.status === 0) {
         send({ k: 'fail', id, t: now(), error: m.aborted ? 'net::ERR_ABORTED' : 'net::ERR_FAILED' });
@@ -403,8 +403,13 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
     replace(XHR, 'open', function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
       try {
         const prev = meta.get(this);
-        // open() on a request still in flight aborts it without an abort event.
-        if (prev?.id) send({ k: 'fail', id: prev.id, t: now(), error: 'net::ERR_ABORTED' });
+        if (prev?.id) {
+          // Reused from its own load handler, the request is complete (DONE)
+          // but loadend hasn't fired yet: report its response now. Otherwise
+          // open() aborts a request in flight, without an abort event.
+          if (this.readyState === 4) finish(this, prev);
+          else send({ k: 'fail', id: prev.id, t: now(), error: 'net::ERR_ABORTED' });
+        }
         meta.set(this, { method: String(method).toUpperCase(), url: absolute(String(url), base()), headers: {}, listening: prev?.listening });
       } catch {
         /* ignore */
@@ -430,6 +435,8 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
               const cur = meta.get(xhr);
               if (cur) cur.aborted = true;
             });
+            // A loadend arriving after the page reopened the XHR (readyState is
+            // no longer DONE) belongs to the earlier request, already reported.
             xhr.addEventListener('loadend', () => {
               const cur = meta.get(xhr);
               if (cur) finish(xhr, cur);

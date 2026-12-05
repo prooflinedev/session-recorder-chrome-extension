@@ -202,6 +202,35 @@ describe('MultiTabTracker', () => {
       expect(deps.adopt).not.toHaveBeenCalled();
     });
 
+    it('waits for another new tab of the same moment before adopting', () => {
+      onCreated.fire({ id: 37 });
+      onCreated.fire({ id: 38 });
+      tracker.expectOpenedTab(1, 'https://b.test/doc');
+      url(37, 'https://b.test/doc');
+      expect(deps.adopt).not.toHaveBeenCalled(); // 38 could still be it
+      url(38, 'https://b.test/doc');
+      expect(deps.adopt).not.toHaveBeenCalled(); // both fit: ambiguous
+    });
+
+    it('adopts once the other new tab shows a different page', () => {
+      onCreated.fire({ id: 39 });
+      onCreated.fire({ id: 40 });
+      tracker.expectOpenedTab(1, 'https://b.test/doc');
+      url(39, 'https://b.test/doc');
+      url(40, 'https://elsewhere.test/');
+      tracker.expectOpenedTab(2, 'https://x.test/'); // any later event re-checks
+      expect(deps.adopt).toHaveBeenCalledWith(39, 1, 'https://b.test/doc');
+    });
+
+    it('adopts after the other new tab never shows a URL', () => {
+      onCreated.fire({ id: 41 });
+      onCreated.fire({ id: 42 });
+      tracker.expectOpenedTab(1, 'https://b.test/doc');
+      url(41, 'https://b.test/doc');
+      vi.advanceTimersByTime(10_100);
+      expect(deps.adopt).toHaveBeenCalledWith(41, 1, 'https://b.test/doc');
+    });
+
     it('adopts nothing when two new tabs show the expected page', () => {
       onCreated.fire({ id: 35 });
       onCreated.fire({ id: 36 });

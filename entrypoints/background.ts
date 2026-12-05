@@ -429,7 +429,7 @@ class Orchestrator {
     const now = Date.now();
     const primary: TabInfo = {
       tabId,
-      url: tab.url ?? '',
+      url: this.cleanUrl(tab.url ?? '', settings),
       title: tab.title ?? '',
       role: 'primary',
       attached: false,
@@ -604,7 +604,7 @@ class Orchestrator {
       const now = Date.now();
       const info: TabInfo = {
         tabId,
-        url,
+        url: this.cleanUrl(url),
         title: tab?.title ?? '',
         openerTabId,
         role: 'adopted',
@@ -749,6 +749,7 @@ class Orchestrator {
     // Screenshots already queued (Safari spaces them out) must not show what
     // happens after Pause; ones the user asks for while paused still work.
     if (this.dbg instanceof PageCaptureSource) this.dbg.dropQueuedScreenshots();
+    this.screenshots.cancelPending();
     // The offscreen doc may still be recording even when the flags are off
     // (rehydrate() resets them after a SW restart); pause/resume no-op when
     // the respective recorder is idle, so send unconditionally if it exists.
@@ -979,11 +980,12 @@ class Orchestrator {
     // tab actually is, not where it was at adopt time (noopener tabs adopt with
     // only a hint URL, before the navigation commits).
     const info = this.current?.tabs.find((t) => t.tabId === details.tabId);
-    if (info) info.url = details.url;
+    const url = this.cleanUrl(details.url);
+    if (info) info.url = url;
     this.recordEvent({
       type: 'nav',
       tabId: details.tabId,
-      payload: { url: details.url, transitionType: details.transitionType },
+      payload: { url, transitionType: details.transitionType },
     });
   };
 
@@ -995,7 +997,7 @@ class Orchestrator {
     this.recordEvent({
       type: 'spa-route',
       tabId: details.tabId,
-      payload: { url: details.url, method: 'pushState' },
+      payload: { url: this.cleanUrl(details.url), method: 'pushState' },
     });
   };
 
@@ -1007,7 +1009,7 @@ class Orchestrator {
     this.recordEvent({
       type: 'spa-route',
       tabId: details.tabId,
-      payload: { url: details.url, method: 'replaceState' },
+      payload: { url: this.cleanUrl(details.url), method: 'replaceState' },
     });
   };
 
@@ -2236,8 +2238,7 @@ class Orchestrator {
     }
     // Routes come from the page itself; apply the session's URL redaction
     // (login callbacks and reset links carry tokens in the query).
-    const s = this.activeSettings();
-    const url = s.redactionEnabled ? redactUrl(rec.url, s.customRedaction) : rec.url;
+    const url = this.cleanUrl(rec.url);
     const info = this.current?.tabs.find((t) => t.tabId === tabId);
     if (info) info.url = url;
     this.recordEvent({
@@ -2360,6 +2361,14 @@ class Orchestrator {
   private isSessionTab(tabId: number): boolean {
     if (!this.current) return false;
     return this.current.tabs.some((t) => t.tabId === tabId);
+  }
+
+  /**
+   * A page address as it may be stored: with the session's URL redaction
+   * (query and fragment credentials such as reset tokens) when it is on.
+   */
+  private cleanUrl(url: string, settings: CaptureSettings = this.activeSettings()): string {
+    return settings.redactionEnabled ? redactUrl(url, settings.customRedaction) : url;
   }
 
   private activeSettings(): CaptureSettings {
