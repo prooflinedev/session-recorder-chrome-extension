@@ -215,7 +215,13 @@ export type ContentMessage =
   /** Speech for this composer is awaiting transcription, or transcription failed. */
   | { kind: 'content/dictation-status'; id: string; pending: boolean; error?: string }
   | {kind: 'content/point-annotate'; on: boolean}
-  | { kind: 'content/setActive'; active: boolean; hoverDwellMs?: number }
+  | {
+      kind: 'content/setActive';
+      active: boolean;
+      hoverDwellMs?: number;
+      /** Safari page hook: whether it reports (false while paused). Defaults to `active`. */
+      pageCapture?: boolean;
+    }
   /** Safari page hook: report (recording) or stay quiet (paused). */
   | { kind: 'content/pageCapture'; on: boolean }
   | {

@@ -220,6 +220,9 @@ class Orchestrator {
   private vocabularyReady: Promise<void> = Promise.resolve();
   private vocabularyCache = new Map<string, Promise<string[]>>();
 
+  /** Resume came while the markup editor was open (see annotation exit). */
+  private resumedDuringMarkup = false;
+
   /** Session started by the real-Safari check (check builds only). */
   private checkSessionId: string | undefined;
 
@@ -447,6 +450,7 @@ class Orchestrator {
     // Prime in-memory state before capture can fire.
     this.current = session;
     this.lastStopped = null;
+    this.resumedDuringMarkup = false;
     this.sessionStartEpoch = now;
     this.paused = false;
     this.micOn = false;
@@ -486,7 +490,7 @@ class Orchestrator {
     this.startHeartbeat();
 
     await this.ensureContentScripts(tabId);
-    await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
+    await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs, pageCapture: !this.paused });
     await this.persistSession();
     this.broadcastState();
 
@@ -623,7 +627,7 @@ class Orchestrator {
       session.tabs.push(info);
 
       await this.ensureContentScripts(tabId);
-      await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
+      await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs, pageCapture: !this.paused });
       if (this.pointing) await sendToTab(tabId, {kind:'content/point-annotate',on:true});
       this.recordEvent({
         type: 'tab-opened',
@@ -765,9 +769,11 @@ class Orchestrator {
     // Pages loaded while paused were told capture is off; switch every session
     // tab back on (a no-op for tabs that already are). Skipped while the markup
     // editor is open, which owns the page's input.
-    if (!this.annotating) {
+    if (this.annotating) {
+      this.resumedDuringMarkup = true;
+    } else {
       for (const t of session.tabs) {
-        void sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
+        void sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs, pageCapture: !this.paused });
       }
     }
     this.setPageCapture(true);
@@ -1347,7 +1353,17 @@ class Orchestrator {
         kind: 'content/setActive',
         active: true,
         hoverDwellMs: this.current?.settings.hoverDwellMs,
+        pageCapture: !this.paused,
       });
+    }
+    // Resumed while this editor was open: the other session tabs were left as
+    // the pause set them (pages loaded meanwhile inactive). Switch them on now.
+    if (this.resumedDuringMarkup && !this.paused) {
+      this.resumedDuringMarkup = false;
+      for (const t of this.current?.tabs ?? []) {
+        if (t.tabId === st) continue;
+        void sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: this.current?.settings.hoverDwellMs, pageCapture: true });
+      }
     }
 
     const shapeList: AnnotationShape[] = Array.isArray(shapes)
@@ -2145,7 +2161,7 @@ class Orchestrator {
       payload: {
         kind: 'warning',
         text: streamed
-          ? 'Microphone stopped: the Session Recorder window was closed. Live transcripts are kept; audio after its last save (up to 15 seconds) is lost.'
+          ? 'Microphone stopped: the Session Recorder window was closed. Live transcripts are kept; audio recorded since the last transcribed speech is lost.'
           : 'Microphone stopped: the Session Recorder window was closed. Narration after its last save (up to 5 seconds) is lost.',
       },
     });
@@ -2200,7 +2216,12 @@ class Orchestrator {
   private async captureVisible(tabId: number, quality: number): Promise<string> {
     const tab = await chrome.tabs.get(tabId);
     if (!tab.active) throw new Error('The tab is not visible.');
-    return chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality });
+    const image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality });
+    // captureVisibleTab shows whatever tab is in front when it runs: keep the
+    // image only if the session tab is still the one there.
+    const after = await chrome.tabs.get(tabId);
+    if (!after.active || after.windowId !== tab.windowId) throw new Error('The tab was switched during the screenshot.');
+    return image;
   }
 
   /** SPA routes and window.open from the page hook (no webNavigation events). */
@@ -2306,10 +2327,7 @@ class Orchestrator {
           t.attachedAt = Date.now();
           delete t.detachedAt;
           await this.ensureContentScripts(t.tabId);
-          await sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: live.settings.hoverDwellMs });
-          if (this.paused && this.dbg instanceof PageCaptureSource) {
-            await sendToTab(t.tabId, { kind: 'content/pageCapture', on: false });
-          }
+          await sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: live.settings.hoverDwellMs, pageCapture: !this.paused });
         } catch {
           t.attached = false;
         }

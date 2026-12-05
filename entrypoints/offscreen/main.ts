@@ -36,6 +36,8 @@ const SEGMENT_MS = 30_000;
 const MANAGED_SEGMENT_MS = 5_000;
 /** Cadence while a comment composer waits for dictated text. */
 const DICTATION_SEGMENT_MS = 3_000;
+/** Final live transcripts received since the current audio file began. */
+let finalsInSegment = 0;
 /** Audio saves during live transcription in the Safari recorder window. */
 const HOSTED_STREAM_SEGMENT_MS = 15_000;
 const LEVEL_INTERVAL_MS = 100; // ~10 posts/sec
@@ -124,6 +126,7 @@ function startRecorder(): void {
   rec.onstop = handleStop;
   recorder = rec;
   segStart = elapsed();
+  finalsInSegment = 0;
   rec.start(); // no timeslice: a single dataavailable with the whole segment
 }
 
@@ -182,6 +185,10 @@ function handleDictation(on: boolean): void {
 function rotateSegment(): void {
   if (state !== 'recording') return;
   if (!recorder || recorder.state !== 'recording') return;
+  // During live transcription a saved file is attached to the transcripts
+  // spoken in it; a file with none would become an empty voice entry. Keep
+  // recording into the same file until someone has spoken.
+  if (streaming && finalsInSegment === 0) return;
   stopReason = 'segment';
   recorder.stop();
 }
@@ -350,6 +357,7 @@ async function startStreaming(
         word: w.word,
         t: Math.round(streamOffset + w.t * 1000),
       }));
+      finalsInSegment++;
       void sendMessage({
         kind: 'transcript/final',
         sessionId,

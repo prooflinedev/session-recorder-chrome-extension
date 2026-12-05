@@ -122,6 +122,16 @@ export function plainCopy(v: unknown, depth: number, seen: WeakSet<object>): unk
   if (o instanceof Error) return { name: o.name, message: o.message };
   if (o instanceof Date) return Date.prototype.toISOString.call(o);
   if (typeof Element !== 'undefined' && o instanceof Element) return `<${o.tagName.toLowerCase()}>`;
+  // Binary data and collections: a summary, never their contents (a big
+  // typed array would otherwise mean millions of keys).
+  if (ArrayBuffer.isView(o)) {
+    const n = o instanceof DataView ? o.byteLength : (o as unknown as { length: number }).length;
+    return `${Object.prototype.toString.call(o).slice(8, -1)}(${n})`;
+  }
+  if (o instanceof ArrayBuffer) return `ArrayBuffer(${o.byteLength})`;
+  if (o instanceof Map) return `Map(${o.size})`;
+  if (o instanceof Set) return `Set(${o.size})`;
+  if (o instanceof WeakMap || o instanceof WeakSet || o instanceof Promise) return `[${Object.prototype.toString.call(o).slice(8, -1)}]`;
   const field = (key: PropertyKey): unknown => {
     const d = Object.getOwnPropertyDescriptor(o, key);
     if (!d) return undefined;
@@ -133,10 +143,17 @@ export function plainCopy(v: unknown, depth: number, seen: WeakSet<object>): unk
     if (o.length > COPY_KEYS) out.push(`… ${o.length - COPY_KEYS} more`);
     return out;
   }
+  // Stop after COPY_KEYS own keys instead of listing them all.
   const out: Record<string, unknown> = {};
-  const keys = Object.keys(o);
-  for (const k of keys.slice(0, COPY_KEYS)) out[k] = field(k);
-  if (keys.length > COPY_KEYS) out['…'] = `${keys.length - COPY_KEYS} more`;
+  let n = 0;
+  for (const k in o) {
+    if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+    if (n++ >= COPY_KEYS) {
+      out['…'] = 'more';
+      break;
+    }
+    out[k] = field(k);
+  }
   return out;
 }
 
@@ -386,6 +403,8 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
     replace(XHR, 'open', function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: unknown[]) {
       try {
         const prev = meta.get(this);
+        // open() on a request still in flight aborts it without an abort event.
+        if (prev?.id) send({ k: 'fail', id: prev.id, t: now(), error: 'net::ERR_ABORTED' });
         meta.set(this, { method: String(method).toUpperCase(), url: absolute(String(url), base()), headers: {}, listening: prev?.listening });
       } catch {
         /* ignore */
@@ -535,16 +554,25 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
   });
 
   // ------------------------------------------------------ history / open ---
+  // One record per change of address: Back between hash routes fires both
+  // popstate and hashchange, and replaceState often keeps the same URL.
+  let lastRoute = w.location.href;
+  const route = (method: 'pushState' | 'replaceState' | 'hash' | 'popstate'): void => {
+    const url = w.location.href;
+    if (url === lastRoute) return;
+    lastRoute = url;
+    send({ k: 'route', t: now(), url, method });
+  };
   for (const method of ['pushState', 'replaceState'] as const) {
     const orig = w.history[method];
     replace(w.history, method, function (this: History, ...args: Parameters<History['pushState']>) {
       const r = orig.apply(this, args);
-      send({ k: 'route', t: now(), url: w.location.href, method });
+      route(method);
       return r;
     });
   }
-  const onHash = (): void => send({ k: 'route', t: now(), url: w.location.href, method: 'hash' });
-  const onPop = (): void => send({ k: 'route', t: now(), url: w.location.href, method: 'popstate' });
+  const onHash = (): void => route('hash');
+  const onPop = (): void => route('popstate');
   w.addEventListener('hashchange', onHash);
   w.addEventListener('popstate', onPop);
   restore.push(() => {

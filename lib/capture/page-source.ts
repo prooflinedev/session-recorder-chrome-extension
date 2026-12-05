@@ -57,6 +57,7 @@ export class PageCaptureSource implements CaptureSource {
    */
   private readonly known = new Map<number, Set<string>>();
   private captureChain: Promise<unknown> = Promise.resolve();
+  private registration: Promise<void> = Promise.resolve();
   private lastCapture = 0;
   /** Bumped when a tab detaches or the session pauses, so screenshots queued before that are dropped. */
   private readonly generation = new Map<number, number>();
@@ -71,8 +72,8 @@ export class PageCaptureSource implements CaptureSource {
    */
   async attach(tabId: number): Promise<void> {
     if (this.attached.has(tabId)) return;
-    if (this.attached.size === 0) await this.deps.setRegistered(true);
     this.attached.add(tabId);
+    await this.syncRegistration();
     try {
       await this.deps.injectHook(tabId);
     } catch (e) {
@@ -88,7 +89,17 @@ export class PageCaptureSource implements CaptureSource {
     this.generation.set(tabId, (this.generation.get(tabId) ?? 0) + 1);
     this.known.delete(tabId);
     for (const key of [...this.bodies.keys()]) if (key.startsWith(`${tabId}:`)) this.bodies.delete(key);
-    if (this.attached.size === 0) await this.deps.setRegistered(false).catch(() => {});
+    await this.syncRegistration();
+  }
+
+  /**
+   * Make the hook's registration match whether any tab is attached. Calls run
+   * one at a time and read `attached` when they run, so a detach of the last
+   * tab racing an attach of the next can't leave the hook unregistered.
+   */
+  private syncRegistration(): Promise<void> {
+    this.registration = this.registration.then(() => this.deps.setRegistered(this.attached.size > 0)).catch(() => {});
+    return this.registration;
   }
 
   isAttached(tabId: number): boolean {
@@ -157,7 +168,7 @@ export class PageCaptureSource implements CaptureSource {
 
   /** Remove a hook registration left behind when nothing is being captured. */
   async clearIfIdle(): Promise<void> {
-    if (this.attached.size === 0) await this.deps.setRegistered(false).catch(() => {});
+    if (this.attached.size === 0) await this.syncRegistration();
   }
 
   dispose(): void {
@@ -167,7 +178,7 @@ export class PageCaptureSource implements CaptureSource {
     this.known.clear();
     this.eventHandlers.length = 0;
     this.detachHandlers.length = 0;
-    if (tabs.length) void this.deps.setRegistered(false).catch(() => {});
+    if (tabs.length) void this.syncRegistration();
   }
 
   /** Records relayed from a tab's page hook. Ignored for tabs not attached. */

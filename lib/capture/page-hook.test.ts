@@ -54,6 +54,18 @@ describe('page hook helpers', () => {
     expect(plainCopy(new Date(0), 0, new WeakSet())).toBe('1970-01-01T00:00:00.000Z');
   });
 
+  it('summarizes binary data and collections instead of listing them', () => {
+    const big = new Uint8Array(5_000_000);
+    const started = performance.now();
+    expect(plainCopy(big, 0, new WeakSet())).toBe('Uint8Array(5000000)');
+    expect(performance.now() - started).toBeLessThan(50);
+    expect(plainCopy(new ArrayBuffer(8), 0, new WeakSet())).toBe('ArrayBuffer(8)');
+    expect(plainCopy(new Map([[1, 2]]), 0, new WeakSet())).toBe('Map(1)');
+    expect(plainCopy(new Set([1]), 0, new WeakSet())).toBe('Set(1)');
+    const many = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`k${i}`, i]));
+    expect(Object.keys(plainCopy(many, 0, new WeakSet()) as object)).toHaveLength(51);
+  });
+
   it('parses raw XHR headers', () => {
     expect(parseRawHeaders('Content-Type: application/json\r\nX-Id: 1\r\n')).toEqual({ 'content-type': 'application/json', 'x-id': '1' });
   });
@@ -238,6 +250,29 @@ describe('installPageHook', () => {
     ev.reason = { code: 401, token: 'secret' };
     window.dispatchEvent(ev);
     expect(records[0]).toMatchObject({ k: 'exception', message: 'Uncaught (in promise)', reason: { type: 'object', json: true } });
+  });
+
+  it('closes out an in-flight XHR that is opened again', () => {
+    const x = new XMLHttpRequest();
+    x.open('GET', 'http://127.0.0.1:1/a');
+    x.send();
+    x.open('GET', 'http://127.0.0.1:1/b');
+    const first = (records[0] as { id: string }).id;
+    expect(records.map((r) => r.k)).toEqual(['req', 'fail']);
+    expect(records[1]).toMatchObject({ id: first, error: 'net::ERR_ABORTED' });
+    x.abort();
+  });
+
+  it('records one route per change of address', () => {
+    history.pushState({}, '', '/r1');
+    history.replaceState({ x: 1 }, '', '/r1');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    history.pushState({}, '', '/r2');
+    expect(records.filter((r) => r.k === 'route').map((r) => (r as { url: string }).url)).toEqual([
+      'http://localhost:3000/r1',
+      'http://localhost:3000/r2',
+    ]);
   });
 
   it('restores the page built-ins on uninstall', () => {

@@ -46,14 +46,26 @@ describe('PageCaptureSource', () => {
     await source.attach(1);
     await source.attach(2);
     await source.attach(2);
-    expect(deps.setRegistered).toHaveBeenCalledTimes(1);
-    expect(deps.setRegistered).toHaveBeenLastCalledWith(true);
+    expect(vi.mocked(deps.setRegistered).mock.calls.every(([on]) => on === true)).toBe(true);
     expect(deps.injectHook).toHaveBeenCalledTimes(2);
     expect(source.attachedTabs()).toEqual([1, 2]);
     await source.detach(1);
-    expect(deps.setRegistered).toHaveBeenCalledTimes(1);
+    expect(deps.setRegistered).toHaveBeenLastCalledWith(true);
     await source.detach(2);
     expect(deps.setRegistered).toHaveBeenLastCalledWith(false);
+  });
+
+  it('keeps the hook registered when the last tab detaches as another attaches', async () => {
+    let registered = false;
+    const { source } = wire({
+      setRegistered: vi.fn(async (on: boolean) => {
+        await new Promise((r) => setTimeout(r, 5));
+        registered = on;
+      }),
+    });
+    await source.attach(1);
+    await Promise.all([source.detach(1), source.attach(2)]);
+    expect(registered).toBe(true);
   });
 
   it('reports a failed injection but keeps capturing later pages of the tab', async () => {

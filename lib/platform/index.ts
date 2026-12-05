@@ -104,7 +104,16 @@ export const RECORDER_TARGET_KIND = 'recorder/target';
  * else the same page in a small window that is told which tab to record. A
  * second click focuses the open window and points it at the new tab.
  */
-export async function openRecorderUI(tab: { id?: number; windowId?: number }): Promise<void> {
+let opening: Promise<void> = Promise.resolve();
+
+export function openRecorderUI(tab: { id?: number; windowId?: number }): Promise<void> {
+  // One click at a time: a quick second click must find the window the first
+  // one opened rather than open another (each window hosts a microphone).
+  opening = opening.catch(() => {}).then(() => openRecorderUINow(tab));
+  return opening;
+}
+
+async function openRecorderUINow(tab: { id?: number; windowId?: number }): Promise<void> {
   if (tab.id === undefined) return;
   if (capabilities.sidePanel()) {
     await chrome.sidePanel.open({ tabId: tab.id });

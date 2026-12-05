@@ -152,6 +152,14 @@ describe('openRecorderUI', () => {
     expect(c.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'recorder/target', tabId: 6 }));
   });
 
+  it('opens one window for a quick double click', async () => {
+    const c = safariLike();
+    vi.stubGlobal('chrome', c);
+    await Promise.all([openRecorderUI({ id: 5, windowId: 1 }), openRecorderUI({ id: 5, windowId: 1 })]);
+    expect(c.windows.create).toHaveBeenCalledTimes(1);
+    expect(c.windows.update).toHaveBeenCalledWith(9, { focused: true });
+  });
+
   it('opens a new window when the stored one is gone', async () => {
     const c = safariLike();
     c.windows.update = vi.fn(async () => Promise.reject(new Error('No window with id: 9.')));
