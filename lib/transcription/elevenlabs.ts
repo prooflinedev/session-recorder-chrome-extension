@@ -12,6 +12,7 @@ import type {
   TranscriptionProvider,
   TranscriptionResult,
 } from './provider';
+import { mediaExtension } from '@/lib/util/media';
 
 const DEFAULT_BASE_URL = 'https://api.elevenlabs.io/v1/speech-to-text';
 const DEFAULT_MODEL = 'scribe_v2';
@@ -36,7 +37,7 @@ export class ElevenLabsProvider implements TranscriptionProvider {
 
     const form = new FormData();
     form.append('model_id', config.model || DEFAULT_MODEL);
-    form.append('file', audio, 'audio.webm');
+    form.append('file', audio, `audio.${mediaExtension(audio.type)}`);
     if ((config.model || DEFAULT_MODEL).startsWith('scribe_v2'))
       for (const term of normalizeKeyterms(config.keyterms)) form.append('keyterms', term);
     if (config.language) form.append('language_code', config.language);

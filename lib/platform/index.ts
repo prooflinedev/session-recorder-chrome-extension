@@ -30,6 +30,12 @@ export const capabilities = {
   /** `storage.local.setAccessLevel`, which hides storage from content scripts. */
   storageAccessLevel: (): boolean =>
     typeof api()?.storage?.local?.setAccessLevel === 'function',
+  /**
+   * fflate's worker-based async zip finishes. It never does in Safari extension
+   * pages (Phase 0 spike S7); no API reveals that, so this follows Chrome's
+   * debugger API as the marker of a Chromium browser.
+   */
+  workerZip: (): boolean => typeof api()?.debugger?.attach === 'function',
 };
 
 /**

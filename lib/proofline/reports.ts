@@ -25,6 +25,7 @@ function assetType(path: string): string {
         webp: 'image/webp',
         gif: 'image/gif',
         webm: path.startsWith('audio/') ? 'audio/webm' : 'video/webm',
+        m4a: 'audio/mp4',
         mp4: 'video/mp4',
         json: 'application/json',
         md: 'text/plain',

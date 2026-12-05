@@ -53,12 +53,12 @@ afterEach(() => {
 describe('capabilities', () => {
   it('reports every Chrome-only API in Chrome', () => {
     vi.stubGlobal('chrome', chromeLike());
-    expect(Object.values(capabilities).map((c) => c())).toEqual([true, true, true, true, true, true]);
+    expect(Object.values(capabilities).map((c) => c())).toEqual([true, true, true, true, true, true, true]);
   });
 
   it('reports none of them in Safari', () => {
     vi.stubGlobal('chrome', safariLike());
-    expect(Object.values(capabilities).map((c) => c())).toEqual([false, false, false, false, false, false]);
+    expect(Object.values(capabilities).map((c) => c())).toEqual([false, false, false, false, false, false, false]);
   });
 });
 

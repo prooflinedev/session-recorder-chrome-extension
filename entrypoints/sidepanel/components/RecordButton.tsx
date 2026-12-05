@@ -12,6 +12,7 @@ import { ChevronDown, Video, Mic, FileJson2 } from 'lucide-react';
 import { CAPTURE_DETAIL_LEVELS } from '@/lib/session/settings';
 import { VoiceSetupModal } from './VoiceSetupModal';
 import { useRecordSetup } from './useRecordSetup';
+import { capabilities } from '@/lib/platform';
 
 /** A compact switch row inside the popover: icon, label + hint, toggle. */
 function OptionRow({
@@ -128,13 +129,15 @@ export function RecordButton(): React.JSX.Element {
             <div className="detail-pop__head">
               <span>Also capture</span>
             </div>
-            <OptionRow
-              icon={<Video size={15} strokeWidth={1.9} />}
-              label="Video"
-              hint="Record the tab, with its sound, from the start"
-              on={videoFromStart}
-              onChange={onVideo}
-            />
+            {capabilities.tabCapture() && (
+              <OptionRow
+                icon={<Video size={15} strokeWidth={1.9} />}
+                label="Video"
+                hint="Record the tab, with its sound, from the start"
+                on={videoFromStart}
+                onChange={onVideo}
+              />
+            )}
             <OptionRow
               icon={<Mic size={15} strokeWidth={1.9} />}
               label="Mic"

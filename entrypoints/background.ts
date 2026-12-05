@@ -1618,7 +1618,10 @@ class Orchestrator {
     if (on) {
       const session = this.current;
       if (!session) throw new Error('No active session to narrate.');
-      if (!(await this.isMicGranted())) {
+      // Chrome's offscreen document can't show the permission prompt, so a
+      // visible page asks first. In Safari the recorder window hosts the
+      // recorder and shows the prompt itself.
+      if (capabilities.offscreen() && !(await this.isMicGranted())) {
         await this.requestMicPermission();
       }
       await this.ensureOffscreen();
@@ -1817,7 +1820,10 @@ class Orchestrator {
   private async ensureOffscreen(): Promise<void> {
     if (this.offscreenCreating) return this.offscreenCreating;
     if (!capabilities.offscreen()) {
-      throw new Error('Microphone and video recording are not available in this browser yet.');
+      // No offscreen documents (Safari): the recorder window hosts the same
+      // page in a hidden frame (sidepanel AudioHost). It must be open.
+      if (await this.hasOffscreen()) return;
+      throw new Error('Keep the Session Recorder window open to record with the microphone.');
     }
     if (await this.hasOffscreen()) return;
     this.offscreenCreating = chrome.offscreen
@@ -1840,6 +1846,13 @@ class Orchestrator {
   }
 
   private async hasOffscreen(): Promise<boolean> {
+    if (!capabilities.offscreen()) {
+      const reply = await Promise.race([
+        chrome.runtime.sendMessage({ kind: 'offscreen/ping', [OFFSCREEN_MARKER]: true }).catch(() => undefined),
+        new Promise<undefined>((r) => setTimeout(() => r(undefined), 1000)),
+      ]);
+      return (reply as { ok?: boolean } | undefined)?.ok === true;
+    }
     try {
       const contexts = await chrome.runtime.getContexts({
         contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],

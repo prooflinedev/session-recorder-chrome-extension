@@ -12,6 +12,7 @@ import { CaptureBar } from './components/CaptureBar';
 import { Timeline } from './components/Timeline';
 import { SessionList } from './components/SessionList';
 import { SiteAccess } from './components/SiteAccess';
+import { AudioHost } from './components/AudioHost';
 
 export function App(): React.JSX.Element {
   const {
@@ -44,6 +45,7 @@ export function App(): React.JSX.Element {
         </div>
       )}
       <SiteAccess />
+      <AudioHost />
       <main className="app__body">
         {!ready ? (
           <p className="app__loading">Loading…</p>

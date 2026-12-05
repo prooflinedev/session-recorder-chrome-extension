@@ -114,7 +114,8 @@ async function emitSegment(blob: Blob, tStart: number, tEnd: number): Promise<vo
 function startRecorder(): void {
   if (!stream) return;
   chunks = [];
-  const rec = new MediaRecorder(stream, { mimeType });
+  const rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+  if (!mimeType) mimeType = rec.mimeType;
   rec.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) chunks.push(e.data);
   };
@@ -467,9 +468,9 @@ async function handleStart(
   }
 
   sessionId = id;
-  mimeType = MediaRecorder.isTypeSupported(MIME_PREFERRED)
-    ? MIME_PREFERRED
-    : 'audio/webm';
+  // Chrome and current Safari record WebM/Opus; anything else gets what it can.
+  mimeType =
+    [MIME_PREFERRED, 'audio/webm', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
   perfStart = performance.now();
   baseOffset = Math.max(0, Date.now() - startedAt);
   state = 'recording';
@@ -562,6 +563,11 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
   if (!msg || typeof msg.kind !== 'string') return false;
 
   switch (msg.kind) {
+    // Where this page is hosted in the recorder window instead of an offscreen
+    // document (Safari), the background checks that it is there.
+    case 'offscreen/ping':
+      sendResponse({ ok: true });
+      return false;
     case 'audio/decode-pcm': {
       const dataUrl = (raw as { dataUrl: string }).dataUrl;
       void decodePcm16(dataUrl).then(pcmBase64 => sendResponse({ pcmBase64 })).catch(() => sendResponse({ error: 'Recorded audio could not be decoded.' }));
