@@ -1,7 +1,7 @@
 import { PROOFLINE_SETTINGS_KEY } from '@/lib/proofline/settings';
 import { publishProoflineReport } from '@/lib/proofline/reports';
 import { prooflineRequest } from '@/lib/proofline/client';
-import { isProoflinePublication, publicationUrl, publicationReady } from '@/lib/sharing/draft';
+import { samePublication, isProoflinePublication, publicationUrl, publicationReady } from '@/lib/sharing/draft';
 import { useEffect, useReducer, useRef } from 'react';
 import { getAssets, getEvents, getSession } from '@/lib/storage';
 import type { BuildBundleInput } from '@/lib/export/bundle';
@@ -39,6 +39,7 @@ import { initialShareState, shareReducer, type ShareState } from './reducer';
 
 type Recording = Omit<BuildBundleInput, 'level'>;
 class DraftConflictError extends Error {}
+class UnsavedDraftError extends Error {}
 
 export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) {
   const [state, dispatch] = useReducer(shareReducer, initialLevel, initialShareState);
@@ -54,7 +55,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
   const contractBaseline = useRef<string>();
   const contractRevision = useRef(0);
   const saveFailed = useRef(false);
-  const conflictPending = useRef(false);
+  const generatedPending = useRef(false);
   const preparingLevel = useRef<VerbosityLevel>(initialLevel);
   const draftKey = `shareDraft:${sessionId}`;
   const progress = (message: string) => dispatch({ type: 'progress', message });
@@ -82,6 +83,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
   // changes and cancellation. User actions explicitly prepare/save/run below.
   useEffect(() => {
     let active = true;
+    let latestDuringLoad: SavedDraft | undefined;
     void (async () => {
       if (!sessionId) throw new Error('Open Share report from a recorded session.');
       const [session, settings, saved, events, assets] = await Promise.all([
@@ -96,7 +98,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       if (session.status !== 'stopped')
         throw new Error('Stop the recording before sharing it.');
       if (!active) return;
-      const draft = saved[draftKey] as SavedDraft | undefined;
+      const draft = latestDuringLoad ?? (saved[draftKey] as SavedDraft | undefined);
       draftBaseline.current = { ...(draft?.draft ?? initialDraft(session.name)) };
       contractBaseline.current = draft?.contractResult;
       recording.current = { session, events, assets };
@@ -111,6 +113,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     ) => {
       if (area === 'local' && changes[draftKey]?.newValue) {
         const saved = changes[draftKey].newValue as SavedDraft;
+        if (!recording.current) latestDuringLoad = saved;
         if (!pendingContract.current) contractBaseline.current = saved.contractResult;
         if (draftBaseline.current) {
           for (const field of ['title', 'body'] as const) {
@@ -163,37 +166,50 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     };
   }
   function refreshSaved(saved: SavedDraft) {
-    const draftSource = pendingDraft.current.body !== undefined ? 'edited'
+    const locked = !!(saved.attempt || saved.issue);
+    if (locked && (Object.keys(pendingDraft.current).length || Object.keys(pendingPatch.current).length || pendingContract.current)) {
+      if (Object.keys(pendingDraft.current).length) {
+        dispatch({ type: 'recover-text', draft: { ...saved.draft, ...pendingDraft.current } });
+      }
+      draftBaseline.current = { ...saved.draft };
+      contractBaseline.current = saved.contractResult;
+      pendingDraft.current = {};
+      pendingPatch.current = {};
+      pendingContract.current = undefined;
+      generatedPending.current = false;
+      draftConflictPending.current = false;
+      saveFailed.current = false;
+      dispatch({ type: 'unsaved', value: false });
+      dispatch({ type: 'error', message: 'The filing state changed in another tab. Local edits were not applied to the filed or pending issue.' });
+    }
+    const draftSource = generatedPending.current ? 'generated' : pendingDraft.current.body !== undefined ? 'edited'
       : pendingDraft.current.title !== undefined && (saved.draftSource ?? 'initial') === 'initial'
         ? 'title-edited' : saved.draftSource;
     dispatch({
       type: 'saved',
-      saved: { ...saved, draft: { ...saved.draft, ...pendingDraft.current }, draftSource },
+      saved: { ...saved, ...pendingPatch.current, draft: { ...saved.draft, ...pendingDraft.current }, draftSource },
     });
     const level = saved.publication?.level;
     if (level && level !== preparingLevel.current && recording.current)
       void prepare(recording.current, level);
   }
-  async function waitForEdits(signal?: AbortSignal) {
-    signal?.throwIfAborted();
-    if (signal) {
-      let onAbort: (() => void) | undefined;
-      try {
-        await Promise.race([
-          writes.current,
-          new Promise<never>((_, reject) => {
-            onAbort = () => reject(signal.reason);
-            signal.addEventListener('abort', onAbort, { once: true });
-            if (signal.aborted) onAbort();
-          }),
-        ]);
-      } finally {
-        if (onAbort) signal.removeEventListener('abort', onAbort);
-      }
-    } else await writes.current;
-    signal?.throwIfAborted();
+  async function waitForEdits(signal: AbortSignal) {
+    signal.throwIfAborted();
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([
+        writes.current,
+        new Promise<never>((_, reject) => {
+          onAbort = () => reject(signal.reason);
+          signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
+    signal.throwIfAborted();
     if (saveFailed.current)
-      throw new Error('An edit was not saved. Review the draft and retry the edit before continuing.');
+      throw new UnsavedDraftError('An edit was not saved. Review the draft and retry the edit before continuing.');
   }
   function persistEdit(
     patch: Partial<SavedDraft>,
@@ -218,6 +234,11 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
         const contract = pendingContract.current;
         const edits = { ...pendingDraft.current };
         const fields = { ...pendingPatch.current };
+        if (latest.issue || latest.attempt) {
+          refreshSaved(latest);
+          return;
+        }
+        if (!contract && !Object.keys(edits).length && !Object.keys(fields).length) return;
         if (draftConflictPending.current)
           throw new DraftConflictError('The draft changed in another tab. Your edits are unsaved. Retry saving to apply them.');
         const conflictingField = (['title', 'body'] as const).find(field =>
@@ -225,47 +246,49 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
         );
         if (conflictingField) {
           draftConflictPending.current = true;
-          conflictPending.current = true;
           draftBaseline.current = { ...latest.draft };
           refreshSaved(latest);
           throw new DraftConflictError('The draft changed in another tab. Your edits are unsaved. Retry saving to apply them.');
         }
-        if (contract && (latest.attempt || latest.issue || latest.contractResult !== contract.expected)) {
+        if (contract && latest.contractResult !== contract.expected) {
           pendingContract.current = undefined;
-          conflictPending.current = true;
           contractBaseline.current = latest.contractResult;
           refreshSaved(latest);
-          throw new DraftConflictError('The saved issue or contract result changed in another tab. Review the latest draft.');
+          dispatch({ type: 'error', message: 'The contract result changed in another tab. Review it and add or remove the result again if needed.' });
         }
-        const lockedRepository = latest.attempt?.repository ?? latest.issue?.repository;
-        if (lockedRepository && fields.repository !== undefined && fields.repository !== lockedRepository) {
-          if (pendingPatch.current.repository === fields.repository) delete pendingPatch.current.repository;
-          conflictPending.current = true;
-          refreshSaved(latest);
-          throw new DraftConflictError('The issue destination changed in another tab. Review the latest draft.');
+        if (!pendingContract.current && !Object.keys(edits).length && !Object.keys(fields).length) {
+          saveFailed.current = false;
+          dispatch({ type: 'unsaved', value: false });
+          return;
         }
         const saved: SavedDraft = { ...latest, ...fields };
         // An earlier write may have failed. Include those unsaved edits too.
         if (Object.keys(edits).length) {
           saved.draft = { ...latest.draft, ...edits };
           const currentSource = latest.draftSource ?? (stored ? 'edited' : 'initial');
-          saved.draftSource = edits.body !== undefined ? 'edited'
+          saved.draftSource = generatedPending.current ? 'generated' : edits.body !== undefined ? 'edited'
             : currentSource === 'initial' ? 'title-edited' : currentSource;
         }
-        if (contract) saved.contractResult = contract.value;
-        if (latest.attempt || latest.issue) saved.repository = latest.attempt?.repository ?? latest.issue!.repository;
-        await chrome.storage.local.set({ [draftKey]: saved });
+        const applyContract = contract && contract === pendingContract.current;
+        if (applyContract) saved.contractResult = contract.value;
+        const update: Record<string, unknown> = { [draftKey]: saved };
+        if (fields.repository !== undefined) {
+          try { update[LAST_REPOSITORY_KEY] = repositoryPath(fields.repository); }
+          catch { /* An incomplete repository belongs only to this draft. */ }
+        }
+        await chrome.storage.local.set(update);
         draftBaseline.current = { ...saved.draft };
         if (pendingPatch.current.repository === fields.repository) delete pendingPatch.current.repository;
         for (const field of ['title', 'body'] as const) {
           if (pendingDraft.current[field] === edits[field]) delete pendingDraft.current[field];
         }
-        if (contract) {
+        if (applyContract) {
           contractBaseline.current = saved.contractResult;
           if (pendingContract.current?.revision === contract.revision) pendingContract.current = undefined;
           else if (pendingContract.current) pendingContract.current.expected = saved.contractResult;
         }
-        if (!Object.keys(pendingDraft.current).length && !Object.keys(pendingPatch.current).length && !pendingContract.current && !conflictPending.current) {
+        if (!Object.keys(pendingDraft.current).length && !Object.keys(pendingPatch.current).length && !pendingContract.current) {
+          generatedPending.current = false;
           saveFailed.current = false;
           dispatch({ type: 'unsaved', value: false });
         }
@@ -284,6 +307,8 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     });
   }
   function editDraft(patch: Partial<IssueDraft>) {
+    if (operation.current || state.issue || state.attempt) return;
+    generatedPending.current = false;
     const draft = { ...state.draft, ...patch };
     const draftSource =
       patch.body !== undefined
@@ -296,17 +321,12 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
   }
   function setContractResult(result?: string) {
     if (operation.current || state.issue || state.attempt) return;
-    if (!draftConflictPending.current) conflictPending.current = false;
     persistEdit({}, undefined, { value: result });
   }
   function editRepository(repository: string) {
     if (operation.current || state.attempt || state.issue) return;
     dispatch({ type: 'repository', repository });
     persistEdit({ repository });
-    try {
-      const path = repositoryPath(repository);
-      void rememberRepository(path).catch(() => dispatch({ type: 'error', message: 'Could not remember the repository selection.' }));
-    } catch { /* An incomplete typed repository is saved only with this draft. */ }
   }
   async function remember(publication?: Publication) {
     // A publication can already exist remotely, even if a local edit failed.
@@ -328,12 +348,16 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     try {
       await task(controller.signal);
     } catch (error) {
-      dispatch({
-        type: 'error',
-        message: controller.signal.aborted
-          ? 'Cancelled. Saved drafts and published reports are kept. If GitHub received the request, use Check GitHub issue before retrying.'
-          : errorMessage(error),
-      });
+      if (error instanceof UnsavedDraftError && !controller.signal.aborted) {
+        dispatch({ type: 'unsaved', value: true, message: error.message });
+      } else {
+        dispatch({
+          type: 'error',
+          message: controller.signal.aborted
+            ? 'Cancelled. Saved drafts and published reports are kept. If GitHub received the request, use Check GitHub issue before retrying.'
+            : errorMessage(error),
+        });
+      }
     } finally {
       operation.current = undefined;
       dispatch({ type: 'finish' });
@@ -378,6 +402,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       await waitForEdits(signal);
       await navigator.locks.request(draftKey, { signal }, async () => {
         const stored = (await chrome.storage.local.get(draftKey))[draftKey] as SavedDraft | undefined;
+        signal.throwIfAborted();
         const latest = stored ?? snapshot();
         if (latest.issue || latest.attempt || latest.draft.title !== state.draft.title || latest.draft.body !== state.draft.body) {
           refreshSaved(latest);
@@ -385,8 +410,18 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
         }
         signal.throwIfAborted();
         const saved: SavedDraft = { ...latest, draft, draftSource: 'generated' };
-        await chrome.storage.local.set({ [draftKey]: saved });
-        dispatch({ type: 'saved', saved });
+        try {
+          await chrome.storage.local.set({ [draftKey]: saved });
+        } catch {
+          draftBaseline.current = { ...latest.draft };
+          pendingDraft.current = { ...draft };
+          generatedPending.current = true;
+          saveFailed.current = true;
+          refreshSaved(latest);
+          throw new UnsavedDraftError('Summary generated but not saved. Keep this tab open and retry saving.');
+        }
+        draftBaseline.current = { ...draft };
+        refreshSaved(saved);
       });
       progress('Summary ready.');
     });
@@ -429,23 +464,28 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     });
   }
   function unpublish() {
-    return run('delete', async () => {
-      if (!state.publication) return;
+    return run('delete', async signal => navigator.locks.request(draftKey, { signal }, async () => {
+      if (!state.publication || !state.confirmingDelete) return;
+      const saved = (await chrome.storage.local.get(draftKey))[draftKey] as SavedDraft | undefined;
+      if (!saved || !samePublication(saved.publication, state.publication)) {
+        dispatch({ type: 'confirm-delete', confirming: false });
+        if (saved) refreshSaved(saved);
+        throw new Error('The publication changed. Review the current report before deleting it.');
+      }
+      signal.throwIfAborted();
       if (isProoflinePublication(state.publication)) {
         const settings = await loadSharingSettings();
         if (settings.proofline?.connection?.organizationId !== state.publication.organizationId) throw new Error('Reconnect the original Proofline workspace to delete this report.');
-        await prooflineRequest(settings.proofline, `/reports/${state.publication.id}`, { method: 'DELETE' });
-        await remember();
-        progress('Report deleted. Local recording kept.');
-        return;
+        await prooflineRequest(settings.proofline, `/reports/${state.publication.id}`, { method: 'DELETE', signal });
+      } else {
+        const config = await publishedConfig();
+        signal.throwIfAborted();
+        await deletePublishedReport(config, state.publication.deployment.id);
       }
-      await deletePublishedReport(
-        await publishedConfig(),
-        state.publication.deployment.id,
-      );
-      await remember();
-      progress('Report unpublished. Local recording kept.');
-    });
+      await chrome.storage.local.set({ [draftKey]: { ...saved, publication: undefined } });
+      dispatch({ type: 'publication' });
+      progress('Report deleted. Local recording kept.');
+    }));
   }
   const finalBody = state.publication && publicationReady(state.publication)
     ? issueBody(withContractResult(state.draft, state.contractResult), publicationUrl(state.publication))
@@ -490,9 +530,10 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     });
   }
   function copyIssue() {
-    return run('copy', async () => {
-      await waitForEdits();
+    return run('copy', async signal => {
+      await waitForEdits(signal);
       const saved = (await chrome.storage.local.get(draftKey))[draftKey] as SavedDraft | undefined;
+      signal.throwIfAborted();
       if (saved && (saved.draft.title !== state.draft.title || saved.draft.body !== state.draft.body ||
         saved.contractResult !== state.contractResult ||
         JSON.stringify(saved.publication) !== JSON.stringify(state.publication))) {
@@ -525,7 +566,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     recording: recording.current,
     actions: {
       setContractResult,
-      retrySave: () => { conflictPending.current = false; draftConflictPending.current = false; persistEdit({}); },
+      retrySave: () => { draftConflictPending.current = false; persistEdit({}); },
       editDraft,
       editRepository,
       generate,

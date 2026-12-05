@@ -277,7 +277,7 @@ export interface NetBody {
   /** Possibly truncated and/or redacted body text. */
   text?: string;
   truncated?: boolean;
-  /** Whether the recorder replaced a response value during capture. Absent on older recordings. */
+  /** Whether the recorder replaced a response value during capture. Set for captured textual responses. Older recordings and binary or unavailable bodies can omit it. */
   redacted?: boolean;
   /** Original (pre-truncation) size in bytes. */
   originalSize?: number;

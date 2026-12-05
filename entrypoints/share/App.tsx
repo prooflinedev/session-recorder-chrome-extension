@@ -179,14 +179,21 @@ function FileIssueAction({ share }: { share: ShareModel }) {
 }
 function ShareStatus({ share }: { share: ShareModel }) {
   const { state, busy, actions, publishLimit } = share;
-  if (!state.phase && !state.error && !busy && !publishLimit) return null;
+  if (!state.recoveredDraft && !state.unsaved && !state.phase && !state.error && !busy && !publishLimit) return null;
   return (
     <div className="report-feedback" aria-live="polite">
       {state.phase && <span role="status">{state.phase}</span>}
-      {(state.error || publishLimit) && (
+      {(state.error || state.saveError || publishLimit) && (
         <span className="export__error" role="alert">
-          {state.error || publishLimit}
+          {state.error || state.saveError || publishLimit}
         </span>
+      )}
+      {state.recoveredDraft && (
+        <details>
+          <summary>Recover local text from before filing</summary>
+          <textarea aria-label="Unsaved text from before filing" readOnly
+            value={state.recoveredDraft.title + '\n\n' + state.recoveredDraft.body} />
+        </details>
       )}
       {state.unsaved && !busy && (
         <button type="button" className="btn btn--ghost btn--sm" onClick={actions.retrySave}>
@@ -227,7 +234,7 @@ function IssueDraft({ share }: { share: ShareModel }) {
         aria-label="Issue title"
         value={state.draft.title}
         maxLength={120}
-        disabled={busy || !!state.issue}
+        disabled={busy || !!state.issue || !!state.attempt}
         onChange={(e) => actions.editDraft({ title: e.target.value })}
       />
       <div className="draft-tools">
@@ -243,7 +250,7 @@ function IssueDraft({ share }: { share: ShareModel }) {
         <button
           type="button"
           className="text-action"
-          disabled={busy || !!state.issue}
+          disabled={busy || !!state.issue || !!state.attempt}
           onClick={toggleEditing}
         >
           {editing ? <Check size={13} /> : <Pencil size={13} />}{' '}
@@ -256,7 +263,7 @@ function IssueDraft({ share }: { share: ShareModel }) {
           aria-label="Issue summary · Markdown"
           rows={10}
           value={state.draft.body}
-          disabled={busy}
+          disabled={busy || !!state.issue || !!state.attempt}
           onChange={(e) => actions.editDraft({ body: e.target.value })}
         />
       ) : initial ? (

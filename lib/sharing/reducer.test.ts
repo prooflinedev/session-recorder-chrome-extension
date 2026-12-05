@@ -55,9 +55,14 @@ describe('share workflow state', () => {
     const draft = withContractResult({ title: 't', body: 'body' }, 'a\rb\r\nc\nd');
     expect(draft.body).toContain('    a\n    b\n    c\n    d');
   });
+  it('separates evidence from indented code in the draft', () => {
+    const draft = withContractResult({ title: 't', body: '    original code' }, 'actual evidence');
+    expect(marked.parse(draft.body, { async: false })).toMatch(/actual evidence\n<\/code><\/pre>[\s\S]*<pre><code>original code/);
+  });
   it('keeps the evidence heading outside an unclosed draft code fence', () => {
     const draft = withContractResult({ title: 't', body: '```js\nunfinished' }, '/orderId: invalid');
     const html = marked.parse(draft.body, { async: false });
+    expect(html).toContain('<pre><code>/orderId: invalid');
     expect(html).toContain('<h3>API contract check</h3>');
     expect(html.indexOf('<h3>')).toBeLessThan(html.indexOf('<pre><code class="language-js">'));
   });

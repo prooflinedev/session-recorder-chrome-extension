@@ -163,13 +163,16 @@ describe('NetworkCapturer API-spec full-body capture', () => {
     for (const [body, redacted] of [
       ['{"token":"secret"}', true],
       ['{"note":"«redacted»"}', false],
+      ['{"token":"«redacted»"}', false],
     ] as const) {
       const { cap, emitted } = makeCapturer({
         send: vi.fn(async () => ({ body, base64Encoded: false })),
       });
       finishXhr(cap, 'https://api.example.com/v1/users');
       await vi.waitFor(() => expect(emitted).toHaveLength(1));
-      expect(payloadOf(emitted[0]!).responseBody?.redacted).toBe(redacted);
+      const response = payloadOf(emitted[0]!).responseBody;
+      expect(response?.redacted).toBe(redacted);
+      expect(JSON.parse(response!.text!)).toEqual(JSON.parse(body.replace("secret", "«redacted»")));
     }
   });
 

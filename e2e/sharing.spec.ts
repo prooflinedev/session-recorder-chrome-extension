@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   test,
   expect,
@@ -224,7 +225,7 @@ test('files an issue in one click with an automatic summary and protected report
       expect(payload.body).toContain('/orderId:');
       expect(payload.body).toContain('Expected "string"');
       expect(payload.body).toContain('Instance type "null"');
-      expect(payload.body).toContain('checkout-api.json');
+      expect(payload.body).toContain('checkout-api.json, SHA-256 ' + createHash('sha256').update(JSON.stringify(contract)).digest('hex'));
       expect(payload.body).toContain(reportUrl);
       expect(payload.body).toContain('session-recorder:');
       await route.fulfill({
@@ -250,7 +251,7 @@ test('files an issue in one click with an automatic summary and protected report
   const schema = { type: 'object', properties: { orderId: { type: 'string' } } };
   const contract = {
     openapi: '3.1.0', info: { title: 'Checkout', version: '1' },
-    servers: [{ url: 'http://localhost:5319/api' }],
+    servers: [{ url: '/api' }],
     paths: { '/orders': { get: { responses: { 200: {
       description: 'OK', content: { 'application/json': { schema } },
     } } } } },
@@ -287,9 +288,17 @@ test('files an issue in one click with an automatic summary and protected report
   await page.getByRole('button', { name: 'Check response' }).click();
   await expect(page.getByRole('status')).toContainText('5 MiB or smaller');
   await page.getByLabel('Contract file').setInputFiles({
+    name: 'invalid-utf8.json', mimeType: 'application/json',
+    buffer: Buffer.concat([Buffer.from('{"bad'), Buffer.from([0xff]), Buffer.from('":true}')]),
+  });
+  await page.getByRole('button', { name: 'Check response' }).click();
+  await expect(page.getByRole('status')).toContainText(/encoded|encoding|UTF-8/i);
+  await page.getByLabel('Contract file').setInputFiles({
     name: 'checkout-api.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(contract)),
   });
   await page.getByRole('button', { name: 'Check response' }).click();
+  await expect(page.getByRole('button', { name: 'Add result to issue draft' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Use this contract for http://localhost:5319' }).click();
   await page.evaluate(() => {
     const storage = chrome.storage.local;
     const save = storage.set.bind(storage);
@@ -422,21 +431,23 @@ test('keeps contract evidence and draft edits consistent across share tabs', asy
     await expect(page.getByRole('button', { name: 'Add result to issue draft' })).toBeVisible();
   }
   const draftKey = `shareDraft:${sessionId}`;
-  await second.evaluate(async key => {
-    await new Promise<void>(resolve => {
-      void navigator.locks.request(key, async () => {
-        await new Promise<void>(release => {
-          (globalThis as any).releaseDraftLock = release;
-          resolve();
-        });
-      });
-    });
+  // Pause the first write after it has taken its snapshot.
+  await first.evaluate(key => {
+    const storage = chrome.storage.local;
+    const write = storage.set.bind(storage);
+    storage.set = async items => {
+      if (key in items) {
+        storage.set = write;
+        await new Promise<void>(resolve => { (globalThis as any).releaseAttachmentWrite = resolve; });
+      }
+      return write(items);
+    };
   }, draftKey);
-  await first.getByRole('button', { name: 'Add result to issue draft' }).evaluate(button => {
-    (button as HTMLButtonElement).click();
-    (button as HTMLButtonElement).click();
-  });
-  await second.evaluate(() => (globalThis as any).releaseDraftLock());
+  const add = first.getByRole('button', { name: 'Add result to issue draft' });
+  await add.click();
+  await first.waitForFunction(() => !!(globalThis as any).releaseAttachmentWrite);
+  await add.click();
+  await first.evaluate(() => (globalThis as any).releaseAttachmentWrite());
   await expect(first.getByLabel('Attached contract result')).toContainText('/orderId:');
   await expect(first.getByRole('alert')).toHaveCount(0);
   await second.getByLabel('Issue title').fill('Changed in the second tab');
@@ -509,6 +520,22 @@ test('keeps contract evidence and draft edits consistent across share tabs', asy
   await expect(second.getByLabel('Attached contract result')).toContainText('Changed in another tab');
   await expect(second.getByLabel('Issue title')).toHaveValue('My pending title');
 
+  await expect(second.getByRole('button', { name: 'Retry saving' })).toHaveCount(0);
+  await background.evaluate(async key => {
+    const saved = (await chrome.storage.local.get(key))[key];
+    await chrome.storage.local.set({ [key]: { ...saved, publication: {
+      level: 'L2', destination: { accountId: 'a', projectName: 'p' },
+      deployment: { id: 'd', url: 'https://test.pages.dev', latest_stage: { name: 'deploy', status: 'success' } },
+    } } });
+  }, draftKey);
+  await second.evaluate(() => {
+    navigator.clipboard.writeText = async body => { (globalThis as any).copiedBody = body; };
+  });
+  await second.getByText('Report options').click();
+  await second.getByRole('button', { name: 'Copy issue Markdown' }).click();
+  await expect.poll(() => second.evaluate(() => (globalThis as any).copiedBody)).toContain('Changed in another tab');
+  expect(await second.evaluate(() => (globalThis as any).copiedBody)).not.toContain('contract.json');
+
   await first.reload();
   await first.getByText('Check an API response against a contract').click();
   const selector = first.getByLabel('Recorded request');
@@ -528,6 +555,7 @@ test('keeps contract evidence and draft edits consistent across share tabs', asy
     });
   }, draftKey);
   await first.getByRole('button', { name: 'Add result to issue draft' }).click();
+  await first.getByLabel('Issue title').fill('Must never replace the filed title');
   await background.evaluate(async id => {
     const key = `shareDraft:${id}`;
     const saved = (await chrome.storage.local.get(key))[key];
@@ -541,6 +569,11 @@ test('keeps contract evidence and draft edits consistent across share tabs', asy
   const saved = await background.evaluate(async id => chrome.storage.local.get(`shareDraft:${id}`), sessionId);
   expect(saved[`shareDraft:${sessionId}`].contractResult).toBe('Changed in another tab');
   expect(saved[`shareDraft:${sessionId}`].attempt.id).toBe('pending');
+  expect(saved[`shareDraft:${sessionId}`].draft.title).toBe('My pending title');
+  await first.getByText('Recover local text from before filing').click();
+  await expect(first.getByLabel('Unsaved text from before filing')).toHaveValue(/Must never replace the filed title/);
+  await expect(first.getByRole('button', { name: 'Retry saving' })).toHaveCount(0);
+  await expect(first.getByLabel('Issue title')).toBeDisabled();
 });
 
 test('keeps failed draft edits and blocks filing until they are saved', async ({
@@ -607,6 +640,17 @@ test('cancels summary lock waits and keeps newer cross-tab edits', async ({
   const first = await context.newPage();
   const second = await context.newPage();
   const url = extUrl(extensionId, `share.html?session=${started.session.id}`);
+  // Deliver this one change only through the final storage read. Otherwise
+  // the live listener can satisfy the conflict-refresh assertion on its own.
+  await first.addInitScript(() => {
+    const event = chrome.storage.onChanged;
+    const add = event.addListener.bind(event);
+    event.addListener = listener => add((changes, area) => {
+      const hidden = Object.values(changes).some(change =>
+        change.newValue?.draft?.title === 'Changed while generating');
+      if (!hidden) listener(changes, area);
+    });
+  });
   await first.goto(url);
   await second.goto(url);
   await first.getByText('Report options').click();
@@ -649,11 +693,55 @@ test('cancels summary lock waits and keeps newer cross-tab edits', async ({
     const data = await background.evaluate(async draftKey => chrome.storage.local.get(draftKey), key);
     return data[key]?.draft.title;
   }).toBe('Changed while generating');
+  await expect(first.getByLabel('Issue title')).not.toHaveValue('Changed while generating');
   releaseResponse();
   await expect(first.getByRole('alert')).toContainText('saved draft changed');
   await expect(first.getByLabel('Issue title')).toHaveValue('Changed while generating');
   expect(requests).toBe(1);
 
+  let modelReady!: () => void;
+  let releaseModel!: () => void;
+  const ready = new Promise<void>(resolve => { modelReady = resolve; });
+  const gate = new Promise<void>(resolve => { releaseModel = resolve; });
+  await context.route('https://api.openai.com/v1/chat/completions', async route => {
+    modelReady();
+    await gate;
+    await route.fulfill({ json: { choices: [{ finish_reason: 'stop', message: {
+      content: JSON.stringify({ title: 'Cancelled title', body: 'Cancelled body' }),
+    } }] } });
+  }, { times: 1 });
+  await regenerate.click();
+  await ready;
+  await second.evaluate(async key => {
+    await new Promise<void>(held => { void navigator.locks.request(key, async () => {
+      await new Promise<void>(release => { (globalThis as any).releaseDraftLock = release; held(); });
+    }); });
+  }, key);
+  releaseModel();
+  await first.waitForFunction(async key => (await navigator.locks.query()).pending?.some(lock => lock.name === key), key);
+  await first.getByRole('button', { name: 'Cancel' }).click();
+  await expect(first.getByRole('alert')).toContainText('Cancelled');
+  await second.evaluate(() => (globalThis as any).releaseDraftLock());
+  expect(await background.evaluate(async key => (await chrome.storage.local.get(key))[key].draft.title, key)).toBe('Changed while generating');
+
+  await first.evaluate(() => {
+    const storage = chrome.storage.local;
+    const write = storage.set.bind(storage);
+    storage.set = async items => {
+      if (Object.keys(items).some(k => k.startsWith('shareDraft:'))) {
+        storage.set = write;
+        throw new Error('Injected summary storage failure');
+      }
+      return write(items);
+    };
+  });
+  await regenerate.click();
+  await expect(first.getByRole('alert')).toContainText('Summary generated but not saved');
+  await expect(first.getByLabel('Issue title')).toHaveValue('Generated title');
+  await first.getByRole('button', { name: 'Retry saving' }).click();
+  await expect.poll(() => background.evaluate(async key => (await chrome.storage.local.get(key))[key], key))
+    .toMatchObject({ draftSource: 'generated', draft: { title: 'Generated title', body: 'Generated body' } });
+  await expect(first.getByRole('alert')).toHaveCount(0);
   await background.evaluate(async draftKey => {
     const saved = (await chrome.storage.local.get(draftKey))[draftKey];
     await chrome.storage.local.set({ [draftKey]: { ...saved, publication: {
@@ -663,6 +751,15 @@ test('cancels summary lock waits and keeps newer cross-tab edits', async ({
   }, key);
   await expect(first.getByRole('combobox', { name: 'Report detail', exact: true })).toHaveValue('L2');
 
+  await first.getByRole('button', { name: 'Unpublish report…' }).click();
+  await expect(first.getByRole('button', { name: 'Delete deployment' })).toBeVisible();
+  await background.evaluate(async draftKey => {
+    const saved = (await chrome.storage.local.get(draftKey))[draftKey];
+    saved.publication.deployment.id = 'replacement';
+    await chrome.storage.local.set({ [draftKey]: saved });
+  }, key);
+  await expect(first.getByRole('button', { name: 'Delete deployment' })).toHaveCount(0);
+
   await background.evaluate(async draftKey => {
     const saved = (await chrome.storage.local.get(draftKey))[draftKey];
     await chrome.storage.local.set({ [draftKey]: {
@@ -670,7 +767,7 @@ test('cancels summary lock waits and keeps newer cross-tab edits', async ({
     } });
   }, key);
   await expect(regenerate).toBeDisabled();
-  expect(requests).toBe(1);
+  expect(requests).toBe(2);
 });
 
 test('refuses an oversized response asset before decoding it', async ({
@@ -693,24 +790,25 @@ test('refuses an oversized response asset before decoding it', async ({
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-    const events = await new Promise<any[]>((resolve, reject) => {
-      const request = db.transaction('events').objectStore('events').getAll();
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    const event = events.find(e => e.sessionId === id && e.type === 'net-request' && e.payload.url.endsWith('/api/large'));
-    if (!event) throw new Error('Request was not recorded.');
-    event.payload.responseBody = { present: true, truncated: true, assetId: 'large-body', mime: 'application/json' };
-    const transaction = db.transaction(['events', 'assets'], 'readwrite');
-    transaction.objectStore('events').put(event);
-    const blob = new Blob([new Uint8Array(5 * 1024 * 1024 + 1)], { type: 'application/json' });
-    transaction.objectStore('assets').put({ id: 'large-body', sessionId: id, kind: 'net-body',
-      mime: 'application/json', size: blob.size, blob });
-    await new Promise<void>((resolve, reject) => {
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error);
-    });
-    db.close();
+    try {
+      const events = await new Promise<any[]>((resolve, reject) => {
+        const request = db.transaction('events').objectStore('events').getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const event = events.find(e => e.sessionId === id && e.type === 'net-request' && e.payload.url.endsWith('/api/large'));
+      if (!event) throw new Error('Request was not recorded.');
+      event.payload.responseBody = { present: true, truncated: true, assetId: 'large-body', mime: 'application/json' };
+      const transaction = db.transaction(['events', 'assets'], 'readwrite');
+      transaction.objectStore('events').put(event);
+      const blob = new Blob([new Uint8Array(5 * 1024 * 1024 + 1)], { type: 'application/json' });
+      transaction.objectStore('assets').put({ id: 'large-body', sessionId: id, kind: 'net-body',
+        mime: 'application/json', size: blob.size, blob });
+      await new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error);
+      });
+    } finally { db.close(); }
   }, sessionId);
   const page = await context.newPage();
   await page.goto(extUrl(extensionId, `share.html?session=${sessionId}`));

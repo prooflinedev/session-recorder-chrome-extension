@@ -8,8 +8,13 @@ const object = (value: unknown): value is Obj =>
 function matchesPath(template: string, pathname: string) {
   const parts = template.split('/');
   const actual = pathname.split('/');
-  return parts.length === actual.length && parts.every((part, i) =>
-    /^\{[^{}]+\}$/.test(part) ? !!actual[i] : part === actual[i]);
+  return parts.length === actual.length && parts.every((part, index) => {
+    const value = actual[index]!;
+    const parameter = /^([^{}]*)\{[^{}]+\}([^{}]*)$/.exec(part);
+    if (!parameter) return part === value;
+    const [, prefix, suffix] = parameter;
+    return value.length > prefix!.length + suffix!.length && value.startsWith(prefix!) && value.endsWith(suffix!);
+  });
 }
 
 export class ContractOriginRequired extends Error {
@@ -29,10 +34,18 @@ function findOperation(spec: Obj, paths: Obj, request: NetRequestPayload, boundO
     if (!Array.isArray(servers)) throw new Error('Invalid contract servers.');
     let candidate: { operation: Obj; literal: boolean; confirmed: boolean } | undefined;
     for (const server of servers.length ? servers : [{ url: '/' }]) {
-      if (!object(server) || typeof server.url !== 'string' || /[{}]/.test(server.url)) continue;
-      const relative = /^\/(?!\/)/.test(server.url);
-      if (!relative && !/^https?:\/\//i.test(server.url)) continue;
-      const base = new URL(server.url, url.origin);
+      if (!object(server) || typeof server.url !== 'string') continue;
+      const variables = server.variables;
+      const address = server.url.replace(/\{([^{}]+)\}/g, (placeholder, name: string) => {
+        const variable = object(variables) && Object.hasOwn(variables, name) ? variables[name] : undefined;
+        return object(variable) && typeof variable.default === 'string' ? variable.default : placeholder;
+      });
+      if (/[{}]/.test(address)) continue;
+      const relative = /^\/(?!\/)/.test(address);
+      if (!relative && !/^https?:\/\//i.test(address)) continue;
+      let base: URL;
+      try { base = relative ? new URL(address, url.origin) : new URL(address); }
+      catch { continue; }
       const route = base.pathname.replace(/\/$/, '') + path;
       if (base.origin !== url.origin || !matchesPath(route, url.pathname)) continue;
       const confirmed = !relative || boundOrigin === url.origin;
@@ -70,11 +83,10 @@ function responseSchema(root: unknown, components: Obj): Schema {
         if (!name || !Object.hasOwn(components, name)) throw new Error('Unresolved local component reference.');
         result.$ref = '#/$defs/' + name;
         if (active.has(name)) throw new Error('Recursive component schemas are not supported.');
-        if (!Object.hasOwn(defs, name)) {
-          active.add(name);
-          defs[name] = visit(components[name], depth + 1);
-          active.delete(name);
-        }
+        // Count every reachable path against the expanded schema budget.
+        active.add(name);
+        defs[name] = visit(components[name], depth + 1);
+        active.delete(name);
       } else if (key === 'properties') {
         if (!object(child)) throw new Error('Invalid properties.');
         result.properties = Object.fromEntries(Object.entries(child).map(([name, schema]) => [name, visit(schema, depth + 1)]));

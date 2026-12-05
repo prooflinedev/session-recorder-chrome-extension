@@ -2,10 +2,12 @@ import type { FilingStage } from '@/lib/sharing/file-issue';
 import type { Session, VerbosityLevel } from '@/lib/session/types';
 import type { ExportFile } from '@/lib/export/bundle';
 import { defaultSharingSettings, preferredRepository, type SharingSettings } from '@/lib/sharing/settings';
-import { initialDraft, type Publication, type SavedDraft } from '@/lib/sharing/draft';
+import { samePublication, initialDraft, type Publication, type SavedDraft } from '@/lib/sharing/draft';
 import type { IssueDraft } from '@/lib/sharing/summary';
 
 export interface ShareState {
+  recoveredDraft?: IssueDraft;
+  saveError?: string;
   unsaved: boolean;
   contractResult?: string;
   summaryRequestId?: string;
@@ -38,6 +40,7 @@ export type ShareAction =
   | { type: 'saved'; saved: SavedDraft }
   | { type: 'contract'; result?: string }
   | { type: 'unsaved'; value: boolean; message?: string }
+  | { type: 'recover-text'; draft: IssueDraft }
   | { type: 'repository'; repository: string }
   | { type: 'confirm-delete'; confirming: boolean }
   | { type: 'start'; operation: ShareState['operation'] }
@@ -107,14 +110,17 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
       };
     case 'contract':
       return { ...state, contractResult: action.result };
+    case 'recover-text':
+      return { ...state, recoveredDraft: action.draft };
     case 'unsaved':
-      return { ...state, unsaved: action.value, error: action.message ?? '' };
+      return { ...state, unsaved: action.value, phase: action.value ? '' : state.phase, saveError: action.message };
     case 'draft':
       return { ...state, draft: action.draft, draftSource: action.source ?? 'edited' };
     case 'saved':
       return {
         ...state,
         ...action.saved,
+        confirmingDelete: state.confirmingDelete && samePublication(state.publication, action.saved.publication),
         contractResult: action.saved.contractResult,
         publication: action.saved.publication,
         issue: action.saved.issue,

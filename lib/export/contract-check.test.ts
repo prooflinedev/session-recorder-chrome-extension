@@ -44,6 +44,29 @@ describe('recorded response contract check', () => {
     for (const url of ['https://other.test/v1/orders', 'https://example.test/orders'])
       expect(() => checkContract(api, { ...request, url }, '{}')).toThrow('match');
   });
+  it('skips malformed server entries and matches literal text around a parameter', () => {
+    const api = { ...spec, servers: [{ url: 'https://' }, ...spec.servers],
+      paths: { '/report-{id}.json': spec.paths['/orders'] } };
+    const check = (path: string) => checkContract(api, { ...request, url: 'https://example.test/' + path }, '{"orderId":"1"}');
+    expect(check('report-123.json')).toContain('passed');
+    expect(() => check('report-.json')).toThrow('match');
+    expect(() => check('report-123Xjson')).toThrow('match');
+  });
+  it('matches only the declared default server when variables are present', () => {
+    const api = { ...spec, servers: [{ url: 'https://{host}/{version}', variables: {
+      host: { default: 'example.test' }, version: { default: 'v1' },
+    } }] };
+    expect(checkContract(api, { ...request, url: 'https://example.test/v1/orders' }, '{"orderId":"1"}')).toContain('passed');
+    expect(() => checkContract(api, { ...request, url: 'https://elsewhere.test/v1/orders' }, '{}')).toThrow('match');
+  });
+  it('checks depth when the same component is referenced again deeper in the schema', () => {
+    let nested: object = { $ref: '#/components/schemas/Shared' };
+    for (let i = 0; i < 60; i++) nested = { items: nested };
+    let shared: object = { type: 'string' };
+    for (let i = 0; i < 8; i++) shared = { items: shared };
+    const schemas = { Shared: shared, Order: { properties: { shallow: { $ref: '#/components/schemas/Shared' }, nested } } };
+    expect(() => checkContract({ ...spec, components: { schemas } }, request, '{}')).toThrow('complexity');
+  });
   it('requires an explicit origin for a relative server', () => {
     const api = { ...spec, servers: [{ url: '/' }] };
     let origin: string | undefined;

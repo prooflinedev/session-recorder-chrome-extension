@@ -16,6 +16,8 @@ export function ContractCheck({ recording, disabled, addToDraft }: Props) {
   const [error, setError] = useState('');
   const [origin, setOrigin] = useState('');
   const revision = useRef(0);
+  const reading = useRef(false);
+  const [checking, setChecking] = useState(false);
   const event = events.find(item => item.id === selected);
   function clear() {
     revision.current++;
@@ -24,7 +26,9 @@ export function ContractCheck({ recording, disabled, addToDraft }: Props) {
     setOrigin('');
   }
   async function check(confirmedOrigin?: string) {
-    if (!event || !file) return;
+    if (!event || !file || reading.current) return;
+    reading.current = true;
+    setChecking(true);
     clear();
     const current = revision.current;
     const request = event.payload;
@@ -44,7 +48,7 @@ export function ContractCheck({ recording, disabled, addToDraft }: Props) {
       if (text.length > 5 * 1024 * 1024) throw new Error('The captured response exceeds the 5 MiB text limit.');
       const bytes = await file.arrayBuffer();
       if (current !== revision.current) return;
-      const spec = JSON.parse(new TextDecoder().decode(bytes));
+      const spec = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
       const finding = checkContract(spec, request, text, confirmedOrigin);
       const digest = await crypto.subtle.digest('SHA-256', bytes);
       const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
@@ -60,6 +64,9 @@ export function ContractCheck({ recording, disabled, addToDraft }: Props) {
       const message = cause instanceof Error ? cause.message : 'Unknown error';
       setError(message);
       if (cause instanceof ContractOriginRequired) setOrigin(cause.origin);
+    } finally {
+      reading.current = false;
+      setChecking(false);
     }
   }
   if (!events.length) return null;
@@ -72,9 +79,9 @@ export function ContractCheck({ recording, disabled, addToDraft }: Props) {
       </select>
     </label>
     <label>Contract file <input type="file" accept=".json,application/json" onChange={e => { clear(); setFile(e.target.files?.[0]); }} /></label>
-    <button type="button" disabled={!event || !file} onClick={() => void check()}>Check response</button>
+    <button type="button" disabled={!event || !file || checking} onClick={() => void check()}>Check response</button>
     {error && <p role="status">Could not check: {error}</p>}
-    {origin && <button type="button" onClick={() => void check(origin)}>Use this contract for {origin}</button>}
+    {origin && <button disabled={checking} type="button" onClick={() => void check(origin)}>Use this contract for {origin}</button>}
     {result && <><pre className="contract-result">{result}</pre><button type="button" disabled={disabled} onClick={() => addToDraft(result)}>Add result to issue draft</button></>}
   </details>;
 }

@@ -125,3 +125,9 @@ While recording, toggle **Annotate**. Click a highlighted element or drag a free
 Settings have dedicated Capture, Privacy, Transcription, Publishing, AI summaries, GitHub and Storage pages, with hash links and browser Back navigation.
 
 Stopping opens the report-first workspace. **File issue** stays in the header; evidence appears below the draft, and technical events and report options stay collapsed. **Full timeline** opens all captured events and download tools. The panel, settings and report follow system light/dark appearance.
+
+## Check a recorded API response
+
+In the share page, open **Check an API response against a contract**, select the recorded request and choose an OpenAPI 3.1 JSON file. For a server path beginning with `/`, confirm the recorded origin. **Add result to issue draft** includes the checked request, contract filename, SHA-256 fingerprint and result in the issue.
+
+The checker compares JSON types, required fields, properties and array items, including local component references. Use an absolute server URL or a path starting with `/` because a local file has no known hosting URL for resolving document-relative server paths. Server variables use their declared defaults. Route matching supports one parameter per path segment, including a literal prefix or suffix. JSON numbers use JavaScript precision, so this check is unsuitable for distinctions that depend on exact decimal arithmetic.

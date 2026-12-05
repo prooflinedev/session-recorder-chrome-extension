@@ -24,6 +24,14 @@ export function isProoflinePublication(
 ): publication is ProoflinePublication {
   return 'provider' in publication && publication.provider === 'proofline';
 }
+export function samePublication(left?: Publication, right?: Publication): boolean {
+  if (!left || !right) return left === right;
+  if (isProoflinePublication(left)) {
+    return isProoflinePublication(right) && left.organizationId === right.organizationId && left.id === right.id;
+  }
+  return !isProoflinePublication(right) && left.deployment.id === right.deployment.id &&
+    left.destination.accountId === right.destination.accountId && left.destination.projectName === right.destination.projectName;
+}
 export function publicationUrl(publication: Publication): string {
   return isProoflinePublication(publication)
     ? publication.url
@@ -42,7 +50,7 @@ export function withContractResult(draft: IssueDraft, result?: string): IssueDra
   if (!result) return draft;
   // Indent the evidence as literal Markdown, including any user-provided file name.
   const evidence = result.split(/\r\n|\r|\n/).map(line => '    ' + line).join('\n');
-  return { ...draft, body: '### API contract check\n\n' + evidence + '\n\n' + draft.body };
+  return { ...draft, body: '### API contract check\n\n' + evidence + '\n\n---\n\n' + draft.body };
 }
 export interface SavedDraft {
   contractResult?: string;

@@ -114,7 +114,7 @@ function redactJsonValue(
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
       if (matcher(key)) {
         obj[key] = REDACTED;
-        redacted = true;
+        if (val !== REDACTED) redacted = true;
       } else {
         const r = redactJsonValue(val, matcher);
         if (r.redacted) redacted = true;
