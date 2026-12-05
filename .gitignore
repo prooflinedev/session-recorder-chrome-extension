@@ -24,3 +24,7 @@ local.env
 !.codex/
 .codex/*
 !.codex/hooks.json
+
+# Safari app (generated project and build output)
+safari/SessionRecorder.xcodeproj/
+safari/build/
