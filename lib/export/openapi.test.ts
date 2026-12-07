@@ -393,6 +393,33 @@ describe('buildOpenApiSpec', () => {
       },
     ]);
   });
+
+  it('matches absolute-URL handling for repeated and encoded query parameters', () => {
+    // Repeated names collapse to one entry (both paths add the decoded
+    // URLSearchParams keys to a Set), encoded names decode (%20, %2F, %3D),
+    // and encoded delimiters in values (%2F, %3D, %26) do not split params.
+    const query =
+      '?a=1&a=2&tag=dev&tag=qa&na%20me=x%20y&next=%2Fhome%3Fq%3D1&a%2Fb=c%26d%3De&x%3Dy=1%2F2';
+    const parametersFor = (url: string): Op[] => {
+      const events = netEvents((b) =>
+        b.net('GET', url, { status: 200, resBody: '{"count":1}' }),
+      );
+      const { spec } = buildOpenApiSpec(events, noAssets)!;
+      return opAt(spec, '/api/search', 'get').parameters;
+    };
+
+    const absolute = parametersFor(`https://example.com/api/search${query}`);
+    expect(parametersFor(`/api/search${query}`)).toEqual(absolute);
+    expect(parametersFor(`//example.com/api/search${query}`)).toEqual(absolute);
+    expect(absolute.map((p) => p.name)).toEqual([
+      'a',
+      'a/b',
+      'na me',
+      'next',
+      'tag',
+      'x=y',
+    ]);
+  });
 });
 
 describe('apiBodyAssetIds', () => {
