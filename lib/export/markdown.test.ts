@@ -9,6 +9,7 @@
  * error marker; and `formatClock` formats both `mm:ss` and `h:mm:ss`.
  */
 
+import { marked } from 'marked';
 import { describe, expect, it } from 'vitest';
 import type {
   AssetMeta,
@@ -444,6 +445,118 @@ describe('renderReport', () => {
     expect(md).toContain('A single remark.');
     // Not stitched: no time-span suffix on a singleton.
     expect(md).not.toContain('·');
+  });
+});
+
+describe('code fences around captured text', () => {
+  // Captured text is page-controlled. Markdown it carries must stay inside its
+  // code block, so render the report as a reader would and check what escaped.
+  const INJECTED = 'INJECTED_MARKUP';
+  const hostile = [
+    'assistant reply:',
+    '```',
+    `## ${INJECTED} heading`,
+    `![${INJECTED}](https://tracker.example/pixel.png) cc @octocat`,
+    '```js',
+    'left open',
+  ].join('\n');
+
+  function render(extra: SessionEvent[]): { md: string; outside: string } {
+    const input = buildSession();
+    const md = renderReport({
+      ...input,
+      events: [...input.events, ...extra],
+    });
+    const html = marked.parse(md, { async: false, gfm: true }) as string;
+    // Everything a reader sees as markup rather than as code.
+    const outside = html.replace(/<pre>[\s\S]*?<\/pre>/g, '');
+    return { md, outside };
+  }
+
+  it('keeps fence lines in console text inside the console block', () => {
+    const { md, outside } = render([
+      ev({
+        t: 4500,
+        tabId: 1,
+        type: 'console',
+        payload: { level: 'log', text: hostile },
+      }),
+    ]);
+    expect(outside).not.toContain(INJECTED);
+    expect(outside).not.toContain('tracker.example');
+    expect(md).toContain(`\`\`\`\`\n${hostile}\n\`\`\`\`\n`);
+  });
+
+  it('keeps fence lines in an error stack inside the stack block', () => {
+    const { outside } = render([
+      ev({
+        t: 4500,
+        tabId: 1,
+        type: 'error',
+        payload: {
+          message: 'boom',
+          origin: 'exception',
+          stack: `Error: boom\n\`\`\`\n**${INJECTED}**\n    at run (app.js:1:1)`,
+        },
+      }),
+    ]);
+    expect(outside).not.toContain(INJECTED);
+  });
+
+  it('closes an indented fence line in a body only with a longer fence', () => {
+    const text = `{"md":"x"}\n   \`\`\`\`\n# ${INJECTED}`;
+    const { md, outside } = render([
+      ev({
+        t: 4500,
+        tabId: 1,
+        type: 'net-request',
+        payload: {
+          requestId: 'req-fence',
+          method: 'GET',
+          url: 'https://api.example.com/v1/chat',
+          status: 200,
+          requestHeaders: [],
+          responseHeaders: [],
+          responseBody: { present: true, mime: 'application/json', text },
+        },
+      }),
+    ]);
+    expect(outside).not.toContain(INJECTED);
+    // One backtick longer than the longest run, keeping the language tag.
+    expect(md).toContain(`\`\`\`\`\`json\n${text}\n\`\`\`\`\`\n`);
+  });
+
+  it('renders the next event after text that ends in a fence line', () => {
+    // With a fixed fence, the text's own ``` closes the block and the
+    // renderer's closing ``` opens a new one that swallows the next event.
+    const { outside } = render([
+      ev({
+        t: 4500,
+        tabId: 1,
+        type: 'console',
+        payload: { level: 'log', text: 'start\n```' },
+      }),
+      ev({
+        t: 4600,
+        tabId: 1,
+        type: 'error',
+        payload: { message: 'later failure', origin: 'exception' },
+      }),
+    ]);
+    // The timeline's ERROR line, not its copy in the console appendix.
+    expect(outside).toContain('</strong> (exception) later failure');
+  });
+
+  it('keeps the three-backtick fence for text without backticks', () => {
+    const { md } = render([
+      ev({
+        t: 4500,
+        tabId: 1,
+        type: 'console',
+        payload: { level: 'log', text: 'plain message' },
+      }),
+    ]);
+    expect(md).toContain('console.log\n```\nplain message\n```\n');
   });
 });
 
