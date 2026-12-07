@@ -50,6 +50,16 @@ describe('Proofline outages', () => {
     expect((error as Error).message).toMatch(/unreachable.*saved locally/);
   });
 
+  it('gives attachment uploads the upload timeout, though their body is JSON text', async () => {
+    const spy = vi.spyOn(AbortSignal, 'timeout');
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true })));
+    await prooflineRequest(settings(), '/reports/r1/attachments', { method: 'POST', body: '{"data_base64":"AAAA"}' });
+    expect(spy).toHaveBeenLastCalledWith(120_000);
+    await prooflineRequest(settings(), '/account');
+    expect(spy).toHaveBeenLastCalledWith(30_000);
+    spy.mockRestore();
+  });
+
   it('fails at once during the cooldown, then tries again', async () => {
     const fetchMock = vi.fn(async () => {
       throw new TypeError('Load failed');

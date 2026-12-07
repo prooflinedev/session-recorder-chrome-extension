@@ -274,17 +274,20 @@ export function redactUrl(url: string, rules: RedactionRules): string {
   // directly (#access_token=…&state=…).
   if (hash.length > 1) {
     const frag = hash.slice(1);
+    // A hash route keeps its path before the first '?' (#/reset?token=…); a
+    // parameter list (#access_token=…&next=/a?b=1) is redacted whole, since a
+    // later value may itself contain '?'.
     const fq = frag.indexOf('?');
-    if (fq !== -1) {
+    if (/^[^/=&?]+=/.test(frag)) {
+      const pieces = frag.split('?').map((piece) => params(piece));
+      if (pieces.some((r) => r !== undefined)) {
+        hash = `#${frag.split('?').map((piece, i) => pieces[i] ?? piece).join('?')}`;
+        changed = true;
+      }
+    } else if (fq !== -1) {
       const r = params(frag.slice(fq + 1));
       if (r !== undefined) {
         hash = `#${frag.slice(0, fq)}?${r}`;
-        changed = true;
-      }
-    } else if (/^[^/=&]+=/.test(frag)) {
-      const r = params(frag);
-      if (r !== undefined) {
-        hash = `#${r}`;
         changed = true;
       }
     }

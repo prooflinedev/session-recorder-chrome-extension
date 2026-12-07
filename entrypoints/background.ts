@@ -76,6 +76,7 @@ import { ScreenshotScheduler } from '@/lib/capture/screenshots';
 import { MultiTabTracker } from '@/lib/capture/multitab';
 import { newId } from '@/lib/util/ids';
 import { setDecodeHost, transcribe } from '@/lib/transcription';
+import { createDeferredList } from '@/lib/transcription/deferred';
 import type { TranscriptionConfig } from '@/lib/transcription/provider';
 import { estimateForLevels } from '@/lib/export/bundle';
 import { nameRecordedSession } from '@/lib/sharing/session-title';
@@ -98,6 +99,15 @@ const HEARTBEAT_ALARM = 'sr-heartbeat';
 const PROOFLINE_RETRY_ALARM = 'sr-proofline-retry';
 /** storage.local: sessions with transcription waiting for Proofline. */
 const PROOFLINE_DEFERRED_KEY = 'prooflineDeferredSessions';
+
+/** Safari: no recorder window or report page is open to decode narration audio. */
+class DecodeHostMissingError extends Error {
+  constructor() {
+    super('Open the Session Recorder window or the report page to transcribe this narration.');
+    this.name = 'DecodeHostMissingError';
+  }
+}
+
 const OFFSCREEN_PATH = 'offscreen.html';
 const MIC_PERMISSION_PATH = 'mic-permission.html';
 /** Main-world page hook (browsers without chrome.debugger; lib/capture/page-source). */
@@ -193,6 +203,7 @@ interface DictationTarget {
 }
 
 class Orchestrator {
+  private readonly prooflineDeferred = createDeferredList(chrome.storage.local, PROOFLINE_DEFERRED_KEY);
   // --- session state ---
   private current: Session | null = null;
   private sessionStartEpoch = 0;
@@ -1948,7 +1959,7 @@ class Orchestrator {
           }
           this.noDecodeHostUntil = Date.now() + 60_000;
         }
-        throw new Error('Open the Session Recorder window or the report page to transcribe this narration.');
+        throw new DecodeHostMissingError();
       }
       throw new Error('Keep the Session Recorder window open to record with the microphone.');
     }
@@ -2115,12 +2126,18 @@ class Orchestrator {
       await appendEvents([updated]);
       this.updateRecent(updated);
     } catch (e) {
-      const failed = transcriptionFailure(payload, e);
+      // Safari: a segment waiting for Proofline keeps waiting while no page can
+      // decode its audio, instead of turning into an error nothing retries.
+      const failed =
+        e instanceof DecodeHostMissingError && payload.transcriptionWaiting
+          ? payload
+          : transcriptionFailure(payload, e);
       failure = failed.transcriptionError;
-      if (failed.transcriptionWaiting) void this.deferUntilProoflineAnswers(sessionId);
       const updated = { ...event, payload: failed } as SessionEvent;
       await appendEvents([updated]).catch(() => {});
       this.updateRecent(updated);
+      // After the write, so the retry's check for waiting segments sees it.
+      if (failed.transcriptionWaiting) void this.deferUntilProoflineAnswers(sessionId);
     } finally {
       const targetId = this.dictationJobs.get(event.id);
       if (targetId) {
@@ -2133,12 +2150,7 @@ class Orchestrator {
   /** Remember a session whose transcription waits for Proofline, and retry it every minute. */
   private async deferUntilProoflineAnswers(sessionId: string): Promise<void> {
     try {
-      const got = await chrome.storage.local.get(PROOFLINE_DEFERRED_KEY);
-      const ids = new Set<string>((got[PROOFLINE_DEFERRED_KEY] as string[] | undefined) ?? []);
-      if (!ids.has(sessionId)) {
-        ids.add(sessionId);
-        await chrome.storage.local.set({ [PROOFLINE_DEFERRED_KEY]: [...ids] });
-      }
+      await this.prooflineDeferred.add(sessionId);
       if (!(await chrome.alarms.get(PROOFLINE_RETRY_ALARM))) {
         chrome.alarms.create(PROOFLINE_RETRY_ALARM, { periodInMinutes: 1 });
       }
@@ -2149,30 +2161,41 @@ class Orchestrator {
 
   private async retryDeferredTranscription(): Promise<void> {
     if (prooflineRecentlyUnavailable()) return;
-    const got = await chrome.storage.local.get(PROOFLINE_DEFERRED_KEY).catch(() => ({}) as Record<string, unknown>);
-    const ids = (got[PROOFLINE_DEFERRED_KEY] as string[] | undefined) ?? [];
-    await chrome.storage.local.remove(PROOFLINE_DEFERRED_KEY).catch(() => {});
+    const ids = await this.prooflineDeferred.read().catch(() => [] as string[]);
     if (!ids.length) {
       await chrome.alarms.clear(PROOFLINE_RETRY_ALARM).catch(() => false);
       return;
     }
-    // Segments that fail again put their session back on the list.
-    for (const id of ids) await this.transcribePending(id);
+    // Safari: nothing can decode the audio until the recorder window or a
+    // report page is open; keep the list and try again on the next alarm.
+    if (!capabilities.offscreen() && !(await this.hasOffscreen('decode'))) return;
+    // A session leaves the list once none of its segments waits any more;
+    // segments that fail again put it back.
+    for (const id of ids) {
+      await this.prooflineDeferred
+        .settle(id, async () => (await this.transcribePending(id)) > 0)
+        .catch(() => {});
+    }
   }
 
-  private async transcribePending(sessionId: string): Promise<void> {
+  /** Queue a session's untranscribed segments; returns how many still wait for Proofline. */
+  private async transcribePending(sessionId: string): Promise<number> {
+    let waiting = 0;
     try {
       const events = await getEvents(sessionId);
       for (const e of events) {
         if (e.type !== 'voice-segment') continue;
         const p = e.payload as VoiceSegmentPayload;
         if ((!p.transcriptionError || p.transcriptionWaiting) && (p.transcript === null || p.transcript === undefined)) {
+          if (p.transcriptionWaiting) waiting++;
           this.enqueueTranscription(e, sessionId);
         }
       }
     } catch {
-      /* best-effort */
+      // Unknown: count it as waiting so the session stays on the retry list.
+      return 1;
     }
+    return waiting;
   }
 
   private async loadTranscriptionConfig(): Promise<TranscriptionConfig | null> {

@@ -13,7 +13,9 @@ export async function migrateIndexedDbToExtensionStorage(): Promise<number> {
   // Don't create an empty database just to look: open only an existing one.
   const databases = await indexedDB.databases?.().catch(() => undefined);
   if (databases && !databases.some((d) => d.name === idb.DB_NAME)) return 0;
-  const sessions = await idb.listSessions().catch(() => []);
+  // A failed read must not look like an empty database: that would delete
+  // recordings that were never copied. Leave everything for the next start.
+  const sessions = await idb.listSessions();
   for (const session of sessions) {
     if (await extension.getSession(session.id)) continue; // already moved
     const [events, assets] = await Promise.all([idb.getEvents(session.id), idb.getAssets(session.id)]);

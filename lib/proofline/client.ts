@@ -90,7 +90,9 @@ export async function prooflineRequest<T>(
 ): Promise<T> {
   const connection = requireConnection(settings);
   const attachments = /^\/reports\/[^/]+\/attachments$/.test(path);
-  const upload = init.body != null && typeof init.body !== 'string';
+  // Attachments travel as JSON with base64 data (up to ~33 MB), so they need
+  // the upload timeout too.
+  const upload = attachments || (init.body != null && typeof init.body !== 'string');
   const response = await prooflineFetch(
     `${PROOFLINE_ORIGIN}/api/v1/organizations/${encodeURIComponent(connection.organizationId)}/recorder${path}`,
     {

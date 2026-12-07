@@ -317,6 +317,9 @@ describe('redactUrl', () => {
     expect(redactUrl('https://app.test/cb#access_token=xyz&state=s1', EMPTY_RULES)).toBe('https://app.test/cb#access_token=«redacted»&state=s1');
     expect(redactUrl('https://app.test/?token=1#/a?token=2', EMPTY_RULES)).toBe('https://app.test/?token=«redacted»#/a?token=«redacted»');
     expect(redactUrl('https://app.test/#/help', EMPTY_RULES)).toBe('https://app.test/#/help');
+    // A later value may contain '?': the parameters before it are still redacted.
+    expect(redactUrl('https://app.test/cb#access_token=xyz&next=/home?tab=1', EMPTY_RULES)).toBe('https://app.test/cb#access_token=«redacted»&next=/home?tab=1');
+    expect(redactUrl('https://app.test/cb#state=s&next=/a?token=t', EMPTY_RULES)).toBe('https://app.test/cb#state=s&next=/a?token=«redacted»');
   });
 
   it('redacts matching query-param values, keeps structure', () => {
