@@ -651,3 +651,89 @@ describe('NetworkCapturer redirects', () => {
     expect(emitted).toHaveLength(0);
   });
 });
+
+describe('NetworkCapturer multipart/form-data redaction', () => {
+  const boundary = '----WebKitFormBoundaryNetTest';
+  const multipartBody = [
+    `--${boundary}`,
+    'Content-Disposition: form-data; name="username"',
+    '',
+    'alice',
+    `--${boundary}`,
+    'Content-Disposition: form-data; name="password"',
+    '',
+    'synthetic-net-pass',
+    `--${boundary}`,
+    'Content-Disposition: form-data; name="custom_pin"',
+    '',
+    'synthetic-pin-4321',
+    `--${boundary}`,
+    'Content-Disposition: form-data; name="attachment"; filename="notes.txt"',
+    'Content-Type: text/plain',
+    '',
+    'harmless file contents',
+    `--${boundary}--`,
+    '',
+  ].join('\r\n');
+
+  it('redacts secret multipart fields in captured request bodies while preserving ordinary fields and uploads', async () => {
+    const { cap, emitted } = makeCapturer({
+      getSettings: () => ({
+        ...SETTINGS,
+        customRedaction: { headerNames: [], bodyKeyPatterns: ['pin'], urlParamPatterns: [] },
+      }),
+      send: vi.fn(async () => ({ body: '{"ok":true}', base64Encoded: false })),
+    });
+    const rid = 'r-multipart-1';
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: rid,
+      request: {
+        method: 'POST',
+        url: 'https://app.example.com/upload',
+        headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+        postData: multipartBody,
+      },
+      type: 'XHR',
+    });
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: rid,
+      response: { status: 200, headers: { 'content-type': 'application/json' }, mimeType: 'application/json' },
+    });
+    cap.handle(1, 'Network.loadingFinished', { requestId: rid });
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+
+    const bodyText = payloadOf(emitted[0]!).requestBody?.text ?? '';
+    expect(bodyText).not.toContain('synthetic-net-pass');
+    expect(bodyText).not.toContain('synthetic-pin-4321');
+    expect(bodyText).toContain('alice');
+    expect(bodyText).toContain('harmless file contents');
+    expect(bodyText).toContain(`name="password"\r\n\r\n«redacted»\r\n--${boundary}`);
+    expect(bodyText).toContain(`name="custom_pin"\r\n\r\n«redacted»\r\n--${boundary}`);
+  });
+
+  it('respects redactionEnabled=false for multipart request bodies', async () => {
+    const { cap, emitted } = makeCapturer({
+      getSettings: () => ({ ...SETTINGS, redactionEnabled: false }),
+      send: vi.fn(async () => ({ body: '{"ok":true}', base64Encoded: false })),
+    });
+    const rid = 'r-multipart-2';
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: rid,
+      request: {
+        method: 'POST',
+        url: 'https://app.example.com/upload',
+        headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+        postData: multipartBody,
+      },
+      type: 'XHR',
+    });
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: rid,
+      response: { status: 200, headers: { 'content-type': 'application/json' }, mimeType: 'application/json' },
+    });
+    cap.handle(1, 'Network.loadingFinished', { requestId: rid });
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+
+    expect(payloadOf(emitted[0]!).requestBody?.text).toBe(multipartBody);
+  });
+});

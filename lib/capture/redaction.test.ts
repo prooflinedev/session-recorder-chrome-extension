@@ -296,6 +296,285 @@ describe('redactBody — form-urlencoded', () => {
   });
 });
 
+describe('redactBody — multipart/form-data', () => {
+  it('redacts secret fields while preserving ordinary fields and boundaries', () => {
+    const boundary = '----WebKitFormBoundarySynth123';
+    const input = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="username"',
+      '',
+      'alice',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="password"',
+      '',
+      'synthetic-pass-123',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="api_key"',
+      '',
+      'synthetic-key-456',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="note"',
+      '',
+      'ordinary comment',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+
+    const { text, redacted } = redactBody(
+      input,
+      `multipart/form-data; boundary=${boundary}`,
+      EMPTY_RULES,
+    );
+
+    expect(redacted).toBe(true);
+    expect(text).not.toContain('synthetic-pass-123');
+    expect(text).not.toContain('synthetic-key-456');
+    expect(text).toBe(
+      [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="username"',
+        '',
+        'alice',
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="password"',
+        '',
+        REDACTED,
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="api_key"',
+        '',
+        REDACTED,
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="note"',
+        '',
+        'ordinary comment',
+        `--${boundary}--`,
+        '',
+      ].join('\r\n'),
+    );
+  });
+
+  it('preserves file upload parts with non-secret field names even if filename looks sensitive', () => {
+    const boundary = '----BoundaryFile789';
+    const input = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="token"',
+      '',
+      'synthetic-token-abc',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="attachment"; filename="password-reset-steps.txt"',
+      'Content-Type: text/plain',
+      '',
+      'step 1: open settings',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+
+    const { text, redacted } = redactBody(
+      input,
+      `multipart/form-data; boundary=${boundary}`,
+      EMPTY_RULES,
+    );
+
+    expect(redacted).toBe(true);
+    expect(text).not.toContain('synthetic-token-abc');
+    expect(text).toContain('step 1: open settings');
+    expect(text).toContain('filename="password-reset-steps.txt"');
+  });
+
+  it('supports quoted and case-insensitive boundary parameters', () => {
+    const boundary = '----Quoted;Boundary=42';
+    const input = [
+      `--${boundary}`,
+      'content-disposition: form-data; name="access_token"',
+      '',
+      'synthetic-tok-99',
+      `--${boundary}--`,
+    ].join('\r\n');
+
+    const { text, redacted } = redactBody(
+      input,
+      `MULTIPART/FORM-DATA; charset=utf-8; Boundary="${boundary}"`,
+      EMPTY_RULES,
+    );
+
+    expect(redacted).toBe(true);
+    expect(text).not.toContain('synthetic-tok-99');
+    expect(text).toContain(`--${boundary}\r\ncontent-disposition: form-data; name="access_token"\r\n\r\n${REDACTED}\r\n--${boundary}--`);
+  });
+
+  it('supports LF line endings and custom bodyKeyPatterns', () => {
+    const boundary = '----LfBoundary';
+    const input = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="user_pin"',
+      '',
+      'synthetic-pin-0000',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="city"',
+      '',
+      'oslo',
+      `--${boundary}--`,
+    ].join('\n');
+
+    const { text, redacted } = redactBody(
+      input,
+      `multipart/form-data; boundary=${boundary}`,
+      rules({ bodyKeyPatterns: ['pin'] }),
+    );
+
+    expect(redacted).toBe(true);
+    expect(text).not.toContain('synthetic-pin-0000');
+    expect(text).toBe(
+      [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="user_pin"',
+        '',
+        REDACTED,
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="city"',
+        '',
+        'oslo',
+        `--${boundary}--`,
+      ].join('\n'),
+    );
+  });
+
+  it('redacts nested secrets inside JSON parts of a multipart body', () => {
+    const boundary = '----JsonPartBoundary';
+    const input = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="metadata"',
+      'Content-Type: application/json',
+      '',
+      '{"user":"alice","clientSecret":"synthetic-secret-xyz"}',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="upload"; filename="payload.json"',
+      'Content-Type: application/json',
+      '',
+      '{"example":"keep file upload untouched"}',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+
+    const { text, redacted } = redactBody(
+      input,
+      `multipart/form-data; boundary=${boundary}`,
+      EMPTY_RULES,
+    );
+
+    expect(redacted).toBe(true);
+    expect(text).not.toContain('synthetic-secret-xyz');
+    expect(text).toContain(`"clientSecret": "${REDACTED}"`);
+    expect(text).toContain('{"example":"keep file upload untouched"}');
+  });
+
+  it('sniffs multipart/form-data when boundary is omitted from mime or mime is undefined', () => {
+    const boundary = '----SniffedBoundary';
+    const input = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="secret"',
+      '',
+      'synthetic-secret-1',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+
+    const fromNoMime = redactBody(input, undefined, EMPTY_RULES);
+    expect(fromNoMime.redacted).toBe(true);
+    expect(fromNoMime.text).not.toContain('synthetic-secret-1');
+    expect(fromNoMime.text).toContain(REDACTED);
+
+    const fromBareMime = redactBody(input, 'multipart/form-data', EMPTY_RULES);
+    expect(fromBareMime.redacted).toBe(true);
+    expect(fromBareMime.text).not.toContain('synthetic-secret-1');
+  });
+
+  it('leaves multipart bodies without matching secret fields unchanged', () => {
+    const boundary = '----CleanBoundary';
+    const input = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="title"',
+      '',
+      'Bug report',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+
+    const { text, redacted } = redactBody(
+      input,
+      `multipart/form-data; boundary=${boundary}`,
+      EMPTY_RULES,
+    );
+
+    expect(redacted).toBe(false);
+    expect(text).toBe(input);
+  });
+
+  it('handles boundaries with regex metacharacters, "json" in boundary, and preambles', () => {
+    const boundary = '---json+part.boundary$1';
+    const input = [
+      'MIME preamble ignored by parsers',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="password"',
+      '',
+      'synthetic-pass-regex',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="plain"',
+      '',
+      'keep me',
+      `--${boundary}--`,
+    ].join('\r\n');
+
+    const { text, redacted } = redactBody(
+      input,
+      `multipart/form-data; boundary="${boundary}"`,
+      EMPTY_RULES,
+    );
+
+    expect(redacted).toBe(true);
+    expect(text).not.toContain('synthetic-pass-regex');
+    expect(text).toContain(`name="password"\r\n\r\n${REDACTED}\r\n--${boundary}`);
+    expect(text).toContain('keep me');
+  });
+
+  it('masks a secret in a truncated multipart body and avoids splitting on boundary prefixes inside values', () => {
+    const boundary = 'X';
+    const truncated = `--${boundary}\r\nContent-Disposition: form-data; name="api_key"\r\n\r\nsynthetic-abc123`.slice(
+      0,
+      -3,
+    );
+    const resTruncated = redactBody(
+      truncated,
+      `multipart/form-data; boundary=${boundary}`,
+      EMPTY_RULES,
+    );
+    expect(resTruncated.redacted).toBe(true);
+    expect(resTruncated.text).not.toContain('synthetic-abc');
+    expect(resTruncated.text).toContain(REDACTED);
+
+    const prefixValue = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="note"',
+      '',
+      `contains --${boundary}123 inside text`,
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="password"',
+      '',
+      'synthetic-pass-x',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+    const resPrefix = redactBody(
+      prefixValue,
+      `multipart/form-data; boundary=${boundary}`,
+      EMPTY_RULES,
+    );
+    expect(resPrefix.redacted).toBe(true);
+    expect(resPrefix.text).toContain(`contains --${boundary}123 inside text`);
+    expect(resPrefix.text).not.toContain('synthetic-pass-x');
+  });
+});
+
 describe('redactBody — other', () => {
   it('returns plain text unchanged', () => {
     const input = 'just some plain text with a password in it';
