@@ -21,18 +21,21 @@ import { isDictatedSpeech } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
 import { zipFiles } from '@/lib/export/zip';
+import { readReportZip } from '@/lib/export/report-zip';
 import { sessionFolderName } from '@/lib/util/naming';
 import { broadcast, onBroadcast } from '@/lib/messaging';
 import type {
   AssetMeta,
   AnnotationShape,
   NetRequestPayload,
+  Session,
   SessionEvent,
   VerbosityLevel,
 } from '@/lib/session/types';
 
 const params = new URLSearchParams(location.search);
-const sessionId = params.get('session');
+const importMode = params.get('import') === 'zip';
+const sessionId = importMode ? null : params.get('session');
 document.getElementById('share')?.addEventListener('click', () => {
   if (sessionId) void chrome.tabs.create({ url: `${chrome.runtime.getURL('share.html')}?session=${encodeURIComponent(sessionId)}&level=${level}` });
 });
@@ -157,18 +160,27 @@ function render(): void {
     assetsById: new Map(assetsMeta.map((m) => [m.id, m])),
     settings: session.settings,
   };
-  // Dictated speech already appears as the annotation it produced.
-  const trimmed = trimForLevel(events, level, ctx).filter((e) => !isDictatedSpeech(e));
+  const appUrl = session.tabs.find((tab) => tab.url)?.url;
+  const host = appUrl ? new URL(appUrl).host : 'session';
+  renderTimeline(session, trimForLevel(events, level, ctx), mediaUrls, host);
+}
 
+function renderTimeline(
+  session: Pick<Session, 'name' | 'startedAt' | 'endedAt'>,
+  events: SessionEvent[],
+  mediaUrls: Map<string, string>,
+  host: string,
+): void {
+  // Dictated speech already appears as the annotation it produced.
+  const timelineEvents = events.filter((event) => !isDictatedSpeech(event));
   const root = el('div');
 
   // Header
-  const appUrls = [...new Set(session.tabs.map((t) => t.url).filter(Boolean))];
   const h = el('div', 'r-head');
   h.appendChild(el('h1', undefined, session.name));
   const meta = el('div', 'r-headmeta');
   meta.appendChild(
-    el('span', undefined, appUrls[0] ? new URL(appUrls[0]).host : 'session'),
+    el('span', undefined, host),
   );
   meta.appendChild(el('span', 'dot', '·'));
   meta.appendChild(
@@ -188,13 +200,13 @@ function render(): void {
   // Timeline (group consecutive net-requests into <details>)
   const tl = el('div', 'r-tl');
   let i = 0;
-  while (i < trimmed.length) {
-    const e = trimmed[i]!;
+  while (i < timelineEvents.length) {
+    const e = timelineEvents[i]!;
     if (e.type === 'net-request') {
       let j = i;
       const run: SessionEvent[] = [];
-      while (j < trimmed.length && trimmed[j]!.type === 'net-request') {
-        run.push(trimmed[j]!);
+      while (j < timelineEvents.length && timelineEvents[j]!.type === 'net-request') {
+        run.push(timelineEvents[j]!);
         j += 1;
       }
       if (run.length >= 3) {
@@ -207,8 +219,8 @@ function render(): void {
       // Stitch a run of consecutive voice segments into one paragraph.
       let j = i;
       const run: Extract<SessionEvent, { type: 'voice-segment' }>[] = [];
-      while (j < trimmed.length && trimmed[j]!.type === 'voice-segment') {
-        run.push(trimmed[j]! as Extract<SessionEvent, { type: 'voice-segment' }>);
+      while (j < timelineEvents.length && timelineEvents[j]!.type === 'voice-segment') {
+        run.push(timelineEvents[j]! as Extract<SessionEvent, { type: 'voice-segment' }>);
         j += 1;
       }
       tl.appendChild(run.length >= 2 ? voiceGroup(run) : eventNode(e, mediaUrls));
@@ -548,11 +560,60 @@ downloadBtn.addEventListener('click', async () => {
   }
 });
 
-// Re-render when the side panel changes the export level for this session.
-onBroadcast((evt) => {
-  if (evt.kind === 'report/level' && evt.sessionId === sessionId) {
-    setLevel(evt.level);
-  }
-});
+function setupZipViewer(): void {
+  document.getElementById('share')?.remove();
+  downloadBtn.remove();
+  document.getElementById('import-control')!.hidden = false;
+  titleEl.textContent = 'Open report ZIP';
+  reportEl.replaceChildren();
+  const picker = document.getElementById('report-zip') as HTMLInputElement;
+  const status = document.getElementById('import-status')!;
+  let mediaUrls = new Map<string, string>();
+  const revoke = (urls: Map<string, string>) => {
+    for (const url of urls.values()) URL.revokeObjectURL(url);
+  };
 
-void load().catch((e) => fail(String((e as Error)?.message ?? e)));
+  window.addEventListener('pagehide', (event) => {
+    if (!event.persisted) revoke(mediaUrls);
+  });
+  picker.addEventListener('change', async () => {
+    const file = picker.files?.[0];
+    if (!file) return;
+    picker.disabled = true;
+    status.hidden = false;
+    status.textContent = 'Opening report…';
+    const nextUrls = new Map<string, string>();
+    try {
+      const { session, events, host, screenshots } = await readReportZip(file);
+      for (const [path, screenshot] of screenshots) {
+        nextUrls.set(path, URL.createObjectURL(screenshot));
+      }
+      // The exported timeline already has its chosen verbosity applied.
+      renderTimeline(session, events, nextUrls, host);
+      revoke(mediaUrls);
+      mediaUrls = nextUrls;
+      titleEl.textContent = session.name;
+      document.title = session.name + ' — Imported session report';
+      metaEl.textContent = 'Imported ZIP · ' + events.length + ' events';
+      status.textContent = 'Report opened.';
+    } catch (error) {
+      revoke(nextUrls);
+      status.textContent = error instanceof Error ? error.message : 'Could not open the report ZIP.';
+    } finally {
+      picker.value = '';
+      picker.disabled = false;
+    }
+  });
+}
+
+if (importMode) {
+  setupZipViewer();
+} else {
+  // Re-render when the side panel changes the export level for this session.
+  onBroadcast((evt) => {
+    if (evt.kind === 'report/level' && evt.sessionId === sessionId) {
+      setLevel(evt.level);
+    }
+  });
+  void load().catch((e) => fail(String((e as Error)?.message ?? e)));
+}

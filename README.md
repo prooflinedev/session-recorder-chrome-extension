@@ -59,6 +59,8 @@ Hosted reports are private to their creator and selected readers. Outside reader
 
 Export a ZIP, unzip it, and give `report.md` to Claude Code, Codex, Cursor, ChatGPT, or another coding agent. Include the extracted folder when the agent can read screenshots and other attachments.
 
+To inspect a report ZIP someone sent you, choose **Open report ZIP** in the recorder side panel and select the file. The read-only timeline opens locally with its bundled screenshots.
+
 Choose Full, Standard, Compact or Minimal when exporting. The estimate helps you fit the report into a model's context; trimming is deterministic and does not call an LLM. You can export the same local session at another level later.
 
 When the recording captured network traffic, the ZIP also contains `network.har`. Import it in the Chrome DevTools Network panel, open it in Charles or Fiddler, or replay it in a test with Playwright's `routeFromHAR`.

@@ -1,0 +1,116 @@
+import { describe, expect, it } from 'vitest';
+import { strToU8, zipSync } from 'fflate';
+import { SessionBuilder } from '@/lib/fixtures/session-builder';
+import { buildBundle } from './bundle';
+import { zipFiles } from './zip';
+import { readReportZip } from './report-zip';
+
+describe('readReportZip', () => {
+  it('loads a Compact export in event order with its annotation image', async () => {
+    const recording = new SessionBuilder({ name: 'Checkout failure' })
+      .note('Shipping quote fails')
+      .net('GET', 'https://example.test/quote', { status: 503 })
+      .annotation()
+      .build();
+    const files = await buildBundle({ ...recording, level: 'L2' });
+    const result = await readReportZip(new Blob([await zipFiles(files, 'checkout')]));
+
+    expect(result.session.name).toBe('Checkout failure');
+    expect(result.events.map((event) => event.type)).toEqual(['note', 'net-request', 'annotation']);
+    expect([...result.screenshots.values()].map((image) => image.type)).toEqual(['image/png']);
+  });
+
+  it('opens a screenshot deduplicated to a captured file path', async () => {
+    const recording = new SessionBuilder().annotation().build();
+    const files = await buildBundle({ ...recording, level: 'L2' });
+    const image = files.find((file) => file.path.startsWith('screenshots/'))!;
+    const manifest = files.find((file) => file.path === 'session.json')!;
+    manifest.text = manifest.text!.replace(image.path, 'files/saved-image.png');
+    image.path = 'files/saved-image.png';
+
+    const result = await readReportZip(new Blob([await zipFiles(files, 'checkout')]));
+    expect(result.screenshots.get('files/saved-image.png')?.type).toBe('image/png');
+  });
+
+  it('keeps the event when a referenced image is absent', async () => {
+    const recording = new SessionBuilder().annotation().build();
+    const files = await buildBundle({ ...recording, level: 'L2' });
+    const result = await readReportZip(new Blob([
+      await zipFiles(files.filter((file) => !file.path.startsWith('screenshots/')), 'checkout'),
+    ]));
+
+    expect(result.events.map((event) => event.type)).toEqual(['annotation']);
+    expect(result.screenshots.size).toBe(0);
+  });
+
+  it('rejects corrupt and truncated archives', async () => {
+    const zip = await zipFiles([{ path: 'session.json', text: '{}' }], 'checkout');
+    await expect(readReportZip(new Blob(['invalid']))).rejects.toThrow(/ZIP/);
+    await expect(readReportZip(new Blob([zip.subarray(0, -1)]))).rejects.toThrow(/ZIP/);
+  });
+
+  it('rejects damage to the central directory despite intact local entries', async () => {
+    const recording = new SessionBuilder().note('A note').build();
+    const files = await buildBundle({ ...recording, level: 'L2' });
+    const zip = await zipFiles(files, 'checkout');
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const directoryStart = view.getUint32(zip.length - 6, true);
+    zip[directoryStart] = 0;
+
+    await expect(readReportZip(new Blob([zip]))).rejects.toThrow(/ZIP/);
+  });
+
+  it('detects a damaged stored entry whose JSON still parses', async () => {
+    const recording = new SessionBuilder().note('Keep this note').build();
+    const manifest = strToU8(JSON.stringify({ session: recording.session, events: recording.events }));
+    const path = 'checkout/session.json';
+    const zip = zipSync({ [path]: manifest }, { level: 0 });
+    const noteOffset = manifest.indexOf('K'.charCodeAt(0));
+    expect(noteOffset).toBeGreaterThan(0);
+    zip[30 + path.length + noteOffset] = 'k'.charCodeAt(0);
+
+    await expect(readReportZip(new Blob([zip]))).rejects.toThrow(/ZIP/);
+  });
+
+  it('rejects an invalid report payload', async () => {
+    const recording = new SessionBuilder().build();
+    const text = JSON.stringify({
+      session: recording.session,
+      events: [{ type: 'net-request', t: 0, payload: { method: 'GET', url: 5 } }],
+    });
+    const zip = await zipFiles([{ path: 'session.json', text }], 'checkout');
+
+    await expect(readReportZip(new Blob([zip]))).rejects.toThrow(/session data/);
+  });
+
+  it('rejects unsafe archive paths even for unused entries', async () => {
+    const zip = await zipFiles([{ path: '../session.json', text: '{}' }], 'checkout');
+    await expect(readReportZip(new Blob([zip]))).rejects.toThrow(/unsafe path/);
+  });
+
+  it('rejects archives that repeat an entry name', async () => {
+    const zip = await zipFiles([
+      { path: 'file-a', text: 'first' },
+      { path: 'file-b', text: 'second' },
+    ], 'checkout');
+    const secondPath = new TextEncoder().encode('checkout/file-b');
+    for (let offset = 0; offset <= zip.length - secondPath.length; offset += 1) {
+      if (secondPath.every((byte, index) => byte === zip[offset + index])) {
+        zip[offset + secondPath.length - 1] = 'a'.charCodeAt(0);
+      }
+    }
+
+    await expect(readReportZip(new Blob([zip]))).rejects.toThrow(/duplicate path/);
+  });
+
+  it('rejects a file larger than the compressed byte limit before reading it', async () => {
+    await expect(readReportZip(new Blob(['oversized']), { maxZipBytes: 1 }))
+      .rejects.toThrow(/exceeds 50 MiB/);
+  });
+
+  it('rejects data that exceeds the decoded byte limit', async () => {
+    const zip = await zipFiles([{ path: 'session.json', text: ' '.repeat(1024) }], 'checkout');
+    expect(zip.byteLength).toBeLessThan(200);
+    await expect(readReportZip(new Blob([zip]), { maxDecodedBytes: 128 })).rejects.toThrow(/expanded/);
+  });
+});
