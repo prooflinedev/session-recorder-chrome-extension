@@ -364,3 +364,32 @@ test('opens exported evidence offline in a fresh profile', async ({ context, ext
   await expect(panel.getByText('No recordings yet.')).toBeVisible();
   expect(externalRequests).toEqual([]);
 });
+
+test('paginates imported requests, including requests in collapsed groups', async ({ context, extensionId }) => {
+  const manifest = strToU8(JSON.stringify({
+    session: { name: 'Long report', startedAt: 0, endedAt: 5000, tabs: [] },
+    events: Array.from({ length: 252 }, (_, index) => ({
+      type: 'net-request',
+      t: index,
+      payload: { method: 'GET', url: 'https://example.test/quote/' + index },
+    })),
+  }));
+  const report = await context.newPage();
+  await report.goto(extUrl(extensionId, 'report.html?import=zip'));
+  await report.getByLabel('Choose report ZIP').setInputFiles({
+    name: 'long-report.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from(zipSync({ 'long-report/session.json': manifest })),
+  });
+
+  await expect(report.locator('.r-netgroup__list .r-net')).toHaveCount(250);
+  const next = report.getByRole('button', { name: 'Next page' });
+  const previous = report.getByRole('button', { name: 'Previous page' });
+  await expect(previous).toBeDisabled();
+  await next.click();
+  await expect(report.getByText('GET /quote/250', { exact: true })).toBeVisible();
+  await expect(report.getByText('GET /quote/251', { exact: true })).toBeVisible();
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(report.locator('.r-netgroup__list .r-net')).toHaveCount(250);
+});

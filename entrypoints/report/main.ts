@@ -560,6 +560,51 @@ downloadBtn.addEventListener('click', async () => {
   }
 });
 
+function renderImportedReport(
+  session: Pick<Session, 'name' | 'startedAt' | 'endedAt'>,
+  events: SessionEvent[],
+  mediaUrls: Map<string, string>,
+  host: string,
+): void {
+  const pageSize = 250;
+  const timeline = events.filter((event) => !isDictatedSpeech(event));
+  const pageCount = Math.max(1, Math.ceil(timeline.length / pageSize));
+  if (pageCount === 1) {
+    renderTimeline(session, timeline, mediaUrls, host);
+    levelsEl.replaceChildren();
+    return;
+  }
+
+  const pager = el('nav', 'r-levels');
+  pager.setAttribute('aria-label', 'Timeline pages');
+  const previous = el('button', 'btn', 'Previous page');
+  const next = el('button', 'btn', 'Next page');
+  previous.type = next.type = 'button';
+  const position = el('span', 'r-headmeta');
+  position.setAttribute('aria-live', 'polite');
+  pager.append(previous, position, next);
+
+  let page = 0;
+  const renderPage = () => {
+    const start = page * pageSize;
+    // Slice first so even a collapsed group can only create one page of rows.
+    renderTimeline(session, timeline.slice(start, start + pageSize), mediaUrls, host);
+    previous.disabled = page === 0;
+    next.disabled = page === pageCount - 1;
+    position.textContent = 'Page ' + (page + 1) + ' of ' + pageCount;
+  };
+  previous.addEventListener('click', () => {
+    page -= 1;
+    renderPage();
+  });
+  next.addEventListener('click', () => {
+    page += 1;
+    renderPage();
+  });
+  renderPage();
+  levelsEl.replaceChildren(pager);
+}
+
 function setupZipViewer(): void {
   document.getElementById('share')?.remove();
   downloadBtn.remove();
@@ -589,7 +634,7 @@ function setupZipViewer(): void {
         nextUrls.set(path, URL.createObjectURL(screenshot));
       }
       // The exported timeline already has its chosen verbosity applied.
-      renderTimeline(session, events, nextUrls, host);
+      renderImportedReport(session, events, nextUrls, host);
       revoke(mediaUrls);
       mediaUrls = nextUrls;
       titleEl.textContent = session.name;

@@ -22,6 +22,14 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, byte) => {
   return value;
 });
 
+function formatLimit(bytes: number): string {
+  const mebibyte = 1024 ** 2;
+  if (bytes >= mebibyte && bytes % mebibyte === 0) {
+    return (bytes / mebibyte) + ' MiB';
+  }
+  return bytes + (bytes === 1 ? ' byte' : ' bytes');
+}
+
 function invalidZip(): never {
   throw new Error(ZIP_ERROR);
 }
@@ -106,10 +114,13 @@ export async function openReportArchive(
   maxZipBytes: number,
   maxDecodedBytes: number,
 ): Promise<{ read(path: string): Blob | undefined }> {
-  if (archive.size > maxZipBytes) throw new Error('Report ZIP exceeds 50 MiB.');
+  if (archive.size > maxZipBytes) {
+    throw new Error('Report ZIP exceeds ' + formatLimit(maxZipBytes) + '.');
+  }
   const bytes = new Uint8Array(await archive.arrayBuffer());
   const entries = indexEntries(bytes);
   let decodedBytes = 0;
+  const expandedLimit = new Error('The expanded report exceeds ' + formatLimit(maxDecodedBytes) + '.');
 
   return {
     read(path) {
@@ -120,7 +131,7 @@ export async function openReportArchive(
       let crc = 0xffffffff;
       const append = (chunk: Uint8Array) => {
         decodedBytes += chunk.length;
-        if (decodedBytes > maxDecodedBytes) throw new Error('The expanded report exceeds 100 MiB.');
+        if (decodedBytes > maxDecodedBytes) throw expandedLimit;
         size += chunk.length;
         if (size > entry.decodedSize) invalidZip();
         for (const byte of chunk) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff]!;
@@ -134,7 +145,12 @@ export async function openReportArchive(
         // A bounded input chunk also bounds the allocation before each budget check.
         for (let start = entry.start; start < entry.end; start += INFLATE_CHUNK_BYTES) {
           const end = Math.min(start + INFLATE_CHUNK_BYTES, entry.end);
-          inflater.push(bytes.subarray(start, end), end === entry.end);
+          try {
+            inflater.push(bytes.subarray(start, end), end === entry.end);
+          } catch (error) {
+            if (error === expandedLimit) throw error;
+            invalidZip();
+          }
         }
       }
       if (size !== entry.decodedSize || ((crc ^ 0xffffffff) >>> 0) !== entry.crc) invalidZip();

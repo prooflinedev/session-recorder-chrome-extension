@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { strToU8, zipSync } from 'fflate';
 import { SessionBuilder } from '@/lib/fixtures/session-builder';
 import { buildBundle } from './bundle';
@@ -72,6 +72,17 @@ describe('readReportZip', () => {
     await expect(readReportZip(new Blob([zip]))).rejects.toThrow(/ZIP/);
   });
 
+  it('reports damaged deflate data as an invalid ZIP', async () => {
+    const path = 'checkout/session.json';
+    const zip = zipSync({ [path]: strToU8(' '.repeat(1024)) }, { level: 6 });
+    const dataStart = 30 + path.length;
+    // Flip the block type bits to simulate damaged data with intact headers.
+    zip[dataStart] = zip[dataStart]! | 0b110;
+
+    await expect(readReportZip(new Blob([zip])))
+      .rejects.toThrow('This file is not a complete Session Recorder ZIP.');
+  });
+
   it('rejects an invalid report payload', async () => {
     const recording = new SessionBuilder().build();
     const text = JSON.stringify({
@@ -104,13 +115,16 @@ describe('readReportZip', () => {
   });
 
   it('rejects a file larger than the compressed byte limit before reading it', async () => {
-    await expect(readReportZip(new Blob(['oversized']), { maxZipBytes: 1 }))
-      .rejects.toThrow(/exceeds 50 MiB/);
+    const archive = new Blob(['oversized']);
+    const read = vi.spyOn(archive, 'arrayBuffer');
+    await expect(readReportZip(archive, { maxZipBytes: 1 }))
+      .rejects.toThrow('Report ZIP exceeds 1 byte.');
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('rejects data that exceeds the decoded byte limit', async () => {
     const zip = await zipFiles([{ path: 'session.json', text: ' '.repeat(1024) }], 'checkout');
     expect(zip.byteLength).toBeLessThan(200);
-    await expect(readReportZip(new Blob([zip]), { maxDecodedBytes: 128 })).rejects.toThrow(/expanded/);
+    await expect(readReportZip(new Blob([zip]), { maxDecodedBytes: 128 })).rejects.toThrow('The expanded report exceeds 128 bytes.');
   });
 });
