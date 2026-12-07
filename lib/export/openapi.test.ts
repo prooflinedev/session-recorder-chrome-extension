@@ -312,6 +312,114 @@ describe('buildOpenApiSpec', () => {
     const op = opAt(spec, '/api/flaky', 'get');
     expect(op.responses.default.description).toContain('No response');
   });
+
+  it('preserves query parameters and templates paths for relative URLs', () => {
+    const events = netEvents((b) =>
+      b.net('GET', '/api/users/42?status=active&sort=desc', {
+        status: 200,
+        resBody: '{"id":42,"status":"active"}',
+      }),
+    );
+    const { spec, endpointCount } = buildOpenApiSpec(events, noAssets)!;
+    expect(endpointCount).toBe(1);
+    expect(spec.servers).toEqual([]);
+
+    const op = opAt(spec, '/api/users/{userId}', 'get');
+    expect(op.parameters).toContainEqual({
+      name: 'userId',
+      in: 'path',
+      required: true,
+      schema: { type: 'string' },
+    });
+    expect(op.parameters).toContainEqual({
+      name: 'status',
+      in: 'query',
+      required: false,
+      schema: { type: 'string' },
+    });
+    expect(op.parameters).toContainEqual({
+      name: 'sort',
+      in: 'query',
+      required: false,
+      schema: { type: 'string' },
+    });
+  });
+
+  it('templates paths and strips fragments for relative URLs', () => {
+    const events = netEvents((b) =>
+      b.net('GET', '/api/users/99#section', {
+        status: 200,
+        resBody: '{"id":99}',
+      }),
+    );
+    const { spec } = buildOpenApiSpec(events, noAssets)!;
+    const op = opAt(spec, '/api/users/{userId}', 'get');
+    expect(op).toBeDefined();
+    expect(op.parameters).toContainEqual({
+      name: 'userId',
+      in: 'path',
+      required: true,
+      schema: { type: 'string' },
+    });
+  });
+
+  it('preserves repeated and URL-encoded query parameters for relative URLs', () => {
+    const events = netEvents((b) =>
+      b.net('GET', '/api/search?tag=dev&tag=qa&filter%20name=alpha&user%5Bid%5D=42', {
+        status: 200,
+        resBody: '{"count":1}',
+      }),
+    );
+    const { spec } = buildOpenApiSpec(events, noAssets)!;
+    const op = opAt(spec, '/api/search', 'get');
+    expect(op.parameters).toEqual([
+      {
+        name: 'filter name',
+        in: 'query',
+        required: false,
+        schema: { type: 'string' },
+      },
+      {
+        name: 'tag',
+        in: 'query',
+        required: false,
+        schema: { type: 'string' },
+      },
+      {
+        name: 'user[id]',
+        in: 'query',
+        required: false,
+        schema: { type: 'string' },
+      },
+    ]);
+  });
+
+  it('matches absolute-URL handling for repeated and encoded query parameters', () => {
+    // Repeated names collapse to one entry (both paths add the decoded
+    // URLSearchParams keys to a Set), encoded names decode (%20, %2F, %3D),
+    // and encoded delimiters in values (%2F, %3D, %26) do not split params.
+    const query =
+      '?a=1&a=2&tag=dev&tag=qa&na%20me=x%20y&next=%2Fhome%3Fq%3D1&a%2Fb=c%26d%3De&x%3Dy=1%2F2';
+    const parametersFor = (url: string): Op[] => {
+      const events = netEvents((b) =>
+        b.net('GET', url, { status: 200, resBody: '{"count":1}' }),
+      );
+      const { spec } = buildOpenApiSpec(events, noAssets)!;
+      return opAt(spec, '/api/search', 'get').parameters;
+    };
+
+    const absolute = parametersFor(`https://example.com/api/search${query}`);
+    expect(parametersFor(`/api/search${query}`)).toEqual(absolute);
+    expect(parametersFor(`//example.com/api/search${query}`)).toEqual(absolute);
+    expect(absolute.map((p) => p.name)).toEqual([
+      'a',
+      'a/b',
+      'na me',
+      'next',
+      'tag',
+      'x=y',
+    ]);
+  });
 });
 
 describe('apiBodyAssetIds', () => {
