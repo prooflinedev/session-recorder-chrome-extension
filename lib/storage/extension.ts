@@ -10,21 +10,33 @@
  * Layout, one key per record so a session's data is read and written in parts:
  *   sr:sessions            string[]  session ids
  *   sr:s:<sessionId>       Session
- *   sr:ei:<sessionId>      string[]  event ids of the session
+ *   sr:ein:<sessionId>     number    chunks in the session's event index
+ *   sr:ei:<sessionId>:<n>  string[]  event ids, at most EVENT_CHUNK per chunk
  *   sr:e:<eventId>         SessionEvent
  *   sr:ai:<sessionId>      string[]  asset ids of the session
+ *   sr:am:<assetId>        AssetMeta
  *   sr:a:<assetId>         StoredAsset (the Blob as base64)
- * Index updates run under a lock shared by every extension context.
+ * Index updates run under a lock shared by every extension context. Event ids
+ * are appended to the last chunk only, so a flush costs the same at the end of
+ * a long recording as at its start; asset metadata is listed without reading
+ * any media. (Earlier builds kept one `sr:ei:<sessionId>` list and no
+ * `sr:am:` keys; both are still read.)
  */
 
 import type { Asset, AssetMeta, Session, SessionEvent } from '@/lib/session/types';
 
 const SESSIONS = 'sr:sessions';
 const sessionKey = (id: string) => `sr:s:${id}`;
-const eventIndexKey = (sessionId: string) => `sr:ei:${sessionId}`;
+const legacyEventIndexKey = (sessionId: string) => `sr:ei:${sessionId}`;
+const eventChunkCountKey = (sessionId: string) => `sr:ein:${sessionId}`;
+const eventChunkKey = (sessionId: string, n: number) => `sr:ei:${sessionId}:${n}`;
 const eventKey = (id: string) => `sr:e:${id}`;
 const assetIndexKey = (sessionId: string) => `sr:ai:${sessionId}`;
 const assetKey = (id: string) => `sr:a:${id}`;
+const assetMetaKey = (id: string) => `sr:am:${id}`;
+
+/** Event ids per index chunk. */
+const EVENT_CHUNK = 1000;
 
 /** Keys read or written per storage call. */
 const BATCH = 500;
@@ -97,6 +109,8 @@ function blobToBase64(blob: Blob): Promise<string> {
 }
 
 function base64ToBlob(data: string, type: string): Blob {
+  const fromBase64 = (Uint8Array as { fromBase64?: (s: string) => Uint8Array }).fromBase64;
+  if (fromBase64) return new Blob([fromBase64(data)], { type });
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -148,12 +162,16 @@ export async function listSessions(): Promise<Session[]> {
 /** Delete a session and cascade-delete all of its events and assets. */
 export async function deleteSession(id: string): Promise<void> {
   await locked(async () => {
-    const eventIds = (await read<string[]>(eventIndexKey(id))) ?? [];
+    const eventIds = await eventIdsOf(id);
+    const chunks = (await read<number>(eventChunkCountKey(id))) ?? 0;
     const assetIds = (await read<string[]>(assetIndexKey(id))) ?? [];
     await removeMany([
       ...eventIds.map(eventKey),
       ...assetIds.map(assetKey),
-      eventIndexKey(id),
+      ...assetIds.map(assetMetaKey),
+      ...Array.from({ length: chunks }, (_, n) => eventChunkKey(id, n)),
+      eventChunkCountKey(id),
+      legacyEventIndexKey(id),
       assetIndexKey(id),
       sessionKey(id),
     ]);
@@ -170,20 +188,56 @@ export async function deleteSession(id: string): Promise<void> {
 export async function appendEvents(events: SessionEvent[]): Promise<void> {
   if (events.length === 0) return;
   await locked(async () => {
-    await writeMany(Object.fromEntries(events.map((e) => [eventKey(e.id), e])));
-    const bySession = new Map<string, string[]>();
-    for (const e of events) {
-      const list = bySession.get(e.sessionId) ?? [];
-      list.push(e.id);
-      bySession.set(e.sessionId, list);
+    // An event already stored is already indexed (both happen under the lock).
+    const keys = [...new Set(events.map((e) => eventKey(e.id)))];
+    const existing = new Set<string>();
+    for (let i = 0; i < keys.length; i += BATCH) {
+      const got = await local().get(keys.slice(i, i + BATCH));
+      for (const k of Object.keys(got)) existing.add(k);
     }
-    for (const [sessionId, ids] of bySession) await addToIndex(eventIndexKey(sessionId), ids);
+    await writeMany(Object.fromEntries(events.map((e) => [eventKey(e.id), e])));
+    const bySession = new Map<string, Set<string>>();
+    for (const e of events) {
+      if (existing.has(eventKey(e.id))) continue;
+      const ids = bySession.get(e.sessionId) ?? new Set<string>();
+      ids.add(e.id);
+      bySession.set(e.sessionId, ids);
+    }
+    for (const [sessionId, ids] of bySession) await appendToEventIndex(sessionId, [...ids]);
   });
+}
+
+/** Append new event ids to the session's last index chunk, opening chunks as they fill. */
+async function appendToEventIndex(sessionId: string, ids: string[]): Promise<void> {
+  let count = (await read<number>(eventChunkCountKey(sessionId))) ?? 0;
+  let n = Math.max(0, count - 1);
+  let chunk = count ? ((await read<string[]>(eventChunkKey(sessionId, n))) ?? []) : [];
+  const writes: Record<string, unknown> = {};
+  for (const id of ids) {
+    if (chunk.length >= EVENT_CHUNK) {
+      writes[eventChunkKey(sessionId, n)] = chunk;
+      n++;
+      chunk = [];
+    }
+    chunk.push(id);
+  }
+  writes[eventChunkKey(sessionId, n)] = chunk;
+  if (n + 1 !== count) {
+    count = n + 1;
+    writes[eventChunkCountKey(sessionId)] = count;
+  }
+  await local().set(writes);
+}
+
+async function eventIdsOf(sessionId: string): Promise<string[]> {
+  const count = (await read<number>(eventChunkCountKey(sessionId))) ?? 0;
+  const keys = [legacyEventIndexKey(sessionId), ...Array.from({ length: count }, (_, n) => eventChunkKey(sessionId, n))];
+  return (await readMany<string[]>(keys)).flat();
 }
 
 /** Events for a session, ordered by `t` ascending. */
 export async function getEvents(sessionId: string): Promise<SessionEvent[]> {
-  const ids = (await read<string[]>(eventIndexKey(sessionId))) ?? [];
+  const ids = [...new Set(await eventIdsOf(sessionId))];
   const events = await readMany<SessionEvent>(ids.map(eventKey));
   return events.sort((a, b) => a.t - b.t);
 }
@@ -196,7 +250,7 @@ export async function putAsset(a: Asset): Promise<void> {
   const { blob, ...meta } = a;
   const stored: StoredAsset = { ...meta, data: await blobToBase64(blob), type: blob.type || a.mime };
   await locked(async () => {
-    await local().set({ [assetKey(a.id)]: stored });
+    await local().set({ [assetKey(a.id)]: stored, [assetMetaKey(a.id)]: meta });
     await addToIndex(assetIndexKey(a.sessionId), [a.id]);
   });
 }
@@ -206,16 +260,42 @@ export async function getAsset(id: string): Promise<Asset | undefined> {
   return stored ? toAsset(stored) : undefined;
 }
 
+/**
+ * A session's assets. Each is read and decoded on its own, so only one base64
+ * copy is held at a time next to the decoded Blobs.
+ */
 export async function getAssets(sessionId: string): Promise<Asset[]> {
   const ids = (await read<string[]>(assetIndexKey(sessionId))) ?? [];
-  return (await readMany<StoredAsset>(ids.map(assetKey))).map(toAsset);
+  const out: Asset[] = [];
+  for (const id of ids) {
+    const asset = await getAsset(id);
+    if (asset) out.push(asset);
+  }
+  return out;
 }
 
-/** Asset metadata for a session, without decoding any data. */
+/** Asset metadata for a session, without reading any media. */
 export async function getAssetsMeta(sessionId: string): Promise<AssetMeta[]> {
   const ids = (await read<string[]>(assetIndexKey(sessionId))) ?? [];
-  const stored = await readMany<StoredAsset>(ids.map(assetKey));
-  return stored.map(({ data: _data, type: _type, ...meta }) => meta);
+  const got: Record<string, unknown> = {};
+  for (let i = 0; i < ids.length; i += BATCH) {
+    Object.assign(got, await local().get(ids.slice(i, i + BATCH).map(assetMetaKey)));
+  }
+  const out: AssetMeta[] = [];
+  for (const id of ids) {
+    const meta = got[assetMetaKey(id)] as AssetMeta | undefined;
+    if (meta) {
+      out.push(meta);
+      continue;
+    }
+    // Stored by an earlier build, before metadata had its own key.
+    const stored = await read<StoredAsset>(assetKey(id));
+    if (stored) {
+      const { data: _data, type: _type, ...rest } = stored;
+      out.push(rest);
+    }
+  }
+  return out;
 }
 
 /** Bytes used by the extension's storage, where the browser reports it. */

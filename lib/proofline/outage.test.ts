@@ -121,6 +121,20 @@ describe('Proofline outages', () => {
     expect(calls).toBe(2);
   });
 
+  it('reports an outage, not an expired sign-in, when Proofline stays unreachable', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('Load failed');
+    }));
+    const done = finishProoflineSignIn(
+      { device_code: 'd', user_code: 'U', verification_uri_complete: 'https://proofline.sh/auth/device', expires_in: 30, interval: 5 },
+      defaultProoflineSettings(),
+      new AbortController().signal,
+    ).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(isProoflineUnavailable(await done)).toBe(true);
+  });
+
   it('marks a segment as waiting for Proofline rather than failed', () => {
     const p = transcriptionFailure({ tStart: 0, tEnd: 1, transcript: null }, new ProoflineError('x', 0, PROOFLINE_UNAVAILABLE));
     expect(p).toMatchObject({ transcriptionWaiting: true, transcriptionError: WAITING_FOR_PROOFLINE, transcriptionTerminalFailure: false });

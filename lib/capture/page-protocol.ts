@@ -18,6 +18,13 @@ export const PAGE_CONTROL_EVENT = '__sr_page_control';
 
 /** Largest body (characters) the hook keeps; longer bodies are left out whole. */
 export const PAGE_BODY_CAP_CHARS = 5 * 1024 * 1024;
+/**
+ * WebSocket text sent per frame: more than the recorder keeps
+ * (WS_FRAME_TEXT_CAP in network.ts), so it still marks long frames truncated.
+ */
+export const PAGE_WS_FRAME_CHARS = 8 * 1024;
+/** Frames reported per socket, the number the recorder keeps (WS_FRAME_CAP). */
+export const PAGE_WS_FRAMES = 100;
 /** Records kept while the relay isn't listening yet. */
 export const PAGE_QUEUE_CAP = 1000;
 

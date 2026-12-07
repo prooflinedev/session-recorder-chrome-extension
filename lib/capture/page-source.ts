@@ -167,13 +167,6 @@ export class PageCaptureSource implements CaptureSource {
     this.detachHandlers.push(h);
   }
 
-  /** The tab closed or navigated somewhere the hook can't run. */
-  lost(tabId: number, reason: string): void {
-    if (!this.attached.has(tabId)) return;
-    void this.detach(tabId);
-    for (const h of this.detachHandlers) h(tabId, reason);
-  }
-
   /** Pause: screenshots requested so far are dropped; later ones are taken. */
   dropQueuedScreenshots(): void {
     for (const tabId of this.attached) this.generation.set(tabId, (this.generation.get(tabId) ?? 0) + 1);

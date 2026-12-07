@@ -244,14 +244,4 @@ describe('PageCaptureSource', () => {
     await expect(source.captureScreenshot(1, 80)).resolves.toEqual({ data: 'QUJD' });
     expect(deps.captureVisibleTab).toHaveBeenCalledWith(1, 80);
   });
-
-  it('reports a lost tab to detach handlers', async () => {
-    const { source } = wire();
-    const onDetach = vi.fn();
-    source.onDetach(onDetach);
-    await source.attach(4);
-    source.lost(4, 'target_closed');
-    expect(onDetach).toHaveBeenCalledWith(4, 'target_closed');
-    expect(source.isAttached(4)).toBe(false);
-  });
 });

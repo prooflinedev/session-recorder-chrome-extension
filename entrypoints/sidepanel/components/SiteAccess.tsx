@@ -16,8 +16,16 @@ async function allSitesAllowed(): Promise<boolean> {
   const has = (p: chrome.permissions.Permissions) => chrome.permissions.contains(p).catch(() => false);
   return (await has(ALL_SITES)) || (await has(ALL_WEB_SITES));
 }
-/** storage.local: the user chose to allow sites one at a time. */
+/**
+ * storage.session: the user said "Not now". It lasts until Safari quits, so
+ * the banner comes back later if recording still can't reach the site.
+ */
 const DISMISSED_KEY = 'siteAccessDismissed';
+
+async function dismissedForNow(): Promise<boolean> {
+  const area = chrome.storage.session ?? chrome.storage.local;
+  return (await area.get(DISMISSED_KEY))[DISMISSED_KEY] === true;
+}
 
 /** Whether the extension may run on the tab this recorder records. */
 async function targetAllowed(): Promise<boolean> {
@@ -47,12 +55,14 @@ export function SiteAccess(): React.JSX.Element | null {
   useEffect(() => {
     if (!relevant) return;
     let live = true;
+    // Earlier builds kept "Not now" for good.
+    void chrome.storage.local.remove(DISMISSED_KEY).catch(() => {});
     // Nothing to ask when all sites are allowed, when the recorded site is
     // (the user allows sites one at a time), or after the user said not now.
     const check = () =>
       void (async () => {
         try {
-          const dismissed = (await chrome.storage.local.get(DISMISSED_KEY))[DISMISSED_KEY] === true;
+          const dismissed = await dismissedForNow();
           const ok = dismissed || (await allSitesAllowed()) || (await targetAllowed());
           if (live) setGranted(ok);
         } catch {
@@ -97,7 +107,7 @@ export function SiteAccess(): React.JSX.Element | null {
 
   const dismiss = () => {
     setGranted(true);
-    void chrome.storage.local.set({ [DISMISSED_KEY]: true }).catch(() => {});
+    void (chrome.storage.session ?? chrome.storage.local).set({ [DISMISSED_KEY]: true }).catch(() => {});
   };
 
   if (help) {

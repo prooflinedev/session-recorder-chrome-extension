@@ -747,9 +747,7 @@ class Orchestrator {
 
     // Open the rendered report in a new tab so the user sees the result.
     if ((session.counts && Object.keys(session.counts).length > 0) || session.assetBytes > 0) {
-      chrome.tabs.create({
-        url: `${chrome.runtime.getURL('share.html')}?session=${session.id}`,
-      }).catch(() => {});
+      void this.openInRecordedWindow(`${chrome.runtime.getURL('share.html')}?session=${session.id}`, session);
     }
 
     // Queue missing transcripts and name from available evidence without delaying the report.
@@ -1012,7 +1010,66 @@ class Orchestrator {
       tabId: details.tabId,
       payload: { url, transitionType: details.transitionType },
     });
+    if (this.dbg instanceof PageCaptureSource) void this.noteUncapturedPage(details.tabId, details.url);
   };
+
+  /**
+   * Open a page next to the recorded tabs. Without it, Safari puts it in the
+   * focused window, which is the small recorder window when Stop was pressed
+   * there.
+   */
+  private async openInRecordedWindow(url: string, session: Session): Promise<void> {
+    for (const t of [...session.tabs].reverse()) {
+      try {
+        const { windowId } = await chrome.tabs.get(t.tabId);
+        const win = await chrome.windows.get(windowId);
+        if (win.type !== 'normal') continue;
+        await chrome.tabs.create({ url, windowId });
+        await chrome.windows.update(windowId, { focused: true }).catch(() => {});
+        return;
+      } catch {
+        /* tab or window gone: try the next */
+      }
+    }
+    await chrome.tabs.create({ url }).catch(() => {});
+  }
+
+  /** Page hook ids noted as uncaptured, per session: `${tabId} ${origin}`. */
+  private uncapturedNoted = { sessionId: '', keys: new Set<string>() };
+
+  /**
+   * Safari: the page hook runs only on http(s) pages the extension may access.
+   * Say once per tab and site when a session tab loads one it can't capture,
+   * since nothing else would show the gap.
+   */
+  private async noteUncapturedPage(tabId: number, rawUrl: string): Promise<void> {
+    const sessionId = this.current?.id;
+    if (!sessionId) return;
+    let origin: string;
+    let why: string;
+    try {
+      const u = new URL(rawUrl);
+      origin = u.origin === 'null' ? u.protocol : u.origin;
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        why = 'the page hook only runs on web pages';
+      } else if (!(await chrome.permissions.contains({ origins: [`${u.origin}/*`] }).catch(() => true))) {
+        why = 'Session Recorder is not allowed on this site in Safari';
+      } else {
+        return;
+      }
+    } catch {
+      return;
+    }
+    if (this.uncapturedNoted.sessionId !== sessionId) this.uncapturedNoted = { sessionId, keys: new Set() };
+    const key = `${tabId} ${origin}`;
+    if (this.uncapturedNoted.keys.has(key) || this.current?.id !== sessionId) return;
+    this.uncapturedNoted.keys.add(key);
+    this.recordEvent({
+      type: 'session-note',
+      tabId,
+      payload: { kind: 'warning', text: `Network and console were not captured on ${origin} (${why}).` },
+    });
+  }
 
   private readonly onHistoryStateUpdated = (
     details: chrome.webNavigation.WebNavigationTransitionCallbackDetails,

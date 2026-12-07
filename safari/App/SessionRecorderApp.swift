@@ -143,9 +143,12 @@ struct SetupView: View {
           .frame(width: 56, height: 56)
         VStack(alignment: .leading, spacing: 4) {
           Text("You're set").font(.title2.weight(.semibold))
-          Label("Session Recorder is on in Safari.", systemImage: "checkmark.circle.fill")
-            .foregroundStyle(.green)
-            .font(.callout)
+          Label {
+            Text("Session Recorder is on in Safari.")
+          } icon: {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+          }
+          .font(.callout)
         }
       }
       Text("In Safari, click the Session Recorder button in the toolbar to open the recorder, then press Record. Your recordings are listed there.")

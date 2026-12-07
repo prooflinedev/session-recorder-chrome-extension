@@ -16,6 +16,8 @@
 
 import {
   PAGE_BODY_CAP_CHARS,
+  PAGE_WS_FRAME_CHARS,
+  PAGE_WS_FRAMES,
   type PageCallFrame,
   type PageHeaders,
   type PageRecord,
@@ -88,7 +90,11 @@ export function toRemoteObject(v: unknown, stringify: (v: unknown) => string): P
   try {
     // A plain copy first: JSON.stringify on the page's object would run its
     // getters and toJSON, which can change the app being recorded.
-    text = stringify(plainCopy(v, 0, new WeakSet()));
+    const budget: CopyBudget = { left: COPY_NODES, over: false };
+    const copy = plainCopy(v, 0, new WeakSet(), budget);
+    // Too big to keep whole (the text would pass ARG_CAP): summarize below
+    // without stringifying it.
+    text = budget.over ? undefined : stringify(copy);
   } catch {
     return { type: 'object', subtype: Array.isArray(v) ? 'array' : undefined, description: Object.prototype.toString.call(v) };
   }
@@ -102,6 +108,17 @@ export function toRemoteObject(v: unknown, stringify: (v: unknown) => string): P
 
 const COPY_DEPTH = 4;
 const COPY_KEYS = 50;
+/**
+ * Values copied per logged argument. Each takes a few characters of JSON at
+ * least, so a copy that needs more could never fit in ARG_CAP; stopping here
+ * keeps a large logged object (a whole app state) from stalling the page.
+ */
+const COPY_NODES = 1500;
+
+interface CopyBudget {
+  left: number;
+  over: boolean;
+}
 
 /**
  * A JSON-safe copy of a logged value made from own data properties only:
@@ -109,7 +126,16 @@ const COPY_KEYS = 50;
  * toJSON) as "[Function]", cycles as "[Circular]". No page code runs, except
  * the traps of a Proxy, which can't be told apart.
  */
-export function plainCopy(v: unknown, depth: number, seen: WeakSet<object>): unknown {
+export function plainCopy(
+  v: unknown,
+  depth: number,
+  seen: WeakSet<object>,
+  budget: CopyBudget = { left: Infinity, over: false },
+): unknown {
+  if (budget.left-- <= 0) {
+    budget.over = true;
+    return '[…]';
+  }
   const t = typeof v;
   if (v === null || t === 'string' || t === 'number' || t === 'boolean') return v;
   if (t === 'undefined') return undefined;
@@ -135,11 +161,11 @@ export function plainCopy(v: unknown, depth: number, seen: WeakSet<object>): unk
   const field = (key: PropertyKey): unknown => {
     const d = Object.getOwnPropertyDescriptor(o, key);
     if (!d) return undefined;
-    return 'value' in d ? plainCopy(d.value, depth + 1, seen) : '[Getter]';
+    return 'value' in d ? plainCopy(d.value, depth + 1, seen, budget) : '[Getter]';
   };
   if (Array.isArray(o)) {
     const out: unknown[] = [];
-    for (let i = 0; i < Math.min(o.length, COPY_KEYS); i++) out.push(field(i) ?? null);
+    for (let i = 0; i < Math.min(o.length, COPY_KEYS) && !budget.over; i++) out.push(field(i) ?? null);
     if (o.length > COPY_KEYS) out.push(`… ${o.length - COPY_KEYS} more`);
     return out;
   }
@@ -148,6 +174,7 @@ export function plainCopy(v: unknown, depth: number, seen: WeakSet<object>): unk
   let n = 0;
   for (const k in o) {
     if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+    if (budget.over) break;
     if (n++ >= COPY_KEYS) {
       out['…'] = 'more';
       break;
@@ -472,9 +499,13 @@ export function installPageHook(w: Window & typeof globalThis, emit: Emit, isOn:
         try {
           const id = nextId();
           send({ k: 'ws-open', id, t: now(), url: absolute(String(args[0]), base()) });
+          // The recorder keeps the first PAGE_WS_FRAMES frames of a socket and
+          // the start of each; don't copy more than that out of the page.
+          let frames = 0;
           const frame = (dir: 'sent' | 'recv', data: unknown): void => {
+            if (frames++ >= PAGE_WS_FRAMES) return;
             const text = typeof data === 'string';
-            send({ k: 'ws-frame', id, t: now(), dir, opcode: text ? 1 : 2, data: text ? (data as string) : '' });
+            send({ k: 'ws-frame', id, t: now(), dir, opcode: text ? 1 : 2, data: text ? (data as string).slice(0, PAGE_WS_FRAME_CHARS) : '' });
           };
           const origWsSend = ws.send;
           ws.send = function (data: string | ArrayBufferLike | Blob | ArrayBufferView) {

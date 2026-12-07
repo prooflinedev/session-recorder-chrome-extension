@@ -71,13 +71,44 @@ describe('extension storage (Safari)', () => {
     await store.putAsset({ id: 'a1', sessionId: 's', kind: 'audio', mime: 'audio/webm', size: 1, blob: new Blob(['x']) } as Asset);
     await store.deleteSession('s');
     expect((await store.listSessions()).map((x) => x.id)).toEqual(['keep']);
-    for (const gone of ['sr:s:s', 'sr:ei:s', 'sr:ai:s', 'sr:e:e1', 'sr:a:a1']) expect(local.data.has(gone)).toBe(false);
+    for (const gone of ['sr:s:s', 'sr:ein:s', 'sr:ei:s:0', 'sr:ai:s', 'sr:e:e1', 'sr:a:a1', 'sr:am:a1']) expect(local.data.has(gone)).toBe(false);
     expect(await store.getEvents('keep')).toHaveLength(1);
   });
 
   it('keeps every event when writes from several contexts overlap', async () => {
     await Promise.all(Array.from({ length: 20 }, (_, i) => store.appendEvents([event(`e${i}`, 's', i)])));
     expect(await store.getEvents('s')).toHaveLength(20);
+  });
+
+  it('appends event ids to the last index chunk, so a flush late in a long recording stays small', async () => {
+    for (let i = 0; i < 2500; i += 50) {
+      await store.appendEvents(Array.from({ length: 50 }, (_, j) => event(`e${i + j}`, 's', i + j)));
+    }
+    expect(local.data.get('sr:ein:s')).toBe(3);
+    expect((local.data.get('sr:ei:s:0') as string[]).length).toBe(1000);
+    local.set.mockClear();
+    await store.appendEvents(Array.from({ length: 50 }, (_, j) => event(`late${j}`, 's', 3000 + j)));
+    const indexWrites = local.set.mock.calls.flatMap(([items]) => Object.keys(items)).filter((k) => k.startsWith('sr:ei'));
+    expect(indexWrites).toEqual(['sr:ei:s:2']);
+    expect(await store.getEvents('s')).toHaveLength(2550);
+  });
+
+  it('still reads an event index and assets stored by an earlier build', async () => {
+    local.data.set('sr:ei:s', ['old']);
+    local.data.set('sr:e:old', event('old', 's', 1));
+    local.data.set('sr:ai:s', ['a0']);
+    local.data.set('sr:a:a0', { id: 'a0', sessionId: 's', kind: 'audio', mime: 'audio/webm', size: 1, data: 'eA==', type: 'audio/webm' });
+    await store.appendEvents([event('new', 's', 2), event('old', 's', 1)]);
+    expect((await store.getEvents('s')).map((e) => e.id)).toEqual(['old', 'new']);
+    expect(await store.getAssetsMeta('s')).toEqual([{ id: 'a0', sessionId: 's', kind: 'audio', mime: 'audio/webm', size: 1 }]);
+  });
+
+  it('lists asset metadata without reading media', async () => {
+    await store.putAsset({ id: 'a1', sessionId: 's', kind: 'audio', mime: 'audio/webm', size: 1, blob: new Blob(['x']) } as Asset);
+    local.get.mockClear();
+    await store.getAssetsMeta('s');
+    const read = local.get.mock.calls.flatMap(([keys]) => (Array.isArray(keys) ? keys : [keys]));
+    expect(read.some((k) => typeof k === 'string' && k.startsWith('sr:a:'))).toBe(false);
   });
 
   it('renames only a stopped session whose name is unchanged', async () => {

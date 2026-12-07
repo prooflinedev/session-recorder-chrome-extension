@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installPageHook, isTextMime, parseRawHeaders, parseStack, plainCopy, toRemoteObject, type PageHookHandle } from './page-hook';
-import { PAGE_BODY_CAP_CHARS, type PageRecord } from './page-protocol';
+import { PAGE_BODY_CAP_CHARS, PAGE_WS_FRAME_CHARS, PAGE_WS_FRAMES, type PageRecord } from './page-protocol';
 import { chunkRecords, startPageRelay } from './page-relay';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -193,6 +193,30 @@ describe('installPageHook', () => {
   it('marks logged objects for field redaction, and summarizes long ones', () => {
     expect(toRemoteObject({ password: 'x' }, JSON.stringify)).toMatchObject({ json: true, description: '{"password":"x"}' });
     expect(toRemoteObject({ a: 'z'.repeat(5000) }, JSON.stringify)).toEqual({ type: 'object', subtype: undefined, description: 'Object' });
+  });
+
+  it('summarizes a huge logged object without copying or stringifying all of it', () => {
+    const state = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`k${i}`, Object.fromEntries(Array.from({ length: 50 }, (_, j) => [`v${j}`, { a: [1, 2, 3] }]))]));
+    const stringify = vi.fn(JSON.stringify);
+    expect(toRemoteObject(state, stringify)).toEqual({ type: 'object', subtype: undefined, description: 'Object' });
+    expect(stringify).not.toHaveBeenCalled();
+  });
+
+  it('caps WebSocket frames per socket and their text', () => {
+    const ws = new WebSocket('ws://127.0.0.1:1/');
+    const send = (data: string) => {
+      try {
+        ws.send(data);
+      } catch {
+        /* not open: the frame was still reported */
+      }
+    };
+    send('x'.repeat(20_000));
+    for (let i = 0; i < 150; i++) send('y');
+    ws.close();
+    const frames = records.filter((r) => r.k === 'ws-frame');
+    expect(frames).toHaveLength(PAGE_WS_FRAMES);
+    expect((frames[0] as { data: string }).data).toHaveLength(PAGE_WS_FRAME_CHARS);
   });
 
   it('keeps WebSocket subclasses working', () => {

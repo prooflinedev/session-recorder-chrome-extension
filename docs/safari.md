@@ -4,6 +4,8 @@ Session Recorder also runs in Safari on macOS. The same WXT codebase builds both
 
 Requirements: Safari 18 or later on macOS 14 or later. iOS is not supported.
 
+Privacy: [PRIVACY.md](PRIVACY.md#safari).
+
 ## What differs from Chrome
 
 Safari lacks several APIs the Chrome build relies on. Every Chrome-only call goes through `lib/platform`, which checks for the API at call time.
@@ -19,6 +21,7 @@ Safari lacks several APIs the Chrome build relies on. Every Chrome-only call goe
 | `downloads` API | A temporary `<a download>` link | `saveBlob` |
 | fflate's worker-based async `zip` | `zipSync`, storing already-compressed media uncompressed (the async path never finishes in Safari extension pages) | `lib/export/zip.ts` |
 | `webNavigation.onHistoryStateUpdated`, `onReferenceFragmentUpdated`, `onCreatedNavigationTarget` | Missing (calling `addListener` throws). SPA routes come from the page hook, with the session's URL redaction applied. When the hook sees `window.open` or a new-tab link, a tab created without an opener within 2 seconds of it (either may come first) is followed only once its URL is exactly that destination, fragment included, and only if no other session tab or new tab fits; redirects to another URL are not followed | `onPageNavigation`, `MultiTabTracker.expectOpenedTab` |
+| IndexedDB for recordings | `storage.local`, one key per event, asset and asset's metadata; event ids are indexed in chunks of 1,000 so writes stay small in long recordings. Every write is also announced to open extension pages through `storage.onChanged`, so very long recordings with several report pages open cost more than in Chrome | `lib/storage/extension.ts` |
 | `storage.local.setAccessLevel('TRUSTED_CONTEXTS')` | Missing, so content scripts could technically read `storage.local`. Our content scripts never read settings or credentials; this is defense in depth that Safari does not offer | `restrictStorageToTrustedContexts` |
 | Host access granted at install | The user allows the extension per site or on all websites; the recorder shows a banner with a one-click request. If the current page can't be captured (no access), the session says so; pages the tab loads later are captured | `SiteAccess.tsx`, `PageCaptureSource.attach` |
 

@@ -68,7 +68,7 @@ Personal credentials belong in the extension settings. Local `.env*` and `local.
 | `lib/capture/` | CDP, console, network, screenshots, tabs and redaction; the Safari page hook and its capture source |
 | `lib/platform/` | Browser capability checks and the Chrome/Safari differences |
 | `lib/annotations/` | Annotation state, overlay, dictation and page vocabulary |
-| `lib/storage/` | IndexedDB and batched event writes |
+| `lib/storage/` | IndexedDB (Chrome) or `storage.local` (Safari) and batched event writes |
 | `lib/export/` | Trimming, Markdown/HTML, token estimates, OpenAPI and ZIP bundles |
 | `lib/sharing/` | Personal-key summaries, Cloudflare publishing and GitHub issues |
 | `lib/proofline/` | Device authorization, managed AI, reports and service settings |
