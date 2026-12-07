@@ -1,6 +1,6 @@
 /**
  * The crown-jewel E2E: record a real session against the demo page, then export
- * it through the actual side-panel UI and validate the zip's report.md.
+ * it through the full timeline UI and verify the downloaded ZIP.
  *
  * Recording is started via the `__srTest` hook with an explicit tab id. This is
  * deterministic and, as a bonus, exercises the graceful DEGRADED path: under
@@ -9,13 +9,14 @@
  * unavailable — but interaction capture and the whole export pipeline still work,
  * which is exactly what we assert.
  */
+import { createHash } from 'node:crypto';
 import { unzipSync } from 'fflate';
 import { test, expect, extUrl, dispatch, tabIdForUrl } from './support';
 
 type StartRes = { ok: boolean; session?: { id: string; name: string }; error?: string };
 type EventsRes = { events: Array<{ type: string; payload: any }> };
 
-test('records interactions and exports a readable, valid zip', async ({
+test('records interactions and exports a readable, verifiable zip', async ({
   context,
   background,
   extensionId,
@@ -38,6 +39,14 @@ test('records interactions and exports a readable, valid zip', async ({
   await page.waitForTimeout(800);
 
   // 4) Interact with the page — these flow through the content script → funnel.
+  // Large enough to exercise the browser's ZIP compression worker.
+  const attachment = Buffer.alloc(256 * 1024, 0x5a);
+  attachment.set([0x00, 0x80, 0xff, 0x0d, 0x0a]);
+  await page.getByLabel('Pick a file').setInputFiles({
+    name: 'evidence.bin',
+    mimeType: 'application/octet-stream',
+    buffer: attachment,
+  });
   await page.click('#btn-get');
   await page.click('#btn-log');
   await page.fill('#f-user', 'ada lovelace');
@@ -61,6 +70,12 @@ test('records interactions and exports a readable, valid zip', async ({
   await dispatch(background, { kind: 'marker/add', name: 'BUG HERE' });
 
   // 6) Stop.
+  await expect.poll(async () => {
+    const { events } = await dispatch<EventsRes>(background, { kind: 'events/get', sessionId });
+    return events.some((event) =>
+      event.type === 'file-captured' && event.payload.fileName === 'evidence.bin',
+    );
+  }).toBe(true);
   await dispatch(background, { kind: 'session/stop' });
 
   // 7) Assert the captured events look right.
@@ -146,9 +161,10 @@ test('records interactions and exports a readable, valid zip', async ({
   };
   expect(dl.name).toMatch(/\.zip$/);
 
-  // 10) Unzip and validate report.md.
+  // 10) Unzip and verify the report, recorded attachment and manifest.
   const files = unzipSync(Uint8Array.from(dl.bytes));
-  const reportKey = Object.keys(files).find((k) => k.endsWith('/report.md'));
+  const paths = Object.keys(files);
+  const reportKey = paths.find((path) => path.endsWith('/report.md'));
   expect(reportKey, 'zip contains report.md').toBeTruthy();
   const report = new TextDecoder().decode(files[reportKey!]);
 
@@ -157,10 +173,35 @@ test('records interactions and exports a readable, valid zip', async ({
   expect(report).toContain('BUG HERE'); // our marker
   expect(report).toContain('SELECT'); // the text selection made it to L0
   expect(report).not.toContain('hunter2'); // redaction held
-  // session.json is present and valid.
-  const jsonKey = Object.keys(files).find((k) => k.endsWith('/session.json'));
-  expect(jsonKey).toBeTruthy();
-  JSON.parse(new TextDecoder().decode(files[jsonKey!]));
+
+  const root = reportKey!.slice(0, -'report.md'.length);
+  expect(root).toMatch(/^[^/]+\/$/);
+  expect(paths.every((path) => path.startsWith(root))).toBe(true);
+
+  const sessionBytes = files[`${root}session.json`];
+  expect(sessionBytes, 'zip contains session.json').toBeDefined();
+  const exported = JSON.parse(new TextDecoder().decode(sessionBytes)) as EventsRes;
+  const fileEvent = exported.events.find((event) =>
+    event.type === 'file-captured' && event.payload.fileName === 'evidence.bin',
+  );
+  expect(fileEvent?.payload.assetId).toBe('files/evidence.bin');
+  const attachmentBytes = files[`${root}files/evidence.bin`];
+  expect(attachmentBytes, 'zip contains the recorded attachment').toBeDefined();
+  expect(Buffer.from(attachmentBytes!).equals(attachment), 'zip preserves the attachment bytes').toBe(true);
+
+  const manifestPath = `${root}evidence-integrity.json`;
+  expect(files[manifestPath], 'zip contains evidence-integrity.json').toBeDefined();
+  const manifest = JSON.parse(new TextDecoder().decode(files[manifestPath]));
+  expect(manifest).toMatchObject({ schemaVersion: 1, algorithm: 'sha256' });
+  const expectedEntries = paths
+    .filter((path) => path !== manifestPath)
+    .sort()
+    .map((path) => ({
+      path: path.slice(root.length),
+      sizeBytes: files[path]!.byteLength,
+      sha256: createHash('sha256').update(files[path]!).digest('hex'),
+    }));
+  expect(manifest.files).toEqual(expectedEntries);
 });
 
 test('keeps a value the page clears on Enter, as TodoMVC does', async ({

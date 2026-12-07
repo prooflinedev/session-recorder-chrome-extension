@@ -13,6 +13,7 @@ We prefix every path with a single root directory named after the session, so th
   report.md            # the LLM entry point; text summary at every level
   session.json         # trimmed event stream + session meta, asset refs → zip paths
   MANIFEST.md          # index of every included asset (path, kind, size)
+  evidence-integrity.json # SHA-256 and byte length of every other ZIP file
   transcript.json      # voice segments; an empty array when there are none
   openapi.json         # inferred API description, when capture is enabled and endpoints exist
   network.har          # HAR 1.2 log of the captured requests, when there are any
@@ -24,7 +25,7 @@ We prefix every path with a single root directory named after the session, so th
     001-api.example.com-todos.json   # {seq}-{host}-{path-slug}.json: full request/response
     …
   files/
-    import.csv         # {original-name}: files the user uploaded/attached
+    import.csv         # portable filename for an uploaded or attached file
     …
   video/
     001-0000.webm      # clips at Full and Standard levels
@@ -39,9 +40,33 @@ Note the following:
 - `report.md` is the primary artifact. It is a single chronological narrative with `[mm:ss]` timestamps, section breaks at navigations and tab switches, fenced network bodies and console or error output, screenshot references, and blockquotes for your markers and notes. At Compact and Minimal it retains the main text evidence. Visual details may still require the referenced screenshots or other assets.
 - `session.json` is the machine-readable mirror. It holds the trimmed event stream (the same events, in the same order as the report) plus session metadata, with all asset references rewritten to their zip-relative paths. Use it when you want to program against the events rather than read prose.
 - `network.har` holds the requests from `session.json` in HAR 1.2 form, for the Chrome DevTools Network panel (Import HAR), Charles, Fiddler, or Playwright's `routeFromHAR`. It follows the export level: requests and bodies the level drops are absent here too. Bodies are the inline copies from `session.json`, so the file stays about as large as `session.json`. A body cut at the inline capture cap or summarized by the level keeps its partial text with a `comment`; its full copy, when stored, is under `network/`. Export at Full when you need complete responses. URLs, headers and bodies carry the same redaction as the rest of the export, and `cookies` arrays stay empty.
-- `MANIFEST.md` lists every asset actually included in the zip. Some assets are dropped at higher verbosity levels (see below), so the report never points at a file that is not there.
+- `MANIFEST.md` lists the assets included in the zip. Higher verbosity levels can omit some assets intentionally. A capture or storage gap can leave a reference unresolved.
 - Asset naming embeds the sequence and timestamp (`{seq}-{mmss}`) so files sort in capture order and cross-reference the `[mm:ss]` marks in `report.md`.
 - We include only assets still referenced by a surviving event. The exceptions are annotation screenshots, audio, and file assets, which we always include regardless of level because they are protected signal.
+
+## Verify an extracted report
+
+New ZIP exports include `evidence-integrity.json`, a versioned, unsigned inventory of the exact UTF-8 and binary bytes of every other archive entry. Paths are relative to the session folder. ZIP attachment paths use portable filenames with numeric suffixes for names that would collide on a case-insensitive filesystem. `session.json` retains the recorded attachment names in the event metadata.
+
+Run the verifier **from a trusted checkout of this repository** using Node.js 22.18 or newer. Give it the extracted folder that contains `session.json`. The command runs offline and requires no package installation or API key.
+
+```sh
+node scripts/verify-report.mjs /path/to/extracted-session
+node scripts/verify-report.mjs --json /path/to/extracted-session
+```
+
+The verifier checks every listed file's size and SHA-256. It then checks structured asset references in the verified `session.json` for event types supported by this version. Multiple references may point to one deduplicated file. Optional references can be absent, such as video in Compact exports. A surviving reference with no verified target fails even when all listed files match. The verifier reads report files as data and rejects symlinks within the extracted folder.
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Listed evidence and structured asset references verified |
+| 1 | Invalid manifest, file, session, or reference; or a read error |
+| 2 | No manifest; integrity is unverified (including older exports) |
+| 64 | Invalid command usage |
+
+The verifier assumes a stable extracted directory and streams file hashes. A manifest or `session.json` over 64 MiB returns `JSON_SIZE_LIMIT`. The result includes up to 100 issues, with an `issuesOmitted` count in JSON output when more issues were found.
+
+Rely on a successful result only for the listed bytes and the supported structured references. Authenticity and capture completeness require separate evidence. Anyone able to replace both the files and the unsigned manifest can create a new matching bundle.
 
 ## Verbosity levels
 
@@ -73,7 +98,7 @@ We likewise preserve any event explicitly flagged `protected: true`. So no matte
 
 Follow these steps in order:
 
-1. Unzip the archive and start with `report.md`. Keep the assets available for visual or file-specific questions.
+1. Unzip the archive and [verify the extracted report](#verify-an-extracted-report) if it includes `evidence-integrity.json`. Start with `report.md` and keep the assets available for visual or file-specific questions.
 2. Paste `report.md` into the agent. If the agent can browse files, attach the whole unzipped folder instead, so it can also open the referenced screenshots and `network/*.json` bodies.
 3. If the report is long, export at L2 first. Re-export at a lower or higher level only if the agent asks for more or less detail. Re-export is free and lossless from source, because we retain full fidelity in IndexedDB.
 
