@@ -589,6 +589,7 @@ function renderImportedReport(
     const start = page * pageSize;
     // Slice first so even a collapsed group can only create one page of rows.
     renderTimeline(session, timeline.slice(start, start + pageSize), mediaUrls, host);
+    window.scrollTo(0, 0);
     previous.disabled = page === 0;
     next.disabled = page === pageCount - 1;
     position.textContent = 'Page ' + (page + 1) + ' of ' + pageCount;

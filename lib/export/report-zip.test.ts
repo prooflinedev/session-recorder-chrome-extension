@@ -83,6 +83,28 @@ describe('readReportZip', () => {
       .rejects.toThrow('This file is not a complete Session Recorder ZIP.');
   });
 
+  it('rejects an empty deflated entry while allowing an empty stored entry', async () => {
+    const screenshot = 'screenshots/empty.jpg';
+    const root = 'checkout/';
+    const recording = new SessionBuilder().annotation().build();
+    const files = await buildBundle({ ...recording, level: 'L2' });
+    const originalImage = files.find((file) => file.path.startsWith('screenshots/'))!;
+    const manifest = files.find((file) => file.path === 'session.json')!.text!
+      .replace(originalImage.path, screenshot);
+    const stored = zipSync({
+      [root + screenshot]: new Uint8Array(),
+      [root + 'session.json']: strToU8(manifest),
+    }, { level: 0 });
+    await expect(readReportZip(new Blob([stored]))).resolves.toMatchObject({ screenshots: new Map() });
+
+    const malformed = stored.slice();
+    const view = new DataView(malformed.buffer);
+    const directory = view.getUint32(malformed.length - 6, true);
+    view.setUint16(8, 8, true);
+    view.setUint16(directory + 10, 8, true);
+    await expect(readReportZip(new Blob([malformed]))).rejects.toThrow(/complete Session Recorder ZIP/);
+  });
+
   it('rejects an invalid report payload', async () => {
     const recording = new SessionBuilder().build();
     const text = JSON.stringify({

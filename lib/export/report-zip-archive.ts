@@ -65,7 +65,8 @@ function indexEntries(bytes: Uint8Array): Map<string, Entry> {
     const nameStart = cursor + DIRECTORY_HEADER_BYTES;
     const next = nameStart + nameSize + read16(cursor + 30) + read16(cursor + 32);
     if (next > footer || read16(cursor + 34) !== 0 || (flags & ~0x806) !== 0 ||
-        (method !== 0 && method !== 8) || (method === 0 && compressedSize !== decodedSize) ||
+        (method !== 0 && method !== 8) || (method === 8 && compressedSize === 0) ||
+        (method === 0 && compressedSize !== decodedSize) ||
         local + LOCAL_HEADER_BYTES > directoryStart || read32(local) !== 0x04034b50 ||
         read16(local + 6) !== flags || read16(local + 8) !== method ||
         read32(local + 14) !== crc || read32(local + 18) !== compressedSize ||

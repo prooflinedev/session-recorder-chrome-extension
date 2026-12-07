@@ -393,3 +393,26 @@ test('paginates imported requests, including requests in collapsed groups', asyn
   await previous.click();
   await expect(report.locator('.r-netgroup__list .r-net')).toHaveCount(250);
 });
+
+test('starts each imported timeline page at the top', async ({ context, extensionId }) => {
+  const manifest = strToU8(JSON.stringify({
+    session: { name: 'Long notes', startedAt: 0, endedAt: 5000, tabs: [] },
+    events: Array.from({ length: 500 }, (_, index) => ({
+      type: 'note', t: index, payload: { text: 'Note ' + index },
+    })),
+  }));
+  const report = await context.newPage();
+  await report.goto(extUrl(extensionId, 'report.html?import=zip'));
+  await report.getByLabel('Choose report ZIP').setInputFiles({
+    name: 'notes.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from(zipSync({ 'notes/session.json': manifest })),
+  });
+  const next = report.getByRole('button', { name: 'Next page' });
+  await expect(next).toBeEnabled();
+
+  await report.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect.poll(() => report.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  await next.click();
+  await expect(report.getByText('Note 250', { exact: true })).toBeInViewport();
+});
