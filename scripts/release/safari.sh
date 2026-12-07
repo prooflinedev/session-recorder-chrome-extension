@@ -22,6 +22,11 @@ if [[ "${WXT_SR_SAFARI_CHECK:-}" == "true" ]]; then
   exit 1
 fi
 
+# Building the release archive registers a Developer ID copy; a development
+# copy installed on this Mac would lose its recordings (signature-guard.sh).
+source scripts/safari/signature-guard.sh
+guard_signature "Developer ID Application:" || exit 1
+
 VERSION="$(node -p "require('./package.json').version")"
 APP="safari/build/export/Session Recorder.app"
 OUT=release-assets

@@ -49,6 +49,8 @@ scripts/safari/install-dev.sh             # ~/Applications/Session Recorder.app
 
 The first time, turn on Session Recorder in Safari Settings > Extensions and allow it on all websites. `install-dev.sh` keeps exactly one registered copy of the app: when no copy stays registered during a swap, Safari forgets the extension's settings and recordings.
 
+Safari also deletes the extension's storage when a copy signed with a different certificate registers. A development build (Apple Development) and the notarized release (Developer ID) can't take turns on one Mac without losing recordings, and building the release registers a Developer ID copy. `install-dev.sh` and `scripts/release/safari.sh` stop when Safari has a copy signed the other way; export what you want to keep and rerun with `SR_RESET_SAFARI_STORAGE=1`, or build the release on another Mac or in CI.
+
 `scripts/safari/build.sh unsigned` builds without signing (CI). The Xcode project is generated from `safari/project.yml` and not committed; a build phase copies `.output/safari-mv3` into the extension, so rebuilding the web extension and the app is enough after source changes.
 
 ## Real-Safari check

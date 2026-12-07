@@ -11,6 +11,9 @@ APP="$HOME/Applications/Session Recorder.app"
 LS=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 [[ -d "$BUILT" ]] || { echo "No $BUILT: run scripts/safari/build.sh dev first." >&2; exit 1; }
+# A Developer ID copy (the notarized release) would lose its recordings.
+source scripts/safari/signature-guard.sh
+guard_signature "Apple Development:" || exit 1
 mkdir -p "$HOME/Applications"
 osascript -e 'quit app "Session Recorder"' >/dev/null 2>&1 || true
 
