@@ -1,0 +1,102 @@
+# XcodeGen spec for the Safari (macOS) app that carries the web extension.
+#
+#   scripts/safari/build.sh        builds the web extension, generates the
+#                                  project and builds the app (see its header)
+#
+# The web extension itself is the WXT Safari build (.output/safari-mv3). It is
+# copied into the extension bundle's Resources by a build phase, so the
+# manifest sits at the root as Safari needs, and the project never has to be
+# regenerated when extension files change. Signing team, bundle id prefix and
+# version come from the command line (scripts/safari/build.sh).
+name: SessionRecorder
+options:
+  bundleIdPrefix: sh.proofline
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SR_BUNDLE_ID: sh.proofline.session-recorder
+    DEVELOPMENT_TEAM: ""
+    MARKETING_VERSION: "0.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    GENERATE_INFOPLIST_FILE: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "Apple Development"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+targets:
+  SessionRecorder:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+    dependencies:
+      - target: SessionRecorderExtension
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(SR_BUNDLE_ID)
+      PRODUCT_NAME: Session Recorder
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      INFOPLIST_KEY_CFBundleDisplayName: Session Recorder
+      INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+      INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Proofline"
+    info:
+      path: build/gen/App-Info.plist
+      properties:
+        CFBundleDisplayName: Session Recorder
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSHumanReadableCopyright: "© 2026 Proofline"
+        SRExtensionBundleID: $(SR_BUNDLE_ID).extension
+        # The extension opens Safari's settings through the app (site access).
+        CFBundleURLTypes:
+          - CFBundleURLName: $(SR_BUNDLE_ID)
+            CFBundleURLSchemes: [sessionrecorder]
+    entitlements:
+      path: build/gen/App.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        # The app checks GitHub releases for a newer version.
+        com.apple.security.network.client: true
+  SessionRecorderExtension:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Extension
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(SR_BUNDLE_ID).extension
+      PRODUCT_NAME: Session Recorder Extension
+      INFOPLIST_KEY_CFBundleDisplayName: Session Recorder
+      SKIP_INSTALL: YES
+    info:
+      path: build/gen/Extension-Info.plist
+      properties:
+        CFBundleDisplayName: Session Recorder
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.web-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+    entitlements:
+      path: build/gen/Extension.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+    postCompileScripts:
+      - name: Copy web extension
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          src="${SRCROOT}/../.output/safari-mv3"
+          if [ ! -f "$src/manifest.json" ]; then
+            echo "error: $src/manifest.json is missing. Run pnpm build:safari first." >&2
+            exit 1
+          fi
+          dest="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          mkdir -p "$dest"
+          rsync -a --delete --exclude '*.map' "$src/" "$dest/"
+schemes:
+  SessionRecorder:
+    build:
+      targets:
+        SessionRecorder: all
+    archive:
+      config: Release

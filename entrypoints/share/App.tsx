@@ -25,6 +25,7 @@ import {
 } from '@/lib/sharing/draft';
 import { useShareReport } from './useShareReport';
 import { useReportEvidence, type EvidenceItem } from './useReportEvidence';
+import { AudioHost } from '../sidepanel/components/AudioHost';
 
 const params = new URLSearchParams(location.search);
 const sessionId = params.get('session') ?? '';
@@ -39,9 +40,10 @@ const recordingUrl = () =>
 export function App(): React.JSX.Element {
   const share = useShareReport(sessionId, initialLevel);
   const { state } = share;
-  if (state.operation === 'github') return <FilingProgress share={share} />;
+  if (state.operation === 'github') return <><FilingProgress share={share} /><AudioHost decodeOnly /></>;
   return (
     <main className="report-workspace">
+      <AudioHost decodeOnly />
       <nav className="report-rail" aria-label="Report navigation">
         <a className="report-brand" href={optionsUrl('storage')}>
           <ProoflineBrand compact />

@@ -54,6 +54,7 @@ export function useProoflineSettings() {
     error: '',
   });
   const controller = useRef<AbortController>();
+  const connecting = useRef<Promise<void>>();
   // Browser lifecycle only; all network actions originate in explicit handlers.
   useEffect(() => {
     let active = true;
@@ -82,8 +83,9 @@ export function useProoflineSettings() {
   async function perform(
     task: () => Promise<void>,
     status: State['status'] = 'saving',
+    force = false,
   ) {
-    if (controller.current) return;
+    if (controller.current && !force) return;
     dispatch({ type: 'start', status });
     try {
       await task();
@@ -106,7 +108,7 @@ export function useProoflineSettings() {
     });
   }
   async function connect(organizationId?: string) {
-    return perform(async () => {
+    const task = perform(async () => {
       const abort = new AbortController();
       controller.current = abort;
       try {
@@ -136,7 +138,9 @@ export function useProoflineSettings() {
           throw new Error(
             'A different workspace was approved. Your existing connection was kept; reconnect and select the intended workspace.',
           );
-        const next = await saveProoflineSettings({ ...settings, connection });
+        // A Disconnect pressed while the sign-in finished wins.
+        abort.signal.throwIfAborted();
+        const next = await saveProoflineSettings({ ...(await loadProoflineSettings()), connection });
         dispatch({ type: 'loaded', settings: next });
         // Credentials stay in extension storage. The website never receives an
         // extension URL, token, or a new external-message permission.
@@ -171,6 +175,12 @@ export function useProoflineSettings() {
         controller.current = undefined;
       }
     }, 'connecting');
+    connecting.current = task;
+    try {
+      return await task;
+    } finally {
+      if (connecting.current === task) connecting.current = undefined;
+    }
   }
   async function refresh() {
     return perform(async () => {
@@ -191,7 +201,24 @@ export function useProoflineSettings() {
     state,
     connect,
     refresh,
-    disconnect: () => patch({ connection: undefined, aiMode: 'personal', publishing: 'cloudflare', github: 'personal' }),
+    // Disconnect works even while a sign-in is pending (Proofline may be down):
+    // it cancels the sign-in first.
+    disconnect: () => {
+      controller.current?.abort(new DOMException('Sign-in cancelled.', 'AbortError'));
+      return perform(async () => {
+        // Let a sign-in that was already saving finish first, so its write
+        // can't land after this one.
+        await connecting.current;
+        const next = await saveProoflineSettings({
+          ...(await loadProoflineSettings()),
+          connection: undefined,
+          aiMode: 'personal',
+          publishing: 'cloudflare',
+          github: 'personal',
+        });
+        dispatch({ type: 'loaded', settings: next });
+      }, 'saving', true);
+    },
     cancel: () =>
       controller.current?.abort(
         new DOMException('Sign-in cancelled.', 'AbortError'),

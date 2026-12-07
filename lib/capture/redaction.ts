@@ -233,37 +233,67 @@ export function redactBody(
 }
 
 /**
- * Redact matching query-param VALUES in a URL while preserving the rest of its
- * structure (scheme/host/path/hash/param order/encoding). Works on absolute and
- * relative URLs; a URL without a query string is returned unchanged.
+ * Redact matching query-param VALUES in a URL, and in a query or parameter list
+ * inside its fragment, while preserving the rest of its structure
+ * (scheme/host/path/param order/encoding). Works on absolute and relative URLs;
+ * a URL with nothing to redact is returned unchanged.
  */
 export function redactUrl(url: string, rules: RedactionRules): string {
   const matcher = buildUrlMatcher(rules);
+  const params = (query: string): string | undefined => {
+    let changed = false;
+    const parts = query.split('&').map((part) => {
+      const eq = part.indexOf('=');
+      if (eq === -1) return part; // flag param, no value to redact
+      const rawKey = part.slice(0, eq);
+      if (matcher(safeDecode(rawKey))) {
+        changed = true;
+        return `${rawKey}=${REDACTED}`;
+      }
+      return part;
+    });
+    return changed ? parts.join('&') : undefined;
+  };
 
   const hashIdx = url.indexOf('#');
-  const hash = hashIdx === -1 ? '' : url.slice(hashIdx);
-  const base = hashIdx === -1 ? url : url.slice(0, hashIdx);
+  let hash = hashIdx === -1 ? '' : url.slice(hashIdx);
+  let base = hashIdx === -1 ? url : url.slice(0, hashIdx);
+  let changed = false;
 
   const qIdx = base.indexOf('?');
-  if (qIdx === -1) return url;
-
-  const head = base.slice(0, qIdx);
-  const query = base.slice(qIdx + 1);
-  if (query.length === 0) return url;
-
-  let changed = false;
-  const parts = query.split('&').map((part) => {
-    const eq = part.indexOf('=');
-    if (eq === -1) return part; // flag param, no value to redact
-    const rawKey = part.slice(0, eq);
-    if (matcher(safeDecode(rawKey))) {
+  if (qIdx !== -1 && qIdx < base.length - 1) {
+    const r = params(base.slice(qIdx + 1));
+    if (r !== undefined) {
+      base = `${base.slice(0, qIdx)}?${r}`;
       changed = true;
-      return `${rawKey}=${REDACTED}`;
     }
-    return part;
-  });
+  }
 
-  return changed ? `${head}?${parts.join('&')}${hash}` : url;
+  // Fragments carry credentials too: hash-routed apps put a query after the
+  // route (#/reset?token=…), and OAuth implicit flows put params there
+  // directly (#access_token=…&state=…).
+  if (hash.length > 1) {
+    const frag = hash.slice(1);
+    // A hash route keeps its path before the first '?' (#/reset?token=…); a
+    // parameter list (#access_token=…&next=/a?b=1) is redacted whole, since a
+    // later value may itself contain '?'.
+    const fq = frag.indexOf('?');
+    if (/^[^/=&?]+=/.test(frag)) {
+      const pieces = frag.split('?').map((piece) => params(piece));
+      if (pieces.some((r) => r !== undefined)) {
+        hash = `#${frag.split('?').map((piece, i) => pieces[i] ?? piece).join('?')}`;
+        changed = true;
+      }
+    } else if (fq !== -1) {
+      const r = params(frag.slice(fq + 1));
+      if (r !== undefined) {
+        hash = `#${frag.slice(0, fq)}?${r}`;
+        changed = true;
+      }
+    }
+  }
+
+  return changed ? `${base}${hash}` : url;
 }
 
 /** Apply the same URL rules to web/socket URLs embedded in browser diagnostics. */

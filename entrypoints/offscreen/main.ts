@@ -29,6 +29,7 @@ import {
   DEEPGRAM_CLOSE_MESSAGE,
   DEEPGRAM_SAMPLE_RATE,
 } from '@/lib/transcription/deepgram-live';
+import { toSessionMs } from '@/lib/transcription/stream-time';
 
 const MIME_PREFERRED = 'audio/webm;codecs=opus';
 const SEGMENT_MS = 30_000;
@@ -36,6 +37,53 @@ const SEGMENT_MS = 30_000;
 const MANAGED_SEGMENT_MS = 5_000;
 /** Cadence while a comment composer waits for dictated text. */
 const DICTATION_SEGMENT_MS = 3_000;
+/** Final live transcripts received since the current audio file began. */
+let finalsInSegment = 0;
+/** The live connection dropped: save audio on the timer again (see rotateSegment). */
+let streamLost = false;
+/**
+ * Pauses since the current live connection began, in session time. The
+ * provider's clock only counts audio it received, and none is sent while
+ * paused, so its timestamps are shifted past each pause (toSessionMs).
+ */
+let streamGaps: { start: number; ms: number }[] = [];
+let pauseStartedAt: number | undefined;
+/** Tell the background once the audio recorded while streaming has been saved. */
+let announceStreamEnd = false;
+
+/**
+ * The live connection dropped. Save the audio recorded so far now (it belongs
+ * with the transcripts already received), then have the background treat
+ * later audio as batch segments, which it transcribes after the fact.
+ */
+function onStreamLost(): void {
+  if (streamLost) return;
+  streamLost = true;
+  announceStreamEnd = true;
+  // With transcripts in the current file, save it now so it stays with them.
+  // Without any, keep recording into it: once the background knows the stream
+  // ended, the whole file is saved as a batch segment and transcribed.
+  if (state === 'recording' && recorder?.state === 'recording' && finalsInSegment > 0) {
+    stopReason = 'segment';
+    recorder.stop();
+  } else {
+    sendStreamEnded();
+  }
+  // From here on this take is a batch recording: regular segments, split
+  // where a comment composer opens or closes, transcribed as they are saved.
+  stopStreaming();
+  narrationSegmentMs = window.top !== window ? MANAGED_SEGMENT_MS : SEGMENT_MS;
+  if (state !== 'idle') scheduleRotation();
+}
+
+function sendStreamEnded(): void {
+  if (!announceStreamEnd) return;
+  announceStreamEnd = false;
+  void sendMessage({ kind: 'audio/streamEnded', sessionId }).catch(() => {});
+}
+
+/** Audio saves during live transcription in the Safari recorder window. */
+const HOSTED_STREAM_SEGMENT_MS = 15_000;
 const LEVEL_INTERVAL_MS = 100; // ~10 posts/sec
 
 type RecState = 'idle' | 'recording' | 'paused';
@@ -114,13 +162,15 @@ async function emitSegment(blob: Blob, tStart: number, tEnd: number): Promise<vo
 function startRecorder(): void {
   if (!stream) return;
   chunks = [];
-  const rec = new MediaRecorder(stream, { mimeType });
+  const rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+  if (!mimeType) mimeType = rec.mimeType;
   rec.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) chunks.push(e.data);
   };
   rec.onstop = handleStop;
   recorder = rec;
   segStart = elapsed();
+  finalsInSegment = 0;
   rec.start(); // no timeslice: a single dataavailable with the whole segment
 }
 
@@ -141,6 +191,7 @@ async function handleStop(): Promise<void> {
   // actually been handed to the background (it tears this document down as soon
   // as we resolve, which would otherwise kill an in-flight segment).
   await emitSegment(blob, tStart, tEnd);
+  sendStreamEnded();
 
   if (reason === 'segment') {
     if (state === 'recording') startRecorder();
@@ -179,6 +230,10 @@ function handleDictation(on: boolean): void {
 function rotateSegment(): void {
   if (state !== 'recording') return;
   if (!recorder || recorder.state !== 'recording') return;
+  // During live transcription a saved file is attached to the transcripts
+  // spoken in it; a file with none would become an empty voice entry. Keep
+  // recording into the same file until someone has spoken.
+  if (streaming && !streamLost && finalsInSegment === 0) return;
   stopReason = 'segment';
   recorder.stop();
 }
@@ -210,6 +265,9 @@ function stopLevelLoop(): void {
 }
 
 function teardown(): void {
+  // Pause bookkeeping belongs to this take only.
+  pauseStartedAt = undefined;
+  streamGaps = [];
   if (segmentTimer !== null) {
     clearInterval(segmentTimer);
     segmentTimer = null;
@@ -279,6 +337,8 @@ async function startStreaming(
     });
     if (state === 'idle') { sock.close(); return false; }
     streamOffset = Math.max(0, elapsed() - Math.round(bufferedBytes / 32));
+    const gaps: { start: number; ms: number }[] = [];
+    const at = (seconds: number) => toSessionMs(streamOffset, seconds, gaps);
     sock.binaryType = 'arraybuffer';
     const inRate = audioCtx.sampleRate;
 
@@ -324,7 +384,11 @@ async function startStreaming(
 
     sock.onmessage = (ev) => {
       if (typeof ev.data !== 'string') return;
-      const now = (elapsed() - streamOffset) / 1000;
+      // ElevenLabs messages carry no audio times, so they are timed by this
+      // clock, which must count audio sent, like the provider's: paused time
+      // is left out here and added back by at().
+      const pausedMs = gaps.reduce((sum, g) => sum + g.ms, 0) + (pauseStartedAt !== undefined ? elapsed() - pauseStartedAt : 0);
+      const now = (elapsed() - streamOffset - pausedMs) / 1000;
       const p = isEleven ? parseElevenLabsMessage(ev.data, elevenSegmentStart ?? now, now) : parseDeepgramMessage(ev.data);
       if (isEleven && p.kind !== 'other' && elevenSegmentStart === undefined) elevenSegmentStart = p.start;
       if (p.kind === 'other') {
@@ -335,18 +399,19 @@ async function startStreaming(
         return;
       }
       if (p.kind === 'interim') {
-        void sendMessage({ kind: 'transcript/interim', sessionId, text: p.text, tStart: Math.round(streamOffset + p.start * 1000) }).catch(
+        void sendMessage({ kind: 'transcript/interim', sessionId, text: p.text, tStart: at(p.start) }).catch(
           () => {},
         );
         return;
       }
       // final
-      const tStart = Math.round(streamOffset + p.start * 1000);
-      const tEnd = Math.round(streamOffset + (p.start + p.duration) * 1000);
+      const tStart = at(p.start);
+      const tEnd = at(p.start + p.duration);
       const words = p.words.map((w) => ({
         word: w.word,
-        t: Math.round(streamOffset + w.t * 1000),
+        t: at(w.t),
       }));
+      finalsInSegment++;
       void sendMessage({
         kind: 'transcript/final',
         sessionId,
@@ -364,10 +429,17 @@ async function startStreaming(
       // Keep recording audio; the open composer shows that dictation stopped.
       // A socket retired by a vocabulary refresh no longer carries dictation.
       if (sock !== streamSocket) return;
+      onStreamLost();
       void sendMessage({ kind: 'transcript/error', sessionId, error: 'Live transcription disconnected.' }).catch(() => {});
+    };
+    sock.onclose = () => {
+      // Closed by the provider mid-take (not our own flush or teardown).
+      if (sock === streamSocket && !flushingStream && state !== 'idle') onStreamLost();
     };
 
     streamSocket = sock;
+    streamGaps = gaps;
+    streamLost = false;
     liveConfig = config;
     streamNode = node;
     streamProvider = config.provider;
@@ -467,9 +539,9 @@ async function handleStart(
   }
 
   sessionId = id;
-  mimeType = MediaRecorder.isTypeSupported(MIME_PREFERRED)
-    ? MIME_PREFERRED
-    : 'audio/webm';
+  // Chrome and current Safari record WebM/Opus; anything else gets what it can.
+  mimeType =
+    [MIME_PREFERRED, 'audio/webm', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
   perfStart = performance.now();
   baseOffset = Math.max(0, Date.now() - startedAt);
   state = 'recording';
@@ -496,8 +568,14 @@ async function handleStart(
 
   startRecorder();
   dictating = dictation;
+  // Hosted in the recorder window (Safari), the recording ends if that window
+  // closes, so audio is saved in short segments, live transcription included.
+  const hostedInWindow = window.top !== window;
   if (!streaming) {
-    narrationSegmentMs = transcription?.managed ? MANAGED_SEGMENT_MS : SEGMENT_MS;
+    narrationSegmentMs = transcription?.managed || hostedInWindow ? MANAGED_SEGMENT_MS : SEGMENT_MS;
+    scheduleRotation();
+  } else if (hostedInWindow) {
+    narrationSegmentMs = HOSTED_STREAM_SEGMENT_MS;
     scheduleRotation();
   }
   return { ok: true, streaming };
@@ -506,6 +584,7 @@ async function handleStart(
 function handlePause(): void {
   if (state !== 'recording') return;
   state = 'paused';
+  pauseStartedAt = elapsed();
   stopLevelLoop();
   if (recorder && recorder.state === 'recording') {
     stopReason = 'pause';
@@ -516,6 +595,10 @@ function handlePause(): void {
 function handleResume(): void {
   if (state !== 'paused' || !stream) return;
   state = 'recording';
+  if (pauseStartedAt !== undefined) {
+    streamGaps.push({ start: pauseStartedAt, ms: Math.max(0, elapsed() - pauseStartedAt) });
+    pauseStartedAt = undefined;
+  }
   startRecorder();
   startLevelLoop();
 }
@@ -557,12 +640,30 @@ async function handleStopControl(): Promise<void> {
   return Promise.resolve();
 }
 
+/**
+ * Safari hosts this page in hidden frames instead of an offscreen document:
+ * the recorder window's copy does everything, the share page's copy
+ * (`?role=decode`) only decodes audio for transcription, so it never records
+ * a second microphone.
+ */
+const DECODE_ONLY = new URLSearchParams(location.search).get('role') === 'decode';
+/** Lets the background address one host when several are open (Safari). */
+const HOST_ID = crypto.randomUUID();
+
 chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
-  const msg = raw as { kind?: unknown };
+  const msg = raw as { kind?: unknown; need?: unknown };
   if (!msg || typeof msg.kind !== 'string') return false;
+  if (DECODE_ONLY && msg.kind !== 'offscreen/ping' && msg.kind !== 'audio/decode-pcm') return false;
 
   switch (msg.kind) {
+    // The background checks that a host is there (Safari).
+    case 'offscreen/ping':
+      if (DECODE_ONLY && msg.need !== 'decode') return false;
+      sendResponse({ ok: true, hostId: HOST_ID });
+      return false;
     case 'audio/decode-pcm': {
+      const target = (raw as { hostId?: string }).hostId;
+      if (target && target !== HOST_ID) return false; // another host decodes it
       const dataUrl = (raw as { dataUrl: string }).dataUrl;
       void decodePcm16(dataUrl).then(pcmBase64 => sendResponse({ pcmBase64 })).catch(() => sendResponse({ error: 'Recorded audio could not be decoded.' }));
       return true;

@@ -1,5 +1,5 @@
 import { normalizeKeyterms } from '@/lib/transcription/keyterms';
-import { delay, prooflineRequest } from './client';
+import { delay, prooflineRecentlyUnavailable, prooflineRequest } from './client';
 import { type ProoflineSettings } from './settings';
 export interface RecorderAiInput {
   annotations?: string[];
@@ -132,7 +132,8 @@ export async function runProoflineAi(
       );
     return job.result;
   } finally {
-    if (signal?.aborted && submitted) {
+    // Nothing to cancel on a server that can't be reached.
+    if (signal?.aborted && submitted && !prooflineRecentlyUnavailable()) {
       // Cancelling the local fetch does not cancel the server operation.
       try {
         await prooflineRequest(settings, `/ai/${requestId}`, {
