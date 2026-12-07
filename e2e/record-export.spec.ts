@@ -375,6 +375,7 @@ test('paginates imported requests, including requests in collapsed groups', asyn
     })),
   }));
   const report = await context.newPage();
+  await report.setViewportSize({ width: 320, height: 700 });
   await report.goto(extUrl(extensionId, 'report.html?import=zip'));
   await report.getByLabel('Choose report ZIP').setInputFiles({
     name: 'long-report.zip',
@@ -383,6 +384,9 @@ test('paginates imported requests, including requests in collapsed groups', asyn
   });
 
   await expect(report.locator('.r-netgroup__list .r-net')).toHaveCount(250);
+  const picker = report.getByLabel('Choose report ZIP');
+  await expect(picker).toBeInViewport({ ratio: 1 });
+  expect(await report.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   const next = report.getByRole('button', { name: 'Next page' });
   const previous = report.getByRole('button', { name: 'Previous page' });
   await expect(previous).toBeDisabled();

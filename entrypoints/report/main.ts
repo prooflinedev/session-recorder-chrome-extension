@@ -607,6 +607,7 @@ function renderImportedReport(
 }
 
 function setupZipViewer(): void {
+  document.querySelector('.bar')?.classList.add('bar--import');
   document.getElementById('share')?.remove();
   downloadBtn.remove();
   document.getElementById('import-control')!.hidden = false;

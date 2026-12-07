@@ -116,6 +116,17 @@ describe('readReportZip', () => {
     await expect(readReportZip(new Blob([zip]))).rejects.toThrow(/session data/);
   });
 
+  it('rejects a nonnumeric error repeat count before returning the timeline', async () => {
+    const { session, events } = new SessionBuilder().error('Request failed').build();
+    const event = events[0]!;
+    const text = JSON.stringify({
+      session,
+      events: [{ ...event, payload: { ...event.payload, repeat: 'twice' } }],
+    });
+    const zip = await zipFiles([{ path: 'session.json', text }], 'checkout');
+    await expect(readReportZip(new Blob([zip]))).rejects.toThrow(/invalid session data/);
+  });
+
   it('rejects unsafe archive paths even for unused entries', async () => {
     const zip = await zipFiles([{ path: '../session.json', text: '{}' }], 'checkout');
     await expect(readReportZip(new Blob([zip]))).rejects.toThrow(/unsafe path/);

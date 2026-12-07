@@ -114,6 +114,7 @@ function readEvent(value: unknown): SessionEvent {
       break;
     case 'error':
       string(payload.message);
+      if (payload.repeat !== undefined) number(payload.repeat);
       break;
     case 'marker':
       string(payload.name);
