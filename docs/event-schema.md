@@ -197,7 +197,7 @@ bodies before emit.
 | `timing`         | `{ startedAt: number; durationMs?: number }` (optional) | Timing. |
 | `initiator`      | `string` (optional)     | Initiator type or description. |
 | `failed`         | `boolean` (optional)    | True when the request failed with a network error. Scores highest. |
-| `failureReason`  | `string` (optional)     | CDP failure reason when `failed`. |
+| `failureReason`  | `string` (optional)     | CDP failure reason when `failed`, plus Chrome's block reason when it gives one: `net::ERR_FAILED (CORS: PreflightMissingAllowOriginHeader)`, or `blocked: csp` when the error text is empty. |
 | `fromCache`      | `boolean` (optional)    | Served from cache. |
 | `mime`           | `string` (optional)     | Response MIME type. |
 | `websocket`      | `boolean` (optional)    | True for WebSocket connections. |
