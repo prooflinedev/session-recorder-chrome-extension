@@ -88,6 +88,14 @@ export async function renameSessionIfUnchanged(id: string, previousName: string,
   return renamed;
 }
 
+/** Save a session together with new events in one transaction: both or neither. */
+export async function updateSessionWithEvents(s: Session, events: SessionEvent[]): Promise<void> {
+  const tx = (await db()).transaction(['sessions', 'events'], 'readwrite');
+  for (const e of events) await tx.objectStore('events').put(e);
+  await tx.objectStore('sessions').put(s);
+  await tx.done;
+}
+
 /** All sessions, newest first (by `startedAt` descending). */
 export async function listSessions(): Promise<Session[]> {
   const all = await (await db()).getAll('sessions');

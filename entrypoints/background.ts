@@ -63,6 +63,7 @@ import {
   putAsset,
   storageEstimate,
   updateSession,
+  updateSessionWithEvents,
 } from '@/lib/storage';
 import { DebuggerManager } from '@/lib/capture/debugger';
 import { NetworkCapturer } from '@/lib/capture/network';
@@ -597,10 +598,24 @@ class Orchestrator {
     }
   }
 
-  private async stop(): Promise<{ ok: boolean }> {
+  /** The stop in progress, shared by every caller until it finishes. */
+  private stopping: Promise<{ ok: boolean }> | null = null;
+
+  /**
+   * Stop can be pressed, or a delete can stop the session, while closing the
+   * last tab is already ending it. Every caller waits for that one stop, so a
+   * delete never runs before the stop has written the session for the last time.
+   */
+  private stop(): Promise<{ ok: boolean }> {
+    this.stopping ??= this.shutdown().finally(() => {
+      this.stopping = null;
+    });
+    return this.stopping;
+  }
+
+  private async shutdown(): Promise<{ ok: boolean }> {
     const session = this.current;
-    // Stop can be pressed while closing the last tab is already ending it.
-    if (!session || session.status === 'stopping') return { ok: false };
+    if (!session) return { ok: false };
 
     session.status = 'stopping';
     this.broadcastState();
@@ -835,6 +850,8 @@ class Orchestrator {
    * open) does not end it; the tab is still there.
    */
   private async stopIfNoTabsLeft(session: Session): Promise<void> {
+    // A tab opened just before its opener closed only joins once adopted.
+    await this.multitab.settled();
     if (await this.anyTabExists(session.tabs)) return;
     // Another tab-closed check, or a Stop, may have ended it during the await.
     if (this.current !== session || session.status === 'stopping') return;
@@ -2083,7 +2100,12 @@ class Orchestrator {
       if (!live) return;
       // Tab ids do not survive a browser restart. With none of its tabs left
       // the session can never capture again, so end it instead of reviving it.
-      if (!(await this.anyTabExists(live.tabs))) {
+      // The offscreen document dies with the browser but not with the worker:
+      // if it is still there, Chrome kept running while every tab was closed,
+      // and it may still be recording. Revive the session and stop it like a
+      // last-tab close, so the recorder is shut down and its last audio kept.
+      const tabsLeft = await this.anyTabExists(live.tabs);
+      if (!tabsLeft && !(await this.hasOffscreen())) {
         await this.endInterrupted(live);
         return;
       }
@@ -2138,6 +2160,7 @@ class Orchestrator {
       });
       await this.persistSession();
       this.broadcastState();
+      if (!tabsLeft) await this.stopIfNoTabsLeft(live);
     } catch {
       /* nothing to recover */
     } finally {
@@ -2152,8 +2175,9 @@ class Orchestrator {
    */
   private async endInterrupted(session: Session): Promise<void> {
     const ended = endInterruptedSession(session, await getEvents(session.id), newId('evt'));
-    await appendEvents([ended.note]);
-    await updateSession(ended.session);
+    // Together, so a browser exit between them cannot leave a note on a
+    // session that is still live and gets a second note on the next launch.
+    await updateSessionWithEvents(ended.session, [ended.note]);
     // The heartbeat alarm may have outlived the restart; it has nothing to flush.
     if (!this.current) this.stopHeartbeat();
     broadcast({ kind: 'session/updated', session: ended.session });

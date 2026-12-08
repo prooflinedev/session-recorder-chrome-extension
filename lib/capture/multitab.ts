@@ -25,7 +25,7 @@ export class MultiTabTracker {
   // Tabs with an adopt() in flight. tabs.onCreated and onCreatedNavigationTarget
   // both fire for ordinary _blank links, and adopt()'s own isSessionTab guard
   // only runs after its first await — so dedupe synchronously here.
-  private readonly pendingAdopt = new Set<number>();
+  private readonly pendingAdopt = new Map<number, Promise<void>>();
 
   // Bound listener refs, kept so stop() can remove the exact same functions.
   private readonly onCreated = (tab: chrome.tabs.Tab): void => {
@@ -65,12 +65,23 @@ export class MultiTabTracker {
 
   private requestAdopt(tabId: number, openerTabId?: number, urlHint?: string): void {
     if (this.pendingAdopt.has(tabId)) return;
-    this.pendingAdopt.add(tabId);
     // adopt() is async; swallow rejections so a failed adopt can't break the
     // listener (Chrome ignores the return value anyway).
-    void Promise.resolve(this.deps.adopt(tabId, openerTabId, urlHint))
+    const adopting = Promise.resolve(this.deps.adopt(tabId, openerTabId, urlHint))
       .catch(() => {})
       .finally(() => this.pendingAdopt.delete(tabId));
+    this.pendingAdopt.set(tabId, adopting);
+  }
+
+  /**
+   * Resolves once no adopt() is in flight, including any requested while
+   * waiting. A tab joins the session only when its adopt() finishes, so check
+   * this before deciding that no session tab is left.
+   */
+  async settled(): Promise<void> {
+    while (this.pendingAdopt.size > 0) {
+      await Promise.all(this.pendingAdopt.values());
+    }
   }
 
   start(): void {

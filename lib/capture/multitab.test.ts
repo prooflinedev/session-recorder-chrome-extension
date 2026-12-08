@@ -128,6 +128,28 @@ describe('MultiTabTracker', () => {
     expect(deps.adopt).toHaveBeenCalledTimes(2);
   });
 
+  it('settled() waits for every adopt in flight, including ones requested meanwhile', async () => {
+    const resolvers: Array<() => void> = [];
+    deps.adopt.mockImplementation(() => new Promise<void>((r) => resolvers.push(r)));
+    tracker.start();
+    onCreated.fire({ id: 7, openerTabId: 1 });
+    let done = false;
+    const settled = tracker.settled().then(() => (done = true));
+
+    onCreatedNavTarget.fire({ sourceTabId: 1, tabId: 8, url: 'https://x/' });
+    resolvers[0]!();
+    await flush();
+    expect(done).toBe(false);
+
+    resolvers[1]!();
+    await settled;
+    expect(done).toBe(true);
+  });
+
+  it('settled() resolves at once with nothing in flight', async () => {
+    await expect(tracker.settled()).resolves.toBeUndefined();
+  });
+
   it('forwards activation and removal, but not after stop()', () => {
     tracker.start();
     onActivated.fire({ tabId: 3, windowId: 1 });
