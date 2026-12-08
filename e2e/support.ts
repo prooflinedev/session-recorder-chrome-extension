@@ -82,44 +82,70 @@ type Fixtures = {
   extensionId: string;
 };
 
+/**
+ * Launch Chromium with the built extension. `userDataDir` '' is a throwaway
+ * profile; pass a real directory to relaunch the same profile later.
+ * `close()` quits the browser and stops the loopback fixture.
+ */
+export async function launchExtension(
+  userDataDir: string,
+): Promise<{ context: BrowserContext; close: () => Promise<void> }> {
+  const headed = !!process.env.HEADED;
+  const offline = await startOfflineHttpsFixture();
+  let context: BrowserContext;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      channel: 'chromium',
+      headless: !headed,
+      ignoreHTTPSErrors: true,
+      args: [
+        `--disable-extensions-except=${EXT_PATH}`,
+        `--load-extension=${EXT_PATH}`,
+        '--host-resolver-rules=MAP * 127.0.0.1, EXCLUDE localhost, EXCLUDE 127.0.0.1',
+        `--testing-fixed-https-port=${offline.port}`,
+        '--disable-background-networking',
+        '--disable-sync',
+        '--disable-domain-reliability',
+        '--no-pings',
+        // Automated recordings use synthetic devices; never prompt for a real mic.
+        '--use-fake-device-for-media-stream',
+        '--use-fake-ui-for-media-stream',
+        '--no-first-run',
+        '--no-default-browser-check',
+      ],
+    });
+  } catch (e) {
+    await offline.close();
+    throw e;
+  }
+  return {
+    context,
+    close: async () => {
+      try {
+        await context.close();
+      } finally {
+        await offline.close();
+      }
+    },
+  };
+}
+
+/** The extension's MV3 service worker in `context`. */
+export async function serviceWorkerOf(context: BrowserContext): Promise<Worker> {
+  return context.serviceWorkers()[0] ?? context.waitForEvent('serviceworker');
+}
+
 export const test = base.extend<Fixtures>({
   context: async ({}, use) => {
-    const headed = !!process.env.HEADED;
-    const offline = await startOfflineHttpsFixture();
+    const { context, close } = await launchExtension('');
     try {
-      const context = await chromium.launchPersistentContext('', {
-        channel: 'chromium',
-        headless: !headed,
-        ignoreHTTPSErrors: true,
-        args: [
-          `--disable-extensions-except=${EXT_PATH}`,
-          `--load-extension=${EXT_PATH}`,
-          '--host-resolver-rules=MAP * 127.0.0.1, EXCLUDE localhost, EXCLUDE 127.0.0.1',
-          `--testing-fixed-https-port=${offline.port}`,
-          '--disable-background-networking',
-          '--disable-sync',
-          '--disable-domain-reliability',
-          '--no-pings',
-          // Automated recordings use synthetic devices; never prompt for a real mic.
-          '--use-fake-device-for-media-stream',
-          '--use-fake-ui-for-media-stream',
-          '--no-first-run',
-          '--no-default-browser-check',
-        ],
-      });
-      try {
-        await use(context);
-      } finally {
-        await context.close();
-      }
+      await use(context);
     } finally {
-      await offline.close();
+      await close();
     }
   },
   background: async ({ context }, use) => {
-    let sw = context.serviceWorkers()[0];
-    if (!sw) sw = await context.waitForEvent('serviceworker');
-    await use(sw);
+    await use(await serviceWorkerOf(context));
   },
   extensionId: async ({ background }, use) => {
     await use(new URL(background.url()).host);

@@ -45,6 +45,7 @@ import type {
   VoiceSegmentPayload,
 } from '@/lib/session/types';
 import { PROTECTED_TYPES, isDictatedSpeech, scoreEvent } from '@/lib/session/events';
+import { endInterruptedSession } from '@/lib/session/interrupted';
 import {
   makeDefaultSettings,
   STORAGE_KEYS,
@@ -598,7 +599,8 @@ class Orchestrator {
 
   private async stop(): Promise<{ ok: boolean }> {
     const session = this.current;
-    if (!session) return { ok: false };
+    // Stop can be pressed while closing the last tab is already ending it.
+    if (!session || session.status === 'stopping') return { ok: false };
 
     session.status = 'stopping';
     this.broadcastState();
@@ -761,14 +763,18 @@ class Orchestrator {
       payload: { kind: 'detach', text: `Debugger detached from tab ${tabId} (${reason}).` },
     });
 
-    // Keep the session alive even if nothing is attached — just note it.
+    // Keep the session alive even if nothing is attached — just note it. With
+    // no recorded tab left at all it is ending instead (stopIfNoTabsLeft).
     if (!session.tabs.some((t) => t.attached)) {
-      this.recordEvent({
-        type: 'session-note',
-        payload: {
-          kind: 'warning',
-          text: 'All tabs are detached; recording continues but capture is paused until re-attach.',
-        },
+      void this.anyTabExists(session.tabs).then((open) => {
+        if (!open || this.current !== session || session.status === 'stopping') return;
+        this.recordEvent({
+          type: 'session-note',
+          payload: {
+            kind: 'warning',
+            text: 'All tabs are detached; recording continues but capture is paused until re-attach.',
+          },
+        });
       });
     }
     void this.persistSession();
@@ -819,6 +825,39 @@ class Orchestrator {
     }
     void this.persistSession();
     this.broadcastState();
+    void this.stopIfNoTabsLeft(session);
+  }
+
+  /**
+   * A session only gains tabs opened from one of its own, so once every
+   * recorded tab is closed (the last tab, or the whole window) it can never
+   * capture again: end it like a Stop. A detached debugger alone (DevTools
+   * open) does not end it; the tab is still there.
+   */
+  private async stopIfNoTabsLeft(session: Session): Promise<void> {
+    if (await this.anyTabExists(session.tabs)) return;
+    // Another tab-closed check, or a Stop, may have ended it during the await.
+    if (this.current !== session || session.status === 'stopping') return;
+    this.recordEvent({
+      type: 'session-note',
+      payload: {
+        kind: 'warning',
+        text: 'Recording ended because every recorded tab was closed.',
+      },
+    });
+    await this.stop();
+  }
+
+  private async anyTabExists(tabs: TabInfo[]): Promise<boolean> {
+    for (const t of tabs) {
+      try {
+        await chrome.tabs.get(t.tabId);
+        return true;
+      } catch {
+        /* closed */
+      }
+    }
+    return false;
   }
 
   /**
@@ -2042,6 +2081,12 @@ class Orchestrator {
         (s) => s.status === 'recording' || s.status === 'paused',
       );
       if (!live) return;
+      // Tab ids do not survive a browser restart. With none of its tabs left
+      // the session can never capture again, so end it instead of reviving it.
+      if (!(await this.anyTabExists(live.tabs))) {
+        await this.endInterrupted(live);
+        return;
+      }
 
       this.current = live;
       this.sessionStartEpoch = live.startedAt;
@@ -2098,6 +2143,20 @@ class Orchestrator {
     } finally {
       this.rehydrating = false;
     }
+  }
+
+  /**
+   * Save a session that was live when the browser closed as stopped. Nothing
+   * is revived: no debugger, listeners, heartbeat, transcription or report
+   * tab. Untranscribed voice segments keep their audio.
+   */
+  private async endInterrupted(session: Session): Promise<void> {
+    const ended = endInterruptedSession(session, await getEvents(session.id), newId('evt'));
+    await appendEvents([ended.note]);
+    await updateSession(ended.session);
+    // The heartbeat alarm may have outlived the restart; it has nothing to flush.
+    if (!this.current) this.stopHeartbeat();
+    broadcast({ kind: 'session/updated', session: ended.session });
   }
 
   // --------------------------------------------------------------------------
@@ -2163,7 +2222,9 @@ class Orchestrator {
   }
 
   private async persistSession(): Promise<void> {
-    if (!this.current) return;
+    // stop() writes the final 'stopped' itself. Never store 'stopping': if the
+    // browser exits mid-stop, the next launch must still find a session to end.
+    if (!this.current || this.current.status === 'stopping') return;
     try {
       await updateSession(this.current);
     } catch {
