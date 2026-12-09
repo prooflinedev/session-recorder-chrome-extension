@@ -248,7 +248,7 @@ class Orchestrator {
       adopt: (tabId, openerTabId, target, signal) =>
         this.adopt(tabId, openerTabId, target, signal),
       onActivated: (tabId) => this.onTabActivated(tabId),
-      onClosed: (tabId) => this.onTabClosed(tabId),
+      onClosed: (tabId, wasOpening) => this.onTabClosed(tabId, wasOpening),
     });
   }
 
@@ -785,7 +785,7 @@ class Orchestrator {
     // Keep the session alive even if nothing is attached — just note it. With
     // no recorded tab left at all it is ending instead (stopIfNoTabsLeft).
     if (!session.tabs.some((t) => t.attached)) {
-      void this.anyTabExists(session.tabs).then((open) => {
+      void this.anyTabLeft(session).then((open) => {
         if (!open || !this.isLive(session)) return;
         this.recordEvent({
           type: 'session-note',
@@ -824,11 +824,16 @@ class Orchestrator {
     }
   }
 
-  private onTabClosed(tabId: number): void {
+  private onTabClosed(tabId: number, wasOpening: boolean): void {
     const session = this.current;
     if (!session) return;
     const info = session.tabs.find((t) => t.tabId === tabId);
-    if (!info) return;
+    if (!info) {
+      // A popup that closed before it ever loaded a page may have been the
+      // last thing keeping the recording going.
+      if (wasOpening) void this.stopIfNoTabsLeft(session);
+      return;
+    }
 
     info.attached = false;
     info.detachedAt = Date.now();
@@ -851,12 +856,13 @@ class Orchestrator {
    * A session only gains tabs opened from one of its own, so once every
    * recorded tab is closed (the last tab, or the whole window) it can never
    * capture again: end it like a Stop. A detached debugger alone (DevTools
-   * open) does not end it; the tab is still there.
+   * open) does not end it; the tab is still there. Neither does a popup that
+   * is still opening (anyTabLeft).
    */
   private async stopIfNoTabsLeft(session: Session): Promise<void> {
     // A tab opened just before its opener closed only joins once adopted.
     await this.multitab.settled();
-    if (await this.anyTabExists(session.tabs)) return;
+    if (await this.anyTabLeft(session)) return;
     // Another tab-closed check, or a Stop, may have ended it during the await.
     if (!this.isLive(session)) return;
     this.recordEvent({
@@ -874,10 +880,19 @@ class Orchestrator {
     return this.current === session && session.status !== 'stopping';
   }
 
-  private async anyTabExists(tabs: TabInfo[]): Promise<boolean> {
-    for (const t of tabs) {
+  /**
+   * A recorded tab, or a popup one of them opened that has not loaded a page
+   * yet (a checkout or sign-in window its opener navigates after opening it,
+   * possibly just before closing itself), is still open.
+   */
+  private anyTabLeft(session: Session): Promise<boolean> {
+    return this.anyTabExists([...session.tabs.map((t) => t.tabId), ...this.multitab.openingTabIds()]);
+  }
+
+  private async anyTabExists(tabIds: number[]): Promise<boolean> {
+    for (const tabId of tabIds) {
       try {
-        await chrome.tabs.get(t.tabId);
+        await chrome.tabs.get(tabId);
         return true;
       } catch {
         /* closed */
@@ -2125,7 +2140,7 @@ class Orchestrator {
       // if it is still there, Chrome kept running while every tab was closed,
       // and it may still be recording. Revive the session and stop it like a
       // last-tab close, so the recorder is shut down and its last audio kept.
-      const tabsLeft = await this.anyTabExists(live.tabs);
+      const tabsLeft = await this.anyTabExists(live.tabs.map((t) => t.tabId));
       if (!tabsLeft && !(await this.hasOffscreen())) {
         await this.endInterrupted(live);
         return;

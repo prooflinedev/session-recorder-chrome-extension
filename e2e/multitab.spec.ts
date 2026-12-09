@@ -271,3 +271,145 @@ test('keeps tab closures through Stop even when a popup stalls during setup', as
     expect.objectContaining({ type: 'tab-closed', tabId: popupId }),
   ]));
 });
+
+/**
+ * Closing the tab that opened a popup must not end the recording: the popup
+ * is still a recorded tab. Covers a parent closed once the popup has joined,
+ * and one closed straight after opening it (OAuth-style hand-off), while the
+ * popup is still being adopted, with and without an opener relationship.
+ */
+for (const { name, features, closeAt } of [
+  { name: 'noopener popup, parent closed after it joined', features: 'noopener', closeAt: 'joined' },
+  { name: 'noopener popup, parent closed while it is joining', features: 'noopener', closeAt: 'opening' },
+  { name: 'opener popup, parent closed while it is joining', features: '', closeAt: 'opening' },
+] as const) {
+  test(`keeps recording in the popup when its parent closes (${name})`, async ({ context, background }) => {
+    const page = await context.newPage();
+    await page.goto('/');
+    const started = await dispatch<StartRes>(background, {
+      kind: 'session/start',
+      tabId: await tabIdForUrl(background, 'http://localhost:5319'),
+    });
+    expect(started.ok).toBe(true);
+    const sessionId = started.session!.id;
+    await page.waitForTimeout(500);
+    const events = async () =>
+      (await dispatch<EventsRes>(background, { kind: 'events/get', sessionId })).events;
+
+    const [popup] = await Promise.all([
+      context.waitForEvent('page'),
+      page.evaluate((f) => {
+        window.open(`${location.origin}/?pop=1`, '_blank', f);
+      }, features),
+    ]);
+    if (closeAt === 'joined') {
+      await expect.poll(async () => (await events()).some((e) => e.type === 'tab-opened')).toBe(true);
+    }
+    await page.close();
+
+    await popup.waitForLoadState();
+    await expect.poll(async () => (await events()).some((e) => e.type === 'tab-opened')).toBe(true);
+    await popup.waitForTimeout(500);
+    const state = await dispatch<StateRes>(background, { kind: 'session/getState' });
+    expect(state.session?.status).toBe('recording');
+    const adopted = state.session!.tabs.find((t) => t.role === 'adopted')!;
+    expect(adopted.url).toContain('pop=1');
+    expect(
+      (await events()).some(
+        (e) => e.type === 'session-note' && e.payload.text === 'Recording ended because every recorded tab was closed.',
+      ),
+    ).toBe(false);
+
+    // Still capturing, in the popup.
+    await popup.click('h1');
+    await expect
+      .poll(async () => (await events()).some((e) => e.type === 'click' && e.tabId === adopted.tabId))
+      .toBe(true);
+
+    // Closing the popup too leaves nothing recorded: now it ends.
+    await popup.close();
+    await expect
+      .poll(async () =>
+        (await events()).some(
+          (e) => e.type === 'session-note' && e.payload.text === 'Recording ended because every recorded tab was closed.',
+        ),
+      )
+      .toBe(true);
+  });
+}
+
+test('keeps recording while a blank popup loads its page after its parent closed', async ({ context, background }) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const started = await dispatch<StartRes>(background, {
+    kind: 'session/start',
+    tabId: await tabIdForUrl(background, 'http://localhost:5319'),
+  });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+  await page.waitForTimeout(500);
+  const events = async () =>
+    (await dispatch<EventsRes>(background, { kind: 'events/get', sessionId })).events;
+  const ended = async () =>
+    (await events()).some(
+      (e) => e.type === 'session-note' && e.payload.text === 'Recording ended because every recorded tab was closed.',
+    );
+
+  // A sign-in or checkout window: opened blank, its page loads later.
+  const [popup] = await Promise.all([
+    context.waitForEvent('page'),
+    page.evaluate(() => {
+      window.open('', '_blank');
+    }),
+  ]);
+  await page.close();
+  await popup.waitForTimeout(1000);
+  expect(await ended()).toBe(false);
+  expect((await dispatch<StateRes>(background, { kind: 'session/getState' })).session?.status).toBe('recording');
+
+  await popup.goto('/?signin=1');
+  await expect.poll(async () => (await events()).some((e) => e.type === 'tab-opened')).toBe(true);
+  await popup.waitForTimeout(500);
+  await popup.click('h1');
+  const state = await dispatch<StateRes>(background, { kind: 'session/getState' });
+  const adopted = state.session!.tabs.find((t) => t.role === 'adopted')!;
+  expect(adopted.url).toContain('signin=1');
+  await expect
+    .poll(async () => (await events()).some((e) => e.type === 'click' && e.tabId === adopted.tabId))
+    .toBe(true);
+
+  await popup.close();
+  await expect.poll(ended).toBe(true);
+});
+
+test('ends the recording when a blank popup closes without loading a page after its parent closed', async ({
+  context,
+  background,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const started = await dispatch<StartRes>(background, {
+    kind: 'session/start',
+    tabId: await tabIdForUrl(background, 'http://localhost:5319'),
+  });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+  await page.waitForTimeout(500);
+
+  const [popup] = await Promise.all([
+    context.waitForEvent('page'),
+    page.evaluate(() => {
+      window.open('', '_blank');
+    }),
+  ]);
+  await page.close();
+  await popup.waitForTimeout(500);
+  await popup.close();
+  await expect
+    .poll(async () =>
+      (await dispatch<EventsRes>(background, { kind: 'events/get', sessionId })).events.some(
+        (e) => e.type === 'session-note' && e.payload.text === 'Recording ended because every recorded tab was closed.',
+      ),
+    )
+    .toBe(true);
+});

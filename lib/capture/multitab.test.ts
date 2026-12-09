@@ -167,6 +167,25 @@ describe('MultiTabTracker', () => {
     await expect(settled).resolves.toBeUndefined();
   });
 
+  it('lists blank popups waiting for a URL until they are adopted or closed', async () => {
+    tracker.start();
+    onCreated.fire({ id: 5, openerTabId: 1 });
+    onCreatedNavTarget.fire({ tabId: 6, sourceTabId: 1, url: 'about:blank' });
+    onCreated.fire({ id: 7, openerTabId: 2 });
+    expect(tracker.openingTabIds().sort()).toEqual([5, 6]);
+
+    deps.isSessionTab.mockImplementation((id: number) => id === 1 || id === 5);
+    onCommitted.fire({ tabId: 5, frameId: 0, url: 'https://app.example/' });
+    await tracker.settled();
+    expect(tracker.openingTabIds()).toEqual([6]);
+
+    onRemoved.fire(6, { windowId: 1, isWindowClosing: false });
+    expect(deps.onClosed).toHaveBeenLastCalledWith(6, true);
+    expect(tracker.openingTabIds()).toEqual([]);
+    onRemoved.fire(5, { windowId: 1, isWindowClosing: false });
+    expect(deps.onClosed).toHaveBeenLastCalledWith(5, false);
+  });
+
   it('adopts a blank popup reported only by navigation-target when its top frame commits', () => {
     tracker.start();
     onCreatedNavTarget.fire({ tabId: 5, sourceTabId: 1, url: 'about:blank' });
@@ -228,7 +247,7 @@ describe('MultiTabTracker', () => {
     expect(deps.adopt.mock.calls.map(([, , , signal]) => signal.aborted)).toEqual([true, true, true]);
     onCreated.fire({ id: 9, openerTabId: 1, pendingUrl: 'https://app.example/' });
     onRemoved.fire(7, { windowId: 1, isWindowClosing: false });
-    expect(deps.onClosed).toHaveBeenLastCalledWith(7);
+    expect(deps.onClosed).toHaveBeenLastCalledWith(7, false);
     tracker.stop();
     tracker.start();
     onCommitted.fire({ tabId: 5, frameId: 0, url: 'https://app.example/' });
@@ -244,7 +263,7 @@ describe('MultiTabTracker', () => {
     expect(deps.onActivated).toHaveBeenCalledTimes(1);
     expect(deps.onActivated).toHaveBeenCalledWith(3);
     expect(deps.onClosed).toHaveBeenCalledTimes(1);
-    expect(deps.onClosed).toHaveBeenCalledWith(4);
+    expect(deps.onClosed).toHaveBeenCalledWith(4, false);
 
     tracker.stop();
     onActivated.fire({ tabId: 30, windowId: 1 });

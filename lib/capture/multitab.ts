@@ -15,7 +15,8 @@ export interface MultiTabDeps {
   isSessionTab: (tabId: number) => boolean;
   adopt: (tabId: number, openerTabId: number, target: PopupTarget, signal: AbortSignal) => Promise<void>;
   onActivated: (tabId: number) => void;
-  onClosed: (tabId: number) => void;
+  /** `wasOpening`: the tab was a popup still waiting to be adopted. */
+  onClosed: (tabId: number, wasOpening: boolean) => void;
 }
 
 export function isBlankTabUrl(url: string | undefined): boolean {
@@ -74,10 +75,10 @@ export class MultiTabTracker {
     tabId: number,
     _info: chrome.tabs.TabRemoveInfo,
   ): void => {
-    this.openingTabs.delete(tabId);
+    const wasOpening = this.openingTabs.delete(tabId);
     this.pendingAdopt.get(tabId)?.controller.abort();
     this.pendingAdopt.delete(tabId);
-    this.deps.onClosed(tabId);
+    this.deps.onClosed(tabId, wasOpening);
   };
 
   constructor(deps: MultiTabDeps) {
@@ -123,6 +124,14 @@ export class MultiTabTracker {
     }
   }
 
+  /**
+   * Popups a session tab opened that have not been adopted yet, typically
+   * still blank while their opener (or the popup itself) sets the location.
+   * They are about to join, so they count as session tabs that are still open.
+   */
+  openingTabIds(): number[] {
+    return [...this.openingTabs.keys()];
+  }
 
   start(): void {
     if (this.started) return;
