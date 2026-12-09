@@ -70,6 +70,7 @@ function toReadableError(rawMessage: string | undefined, tabId: number): Error {
 
 export class DebuggerManager {
   private readonly attached = new Set<number>();
+  private readonly attaching = new Map<number, Promise<void>>();
   private readonly eventHandlers: CdpEventHandler[] = [];
   private readonly detachHandlers: DetachHandler[] = [];
   private disposed = false;
@@ -110,9 +111,25 @@ export class DebuggerManager {
    * no-op (resolves immediately) if the tab is already attached. Throws an
    * `Error` with a human-readable `.message` on failure.
    */
-  async attach(tabId: number): Promise<void> {
+  async attach(tabId: number, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    // Let an earlier attachment finish its cleanup before reusing the tab.
+    for (let pending = this.attaching.get(tabId); pending; pending = this.attaching.get(tabId)) {
+      await pending.catch(() => {});
+      signal?.throwIfAborted();
+    }
     if (this.attached.has(tabId)) return;
 
+    const attachment = this.attachAndEnable(tabId, signal);
+    this.attaching.set(tabId, attachment);
+    try {
+      await attachment;
+    } finally {
+      this.attaching.delete(tabId);
+    }
+  }
+
+  private async attachAndEnable(tabId: number, signal?: AbortSignal): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       chrome.debugger.attach({ tabId }, PROTOCOL_VERSION, () => {
         const err = chrome.runtime.lastError;
@@ -130,8 +147,10 @@ export class DebuggerManager {
 
     try {
       for (const { method, params } of ENABLE_SEQUENCE) {
+        signal?.throwIfAborted();
         await this.send(tabId, method, params);
       }
+      signal?.throwIfAborted();
     } catch (e) {
       // Enabling failed after a successful attach — roll back so the tab isn't
       // left half-initialized, then surface the error.
