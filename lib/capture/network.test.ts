@@ -392,6 +392,82 @@ describe('NetworkCapturer binary bodies', () => {
   });
 });
 
+describe('NetworkCapturer failure reasons', () => {
+  function failWith(params: Record<string, unknown>): string | undefined {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'blocked',
+      request: { method: 'GET', url: 'https://api.example/data', headers: {} },
+    });
+    cap.handle(1, 'Network.loadingFailed', { requestId: 'blocked', ...params });
+    expect(emitted).toHaveLength(1);
+    expect(payloadOf(emitted[0]!).failed).toBe(true);
+    return payloadOf(emitted[0]!).failureReason;
+  }
+
+  // Payloads as Chromium 158 reports them.
+  it.each([
+    [
+      'a CORS preflight failure',
+      {
+        errorText: 'net::ERR_FAILED',
+        corsErrorStatus: {
+          corsError: 'PreflightMissingAllowOriginHeader',
+          failedParameter: '',
+        },
+      },
+      'net::ERR_FAILED (CORS: PreflightMissingAllowOriginHeader)',
+    ],
+    [
+      'a CORS failure without its failedParameter',
+      {
+        errorText: 'net::ERR_FAILED',
+        corsErrorStatus: {
+          corsError: 'HeaderDisallowedByPreflightResponse',
+          failedParameter: 'x-custom',
+        },
+      },
+      'net::ERR_FAILED (CORS: HeaderDisallowedByPreflightResponse)',
+    ],
+    [
+      'a CORP block',
+      {
+        errorText: 'net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin',
+        blockedReason: 'corp-not-same-origin',
+      },
+      'net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin (blocked: corp-not-same-origin)',
+    ],
+    [
+      'a CSP block with empty errorText',
+      { errorText: '', blockedReason: 'csp' },
+      'blocked: csp',
+    ],
+    ['an abort', { errorText: 'net::ERR_ABORTED', canceled: true }, 'net::ERR_ABORTED'],
+    // Not seen in captures, but the protocol allows them.
+    [
+      'both a blocked and a CORS reason',
+      {
+        errorText: 'net::ERR_FAILED',
+        blockedReason: 'other',
+        corsErrorStatus: { corsError: 'MissingAllowOriginHeader', failedParameter: '' },
+      },
+      'net::ERR_FAILED (blocked: other; CORS: MissingAllowOriginHeader)',
+    ],
+    [
+      'a reason value it does not know',
+      { errorText: 'net::ERR_FAILED', blockedReason: 'some-new-reason' },
+      'net::ERR_FAILED (blocked: some-new-reason)',
+    ],
+    [
+      'only errorText when the reasons are malformed',
+      { errorText: 'net::ERR_FAILED', blockedReason: 7, corsErrorStatus: 'x' },
+      'net::ERR_FAILED',
+    ],
+  ])('records %s', (_name, params, expected) => {
+    expect(failWith(params)).toBe(expected);
+  });
+});
+
 describe('NetworkCapturer redirects', () => {
   // Chrome reuses one requestId for every hop of a redirect chain; each later hop's
   // requestWillBeSent carries the previous hop's response as `redirectResponse`.
