@@ -63,7 +63,7 @@ import {
   putAsset,
   storageEstimate,
   updateSession,
-  updateSessionWithEvents,
+  endLiveSession,
 } from '@/lib/storage';
 import { DebuggerManager } from '@/lib/capture/debugger';
 import { NetworkCapturer } from '@/lib/capture/network';
@@ -782,7 +782,7 @@ class Orchestrator {
     // no recorded tab left at all it is ending instead (stopIfNoTabsLeft).
     if (!session.tabs.some((t) => t.attached)) {
       void this.anyTabExists(session.tabs).then((open) => {
-        if (!open || this.current !== session || session.status === 'stopping') return;
+        if (!open || !this.isLive(session)) return;
         this.recordEvent({
           type: 'session-note',
           payload: {
@@ -854,7 +854,7 @@ class Orchestrator {
     await this.multitab.settled();
     if (await this.anyTabExists(session.tabs)) return;
     // Another tab-closed check, or a Stop, may have ended it during the await.
-    if (this.current !== session || session.status === 'stopping') return;
+    if (!this.isLive(session)) return;
     this.recordEvent({
       type: 'session-note',
       payload: {
@@ -863,6 +863,11 @@ class Orchestrator {
       },
     });
     await this.stop();
+  }
+
+  /** `session` is still the one recording, and no stop has begun. */
+  private isLive(session: Session): boolean {
+    return this.current === session && session.status !== 'stopping';
   }
 
   private async anyTabExists(tabs: TabInfo[]): Promise<boolean> {
@@ -1636,6 +1641,9 @@ class Orchestrator {
       if (!(await this.isMicGranted())) {
         await this.requestMicPermission();
       }
+      // The session can end (Stop, or its last tab closing) while the
+      // permission prompt is open.
+      if (!this.isLive(session)) throw new Error('The recording has ended.');
       await this.ensureOffscreen();
       // Hand the transcription config to the offscreen doc so it can stream live
       // (Deepgram). Await the getUserMedia result: only claim the mic is on if
@@ -1648,6 +1656,13 @@ class Orchestrator {
         transcription: config ? { ...config, keyterms: this.pageKeyterms } : null,
         dictating: !!this.dictationTarget,
       });
+      if (!this.isLive(session)) {
+        // It ended while the recorder was starting, possibly after stop() had
+        // already stopped the offscreen recorders: stop this one too.
+        if (res?.ok) await this.sendToOffscreen({ kind: 'audio/stop' }).catch(() => {});
+        if (!this.videoOn) await this.closeOffscreen().catch(() => {});
+        throw new Error('The recording has ended.');
+      }
       if (res && res.ok) {
         this.micOn = true;
         this.micStreaming = res.streaming === true;
@@ -2176,8 +2191,9 @@ class Orchestrator {
   private async endInterrupted(session: Session): Promise<void> {
     const ended = endInterruptedSession(session, await getEvents(session.id), newId('evt'));
     // Together, so a browser exit between them cannot leave a note on a
-    // session that is still live and gets a second note on the next launch.
-    await updateSessionWithEvents(ended.session, [ended.note]);
+    // session that is still live and gets a second note on the next launch;
+    // and not at all if it was deleted while its events were read.
+    if (!(await endLiveSession(ended.session, [ended.note]))) return;
     // The heartbeat alarm may have outlived the restart; it has nothing to flush.
     if (!this.current) this.stopHeartbeat();
     broadcast({ kind: 'session/updated', session: ended.session });
