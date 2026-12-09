@@ -45,6 +45,7 @@ import type {
   VoiceSegmentPayload,
 } from '@/lib/session/types';
 import { PROTECTED_TYPES, isDictatedSpeech, scoreEvent } from '@/lib/session/events';
+import { endInterruptedSession } from '@/lib/session/interrupted';
 import {
   makeDefaultSettings,
   STORAGE_KEYS,
@@ -62,12 +63,13 @@ import {
   putAsset,
   storageEstimate,
   updateSession,
+  endLiveSession,
 } from '@/lib/storage';
 import { DebuggerManager } from '@/lib/capture/debugger';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
 import { ScreenshotScheduler } from '@/lib/capture/screenshots';
-import { MultiTabTracker } from '@/lib/capture/multitab';
+import { isBlankTabUrl, MultiTabTracker, type PopupTarget } from '@/lib/capture/multitab';
 import { newId } from '@/lib/util/ids';
 import { transcribe } from '@/lib/transcription';
 import type { TranscriptionConfig } from '@/lib/transcription/provider';
@@ -243,9 +245,10 @@ class Orchestrator {
 
     this.multitab = new MultiTabTracker({
       isSessionTab: (tabId) => this.isSessionTab(tabId),
-      adopt: (tabId, openerTabId, urlHint) => this.adopt(tabId, openerTabId, urlHint),
+      adopt: (tabId, openerTabId, target, signal) =>
+        this.adopt(tabId, openerTabId, target, signal),
       onActivated: (tabId) => this.onTabActivated(tabId),
-      onClosed: (tabId) => this.onTabClosed(tabId),
+      onClosed: (tabId, wasOpening) => this.onTabClosed(tabId, wasOpening),
     });
   }
 
@@ -440,6 +443,9 @@ class Orchestrator {
       this.lastError = degradedReason;
     }
 
+    if (this.current !== session || this.current.status === 'stopping') {
+      return { ok: false, error: 'Recording stopped during setup.' };
+    }
     this.multitab.start();
     this.registerNavListeners();
     this.startHeartbeat();
@@ -518,76 +524,77 @@ class Orchestrator {
   /** Follow the user into a tab the app opened. Errors are swallowed w/ a note. */
   private async adopt(
     tabId: number,
-    openerTabId?: number,
-    urlHint?: string,
+    openerTabId: number,
+    target: PopupTarget,
+    signal: AbortSignal,
   ): Promise<void> {
     const session = this.current;
-    if (!session) return;
+    if (!session || session.status === 'stopping') return;
     if (this.isSessionTab(tabId)) return;
 
     // Only follow into real web pages. chrome://, chrome-extension://, about:,
     // devtools:, view-source: and the like can't be debugged and aren't part of
     // the app being recorded — attaching there only produces a failed attach.
-    // `||` (not `??`) on purpose: a brand-new tab reports url === '' while its
-    // navigation is still pending, so fall through to pendingUrl and then to
-    // the urlHint from onCreatedNavigationTarget (noopener tabs never learn
-    // their opener, but the nav-target event carries the destination URL).
-    let tab: chrome.tabs.Tab | undefined;
+    let tab: chrome.tabs.Tab;
     try {
       tab = await chrome.tabs.get(tabId);
     } catch {
-      tab = undefined;
+      return; // Require a live tab before recording an opening.
     }
-    const url = tab?.url || tab?.pendingUrl || urlHint || '';
-    if (!/^https?:\/\//i.test(url)) return;
+    if (signal.aborted) return;
+    const candidates = target.committed
+      ? [target.url]
+      : [tab.url, tab.pendingUrl, target.url];
+    const url = candidates.find(
+      (candidate) => candidate && !isBlankTabUrl(candidate),
+    );
+    if (!url || !/^https?:\/\//i.test(url)) return;
 
     try {
       const now = Date.now();
       const info: TabInfo = {
         tabId,
         url,
-        title: tab?.title ?? '',
+        title: tab.title ?? '',
         openerTabId,
         role: 'adopted',
         attached: false,
         attachedAt: now,
       };
 
-      // Deep capture is best-effort, mirroring start(): a failed attach (DevTools
-      // open, automation CDP holding the tab, …) must not stop us following the
-      // tab — interactions and navigation still record via content scripts.
-      let degradedReason: string | undefined;
-      try {
-        await this.dbg.attach(tabId);
-        info.attached = true;
-        info.attachedAt = Date.now();
-      } catch (e) {
-        degradedReason = errMessage(e);
-      }
-
       session.tabs.push(info);
-
-      await this.ensureContentScripts(tabId);
-      await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
-      if (this.pointing) await sendToTab(tabId, {kind:'content/point-annotate',on:true});
       this.recordEvent({
         type: 'tab-opened',
         tabId,
         payload: { url: info.url, title: info.title, openerTabId },
       });
-      if (degradedReason) {
+      // Register before Chrome starts sending navigation and debugger events.
+      try {
+        await this.dbg.attach(tabId, signal);
+        if (signal.aborted) return;
+        info.attached = true;
+        info.attachedAt = Date.now();
+      } catch (e) {
+        if (signal.aborted) return;
         this.recordEvent({
           type: 'session-note',
           tabId,
           payload: {
             kind: 'warning',
-            text: `Followed new tab ${tabId} but deep capture unavailable there: ${degradedReason}. Interactions and navigation are still being recorded.`,
+            text: `Followed new tab ${tabId} but deep capture unavailable there: ${errMessage(e)}. Interactions and navigation are still being recorded.`,
           },
         });
       }
+      await this.ensureContentScripts(tabId);
+      if (signal.aborted) return;
+      await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
+      if (signal.aborted) return;
+      if (this.pointing) await sendToTab(tabId, { kind: 'content/point-annotate', on: true });
+      if (signal.aborted) return;
       await this.persistSession();
       this.broadcastState();
     } catch (e) {
+      if (signal.aborted) return;
       this.recordEvent({
         type: 'session-note',
         tabId,
@@ -596,12 +603,28 @@ class Orchestrator {
     }
   }
 
-  private async stop(): Promise<{ ok: boolean }> {
+  /** The stop in progress, shared by every caller until it finishes. */
+  private stopping: Promise<{ ok: boolean }> | null = null;
+
+  /**
+   * Stop can be pressed, or a delete can stop the session, while closing the
+   * last tab is already ending it. Every caller waits for that one stop, so a
+   * delete never runs before the stop has written the session for the last time.
+   */
+  private stop(): Promise<{ ok: boolean }> {
+    this.stopping ??= this.shutdown().finally(() => {
+      this.stopping = null;
+    });
+    return this.stopping;
+  }
+
+  private async shutdown(): Promise<{ ok: boolean }> {
     const session = this.current;
     if (!session) return { ok: false };
 
     session.status = 'stopping';
     this.broadcastState();
+    this.multitab.stopAdopting();
 
     // Don't trust the in-memory flags: rehydrate() forces micOn/videoOn off
     // after a SW restart while the offscreen document (which survives
@@ -621,20 +644,19 @@ class Orchestrator {
     // frames before we detach — otherwise the conversation is lost.
     this.network.flushOpen();
 
-    await this.writer?.flush().catch(() => {});
-    this.writer?.dispose();
-
     for (const t of this.dbg.attachedTabs()) {
       await this.dbg.detach(t).catch(() => {});
     }
-    this.multitab.stop();
-    this.unregisterNavListeners();
-    this.stopHeartbeat();
-
     for (const t of session.tabs) {
       await sendToTab(t.tabId, { kind: 'content/setActive', active: false });
       t.attached = false;
     }
+
+    this.multitab.stop();
+    this.unregisterNavListeners();
+    this.stopHeartbeat();
+    await this.writer?.flush().catch(() => {});
+    this.writer?.dispose();
 
     session.endedAt = Date.now();
     session.status = 'stopped';
@@ -751,24 +773,27 @@ class Orchestrator {
     if (!session) return;
 
     const info = session.tabs.find((t) => t.tabId === tabId);
-    if (info) {
-      info.attached = false;
-      info.detachedAt = Date.now();
-    }
+    if (!info) return;
+    info.attached = false;
+    info.detachedAt = Date.now();
     this.recordEvent({
       type: 'session-note',
       tabId,
       payload: { kind: 'detach', text: `Debugger detached from tab ${tabId} (${reason}).` },
     });
 
-    // Keep the session alive even if nothing is attached — just note it.
+    // Keep the session alive even if nothing is attached — just note it. With
+    // no recorded tab left at all it is ending instead (stopIfNoTabsLeft).
     if (!session.tabs.some((t) => t.attached)) {
-      this.recordEvent({
-        type: 'session-note',
-        payload: {
-          kind: 'warning',
-          text: 'All tabs are detached; recording continues but capture is paused until re-attach.',
-        },
+      void this.anyTabLeft(session).then((open) => {
+        if (!open || !this.isLive(session)) return;
+        this.recordEvent({
+          type: 'session-note',
+          payload: {
+            kind: 'warning',
+            text: 'All tabs are detached; recording continues but capture is paused until re-attach.',
+          },
+        });
       });
     }
     void this.persistSession();
@@ -799,11 +824,16 @@ class Orchestrator {
     }
   }
 
-  private onTabClosed(tabId: number): void {
+  private onTabClosed(tabId: number, wasOpening: boolean): void {
     const session = this.current;
     if (!session) return;
     const info = session.tabs.find((t) => t.tabId === tabId);
-    if (!info) return;
+    if (!info) {
+      // A popup that closed before it ever loaded a page may have been the
+      // last thing keeping the recording going.
+      if (wasOpening) void this.stopIfNoTabsLeft(session);
+      return;
+    }
 
     info.attached = false;
     info.detachedAt = Date.now();
@@ -819,6 +849,56 @@ class Orchestrator {
     }
     void this.persistSession();
     this.broadcastState();
+    void this.stopIfNoTabsLeft(session);
+  }
+
+  /**
+   * A session only gains tabs opened from one of its own, so once every
+   * recorded tab is closed (the last tab, or the whole window) it can never
+   * capture again: end it like a Stop. A detached debugger alone (DevTools
+   * open) does not end it; the tab is still there. Neither does a popup that
+   * is still opening (anyTabLeft).
+   */
+  private async stopIfNoTabsLeft(session: Session): Promise<void> {
+    // A tab opened just before its opener closed only joins once adopted.
+    await this.multitab.settled();
+    if (await this.anyTabLeft(session)) return;
+    // Another tab-closed check, or a Stop, may have ended it during the await.
+    if (!this.isLive(session)) return;
+    this.recordEvent({
+      type: 'session-note',
+      payload: {
+        kind: 'warning',
+        text: 'Recording ended because every recorded tab was closed.',
+      },
+    });
+    await this.stop();
+  }
+
+  /** `session` is still the one recording, and no stop has begun. */
+  private isLive(session: Session): boolean {
+    return this.current === session && session.status !== 'stopping';
+  }
+
+  /**
+   * A recorded tab, or a popup one of them opened that has not loaded a page
+   * yet (a checkout or sign-in window its opener navigates after opening it,
+   * possibly just before closing itself), is still open.
+   */
+  private anyTabLeft(session: Session): Promise<boolean> {
+    return this.anyTabExists([...session.tabs.map((t) => t.tabId), ...this.multitab.openingTabIds()]);
+  }
+
+  private async anyTabExists(tabIds: number[]): Promise<boolean> {
+    for (const tabId of tabIds) {
+      try {
+        await chrome.tabs.get(tabId);
+        return true;
+      } catch {
+        /* closed */
+      }
+    }
+    return false;
   }
 
   /**
@@ -1020,6 +1100,7 @@ class Orchestrator {
 
       // --- capture (content -> bg) ---
       case 'capture/event': {
+        if (sender.tab?.id !== undefined && !this.isSessionTab(sender.tab.id)) return { ok: false };
         const raw = { ...msg.event, tabId: msg.event.tabId ?? sender.tab?.id };
         this.recordEvent(raw);
         return { ok: true };
@@ -1031,7 +1112,8 @@ class Orchestrator {
       case 'content/hello': {
         const tabId = sender.tab?.id;
         const active =
-          !!this.current && tabId !== undefined && this.isSessionTab(tabId);
+          !!this.current && this.current.status !== 'stopping'
+          && tabId !== undefined && this.isSessionTab(tabId);
         return { active: active && !this.paused, annotating: this.annotating, pointing: this.pointing && !this.paused, micOn: this.micOn };
       }
       case 'dictation/focus': {
@@ -1580,6 +1662,9 @@ class Orchestrator {
       if (!(await this.isMicGranted())) {
         await this.requestMicPermission();
       }
+      // The session can end (Stop, or its last tab closing) while the
+      // permission prompt is open.
+      if (!this.isLive(session)) throw new Error('The recording has ended.');
       await this.ensureOffscreen();
       // Hand the transcription config to the offscreen doc so it can stream live
       // (Deepgram). Await the getUserMedia result: only claim the mic is on if
@@ -1592,6 +1677,13 @@ class Orchestrator {
         transcription: config ? { ...config, keyterms: this.pageKeyterms } : null,
         dictating: !!this.dictationTarget,
       });
+      if (!this.isLive(session)) {
+        // It ended while the recorder was starting, possibly after stop() had
+        // already stopped the offscreen recorders: stop this one too.
+        if (res?.ok) await this.sendToOffscreen({ kind: 'audio/stop' }).catch(() => {});
+        if (!this.videoOn) await this.closeOffscreen().catch(() => {});
+        throw new Error('The recording has ended.');
+      }
       if (res && res.ok) {
         this.micOn = true;
         this.micStreaming = res.streaming === true;
@@ -2042,6 +2134,17 @@ class Orchestrator {
         (s) => s.status === 'recording' || s.status === 'paused',
       );
       if (!live) return;
+      // Tab ids do not survive a browser restart. With none of its tabs left
+      // the session can never capture again, so end it instead of reviving it.
+      // The offscreen document dies with the browser but not with the worker:
+      // if it is still there, Chrome kept running while every tab was closed,
+      // and it may still be recording. Revive the session and stop it like a
+      // last-tab close, so the recorder is shut down and its last audio kept.
+      const tabsLeft = await this.anyTabExists(live.tabs.map((t) => t.tabId));
+      if (!tabsLeft && !(await this.hasOffscreen())) {
+        await this.endInterrupted(live);
+        return;
+      }
 
       this.current = live;
       this.sessionStartEpoch = live.startedAt;
@@ -2080,6 +2183,7 @@ class Orchestrator {
         }
       }
 
+      if (this.current !== live || live.status === 'stopping') return;
       this.multitab.start();
       this.registerNavListeners();
       this.startHeartbeat();
@@ -2093,11 +2197,28 @@ class Orchestrator {
       });
       await this.persistSession();
       this.broadcastState();
+      if (!tabsLeft) await this.stopIfNoTabsLeft(live);
     } catch {
       /* nothing to recover */
     } finally {
       this.rehydrating = false;
     }
+  }
+
+  /**
+   * Save a session that was live when the browser closed as stopped. Nothing
+   * is revived: no debugger, listeners, heartbeat, transcription or report
+   * tab. Untranscribed voice segments keep their audio.
+   */
+  private async endInterrupted(session: Session): Promise<void> {
+    const ended = endInterruptedSession(session, await getEvents(session.id), newId('evt'));
+    // Together, so a browser exit between them cannot leave a note on a
+    // session that is still live and gets a second note on the next launch;
+    // and not at all if it was deleted while its events were read.
+    if (!(await endLiveSession(ended.session, [ended.note]))) return;
+    // The heartbeat alarm may have outlived the restart; it has nothing to flush.
+    if (!this.current) this.stopHeartbeat();
+    broadcast({ kind: 'session/updated', session: ended.session });
   }
 
   // --------------------------------------------------------------------------
@@ -2163,7 +2284,9 @@ class Orchestrator {
   }
 
   private async persistSession(): Promise<void> {
-    if (!this.current) return;
+    // stop() writes the final 'stopped' itself. Never store 'stopping': if the
+    // browser exits mid-stop, the next launch must still find a session to end.
+    if (!this.current || this.current.status === 'stopping') return;
     try {
       await updateSession(this.current);
     } catch {
