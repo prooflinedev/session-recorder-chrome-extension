@@ -221,7 +221,8 @@ class Orchestrator {
     this.dbg = new DebuggerManager();
 
     this.network = new NetworkCapturer({
-      send: (tabId, method, params) => this.dbg.send(tabId, method, params),
+      send: (tabId, method, params, sessionId) =>
+        this.dbg.send(tabId, method, params, sessionId),
       getSettings: () => this.activeSettings(),
       emit: (raw) => this.recordEvent(raw),
       storeBodyAsset: this.storeBodyAsset,
@@ -255,9 +256,9 @@ class Orchestrator {
 
   init(): void {
     // CDP fan-out: one shared listener in DebuggerManager, routed here.
-    this.dbg.onEvent((tabId, method, params) => {
+    this.dbg.onEvent((tabId, method, params, sessionId) => {
       if (method.startsWith('Network.')) {
-        this.network.handle(tabId, method, params);
+        this.network.handle(tabId, method, params, sessionId);
       } else if (CONSOLE_METHODS.has(method)) {
         this.console.handle(tabId, method, params);
       }

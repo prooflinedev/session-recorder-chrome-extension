@@ -651,3 +651,93 @@ describe('NetworkCapturer redirects', () => {
     expect(emitted).toHaveLength(0);
   });
 });
+
+describe('NetworkCapturer OOPIF child sessions', () => {
+  it('isolates overlapping requestIds across top-level and iframe sessions and routes getResponseBody', async () => {
+    const send = vi.fn().mockResolvedValue({
+      body: '{"ok":false,"error":"card_declined"}',
+      base64Encoded: false,
+    });
+    const { cap, emitted } = makeCapturer({ send });
+
+    // Top-level tab uses requestId "1.1", while child iframe also uses "1.1".
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: '1.1',
+      request: { method: 'GET', url: 'https://app.example/checkout', headers: {} },
+      type: 'XHR',
+    });
+    cap.handle(
+      1,
+      'Network.requestWillBeSent',
+      {
+        requestId: '1.1',
+        request: { method: 'POST', url: 'https://pay.stripe.example/v1/tokens', headers: {} },
+        type: 'Fetch',
+      },
+      'iframe-session-1',
+    );
+
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: '1.1',
+      hasExtraInfo: false,
+      response: { status: 200, headers: {}, mimeType: 'application/json' },
+    });
+    cap.handle(
+      1,
+      'Network.responseReceived',
+      {
+        requestId: '1.1',
+        hasExtraInfo: false,
+        response: { status: 402, headers: {}, mimeType: 'application/json' },
+      },
+      'iframe-session-1',
+    );
+
+    cap.handle(1, 'Network.loadingFinished', { requestId: '1.1' });
+    cap.handle(1, 'Network.loadingFinished', { requestId: '1.1' }, 'iframe-session-1');
+
+    await vi.waitFor(() => expect(emitted).toHaveLength(2));
+
+    expect(send).toHaveBeenCalledWith(1, 'Network.getResponseBody', { requestId: '1.1' });
+    expect(send).toHaveBeenCalledWith(
+      1,
+      'Network.getResponseBody',
+      { requestId: '1.1' },
+      'iframe-session-1',
+    );
+
+    const top = payloadOf(emitted[0]!);
+    const child = payloadOf(emitted[1]!);
+    expect(top.url).toBe('https://app.example/checkout');
+    expect(top.status).toBe(200);
+    expect(child.url).toBe('https://pay.stripe.example/v1/tokens');
+    expect(child.status).toBe(402);
+  });
+
+  it('captures failed network requests originating inside a child iframe session', () => {
+    const { cap, emitted } = makeCapturer();
+
+    cap.handle(
+      1,
+      'Network.requestWillBeSent',
+      {
+        requestId: '9.2',
+        request: { method: 'POST', url: 'https://sso.example/oauth/token', headers: {} },
+        type: 'Fetch',
+      },
+      'iframe-session-2',
+    );
+    cap.handle(
+      1,
+      'Network.loadingFailed',
+      { requestId: '9.2', errorText: 'net::ERR_CONNECTION_REFUSED' },
+      'iframe-session-2',
+    );
+
+    expect(emitted).toHaveLength(1);
+    const failed = payloadOf(emitted[0]!);
+    expect(failed.url).toBe('https://sso.example/oauth/token');
+    expect(failed.failed).toBe(true);
+    expect(failed.failureReason).toBe('net::ERR_CONNECTION_REFUSED');
+  });
+});
