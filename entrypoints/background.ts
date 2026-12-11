@@ -602,6 +602,7 @@ class Orchestrator {
 
     session.status = 'stopping';
     this.broadcastState();
+    this.screenshots.reset();
 
     // Don't trust the in-memory flags: rehydrate() forces micOn/videoOn off
     // after a SW restart while the offscreen document (which survives
@@ -683,6 +684,7 @@ class Orchestrator {
     const session = this.current;
     if (!session) return { ok: false };
     this.paused = true;
+    this.screenshots.pause();
     await this.setPointing(false);
     session.status = 'paused';
     // The offscreen doc may still be recording even when the flags are off
@@ -701,6 +703,7 @@ class Orchestrator {
     const session = this.current;
     if (!session) return { ok: false };
     this.paused = false;
+    this.screenshots.resume();
     session.status = 'recording';
     if (this.micOn) void this.sendToOffscreen({ kind: 'audio/resume' });
     if (this.videoOn) await this.resumeVideo();
