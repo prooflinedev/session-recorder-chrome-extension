@@ -20,6 +20,7 @@ import type {
   ErrorPayload,
   RawEvent,
 } from '@/lib/session/types';
+import { hostMatcher, stripListedUrl, stripListedUrlsInText } from './metadata-only-hosts';
 import { redactUrl, redactUrlsInText } from './redaction';
 
 /** Max size (bytes/chars) of a joined console message before truncation. */
@@ -252,16 +253,18 @@ export class ConsoleCapturer {
 
   private redactText(text: string): string {
     const settings = this.getSettings();
-    return settings.redactionEnabled
+    const redacted = settings.redactionEnabled
       ? redactUrlsInText(text, settings.customRedaction)
       : text;
+    return stripListedUrlsInText(redacted, hostMatcher(settings.metadataOnlyHosts ?? []));
   }
 
   private redactUrl(url: string): string {
     const settings = this.getSettings();
-    return settings.redactionEnabled
+    const redacted = settings.redactionEnabled
       ? redactUrl(url, settings.customRedaction)
       : url;
+    return stripListedUrl(redacted, hostMatcher(settings.metadataOnlyHosts ?? []));
   }
 }
 

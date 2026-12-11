@@ -69,6 +69,7 @@ import { ConsoleCapturer } from '@/lib/capture/console';
 import { ScreenshotScheduler } from '@/lib/capture/screenshots';
 import { MultiTabTracker } from '@/lib/capture/multitab';
 import { newId } from '@/lib/util/ids';
+import { hostMatcher, stripListedUrl } from '@/lib/capture/metadata-only-hosts';
 import { transcribe } from '@/lib/transcription';
 import type { TranscriptionConfig } from '@/lib/transcription/provider';
 import { estimateForLevels } from '@/lib/export/bundle';
@@ -385,7 +386,7 @@ class Orchestrator {
     const now = Date.now();
     const primary: TabInfo = {
       tabId,
-      url: tab.url ?? '',
+      url: stripListedUrl(tab.url ?? '', hostMatcher(settings.metadataOnlyHosts ?? [])),
       title: tab.title ?? '',
       role: 'primary',
       attached: false,
@@ -395,7 +396,7 @@ class Orchestrator {
       id: newId('ses'),
       name: sessionNameFor(tab, now),
       startedAt: now,
-      initialUrl: tab.url ?? '',
+      initialUrl: primary.url,
       tabs: [primary],
       settings,
       status: 'recording',
@@ -545,7 +546,7 @@ class Orchestrator {
       const now = Date.now();
       const info: TabInfo = {
         tabId,
-        url,
+        url: this.listedUrl(url),
         title: tab?.title ?? '',
         openerTabId,
         role: 'adopted',
@@ -902,11 +903,11 @@ class Orchestrator {
     // tab actually is, not where it was at adopt time (noopener tabs adopt with
     // only a hint URL, before the navigation commits).
     const info = this.current?.tabs.find((t) => t.tabId === details.tabId);
-    if (info) info.url = details.url;
+    if (info) info.url = this.listedUrl(details.url);
     this.recordEvent({
       type: 'nav',
       tabId: details.tabId,
-      payload: { url: details.url, transitionType: details.transitionType },
+      payload: { url: this.listedUrl(details.url), transitionType: details.transitionType },
     });
   };
 
@@ -918,7 +919,7 @@ class Orchestrator {
     this.recordEvent({
       type: 'spa-route',
       tabId: details.tabId,
-      payload: { url: details.url, method: 'pushState' },
+      payload: { url: this.listedUrl(details.url), method: 'pushState' },
     });
   };
 
@@ -930,7 +931,7 @@ class Orchestrator {
     this.recordEvent({
       type: 'spa-route',
       tabId: details.tabId,
-      payload: { url: details.url, method: 'replaceState' },
+      payload: { url: this.listedUrl(details.url), method: 'replaceState' },
     });
   };
 
@@ -2107,6 +2108,10 @@ class Orchestrator {
   private isSessionTab(tabId: number): boolean {
     if (!this.current) return false;
     return this.current.tabs.some((t) => t.tabId === tabId);
+  }
+
+  private listedUrl(url: string): string {
+    return stripListedUrl(url, hostMatcher(this.activeSettings().metadataOnlyHosts ?? []));
   }
 
   private activeSettings(): CaptureSettings {

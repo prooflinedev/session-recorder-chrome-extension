@@ -21,7 +21,7 @@ import type {
 import type { TokenEstimate } from '@/lib/messaging';
 import { applyLevel } from './trimmer';
 import type { TrimContext } from './trimmer';
-import { renderManifest, renderReport } from './markdown';
+import { countMetadataOnly, renderManifest, renderReport } from './markdown';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
 import { estimateTokens } from './tokens';
@@ -352,6 +352,7 @@ export async function buildBundle(
     assets: assetsMeta,
     level,
     assetPath,
+    metadataOnlyRequests: countMetadataOnly(events),
     ...(openapi ? { openapi } : {}),
   });
   const manifest = renderManifest({

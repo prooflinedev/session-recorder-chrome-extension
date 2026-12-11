@@ -47,6 +47,15 @@ stacks before they are stored. Screenshots, audio, attached files and other
 arbitrary text may still contain sensitive information. This does not scrub
 recordings or reports saved before the fix.
 
+Metadata-only hosts: hosts listed under Redaction (for example `sso.example.com`
+or `*.stripe.com`) are recorded as metadata only. For their requests and
+WebSockets the extension keeps the URL without query or fragment, method,
+status and timing, and stores no headers, bodies or frames. Every other
+stored URL of a listed host also loses its query and fragment. This applies even
+when redaction is off. It does not cover URL paths, screenshots, video, audio,
+page content or typed values. A WebSocket opened before the recording started
+has no known address, so it is recorded as usual and marked in the report.
+
 ## Third-party transcription (optional, off by default)
 
 If you enter an API key on the options page, recorded audio is streamed or

@@ -3,9 +3,10 @@ import type { CaptureSettings, Session } from '@/lib/session/types';
 import { STORAGE_KEYS, makeDefaultSettings } from '@/lib/session/settings';
 import { PROVIDERS, transcribe, type TranscriptionConfig } from '@/lib/transcription';
 import { deleteSession, listSessions, storageEstimate } from '@/lib/storage';
+import { parseHostPattern } from '@/lib/capture/metadata-only-hosts';
 import { parseLines, silentWavBlob } from './settings-utils';
 
-type RedactionDraft = { headers: string; bodyKeys: string; urlParams: string };
+type RedactionDraft = { headers: string; bodyKeys: string; urlParams: string; hosts: string };
 interface State {
   loaded: boolean;
   busy: boolean;
@@ -36,7 +37,7 @@ function initial(): State {
     saved: {},
     tx: { provider: 'openai', apiKey: '' },
     settings: makeDefaultSettings(),
-    redaction: { headers: '', bodyKeys: '', urlParams: '' },
+    redaction: { headers: '', bodyKeys: '', urlParams: '', hosts: '' },
     storage: { usage: 0, quota: 0 },
     sessions: [],
     testState: { status: 'idle', message: '' },
@@ -55,6 +56,7 @@ export function captureSettingsReducer(s: State, a: Action): State {
           headers: r.headerNames.join('\n'),
           bodyKeys: r.bodyKeyPatterns.join('\n'),
           urlParams: r.urlParamPatterns.join('\n'),
+          hosts: (a.settings.metadataOnlyHosts ?? []).join('\n'),
         },
       };
     }
@@ -184,17 +186,26 @@ export function useCaptureSettings() {
             ...customRedaction.urlParamPatterns,
           ])
             new RegExp(pattern, 'i');
+          const metadataOnlyHosts: string[] = [];
+          for (const line of parseLines(state.redaction.hosts)) {
+            const result = parseHostPattern(line);
+            if ('error' in result) throw new Error(result.error);
+            if (!metadataOnlyHosts.includes(result.pattern))
+              metadataOnlyHosts.push(result.pattern);
+          }
           const next =
             section === 'redaction'
               ? {
                   ...current,
                   redactionEnabled: state.settings.redactionEnabled,
                   customRedaction,
+                  metadataOnlyHosts,
                 }
               : {
                   ...state.settings,
                   redactionEnabled: current.redactionEnabled,
                   customRedaction: current.customRedaction,
+                  metadataOnlyHosts: current.metadataOnlyHosts,
                 };
           await chrome.storage.local.set({ [STORAGE_KEYS.defaultSettings]: next });
           dispatch({ type: 'saved', section });

@@ -1,5 +1,5 @@
 import { applyLevel } from '@/lib/export/trimmer';
-import { formatClock, renderReport } from '@/lib/export/markdown';
+import { countMetadataOnly, formatClock, renderReport } from '@/lib/export/markdown';
 import type { AssetMeta, Session, SessionEvent } from '@/lib/session/types';
 import { runProoflineAi, recordedEvidence } from '@/lib/proofline/ai';
 import type { SharingSettings } from './settings';
@@ -39,6 +39,7 @@ export function summaryEvidence(
       assets: [],
       level: 'L3',
       assetPath: () => undefined,
+      metadataOnlyRequests: countMetadataOnly(events),
     });
   const excerpt = (s: string, limit: number) =>
     s.length <= limit
