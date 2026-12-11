@@ -332,7 +332,9 @@ class Orchestrator {
     broadcast({ kind: 'event/tick', event, counts: session.counts });
 
     // Let the screenshot policy react to the just-recorded event.
+    if (this.current?.status !== 'stopping') {
     this.screenshots.onEvent(event);
+  }
 
     return event;
   }
@@ -602,7 +604,7 @@ class Orchestrator {
 
     session.status = 'stopping';
     this.broadcastState();
-    this.screenshots.reset();
+    this.screenshots.pause();
 
     // Don't trust the in-memory flags: rehydrate() forces micOn/videoOn off
     // after a SW restart while the offscreen document (which survives
@@ -631,6 +633,7 @@ class Orchestrator {
     this.multitab.stop();
     this.unregisterNavListeners();
     this.stopHeartbeat();
+    this.screenshots.reset();
 
     for (const t of session.tabs) {
       await sendToTab(t.tabId, { kind: 'content/setActive', active: false });

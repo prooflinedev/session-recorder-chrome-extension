@@ -25,7 +25,9 @@ export interface ScreenshotDeps {
   storeScreenshot: (
     jpegBase64: string,
   ) => Promise<{ assetId: string; size: number }>;
+  deleteAsset?: (assetId: string) => Promise<void> | void;
 }
+
 
 interface TabEpoch {
   cancelled: boolean;
@@ -191,16 +193,18 @@ export class ScreenshotScheduler {
       epoch.cancelled ||
       (!explicit && (this.paused || autoGen !== this.autoGeneration));
 
-    const prev = this.inFlightByTab.get(tabId);
-    const task = prev
-      ? prev
-          .catch(() => {})
-          .then(() =>
-            this.runCapture(tabId, trigger, explicit, contextText, isStale),
-          )
-      : this.runCapture(tabId, trigger, explicit, contextText, isStale);
+    const prev = explicit ? undefined : this.inFlightByTab.get(tabId);
+  const task = prev
+    ? prev
+        .catch(() => {})
+        .then(() =>
+          this.runCapture(tabId, trigger, explicit, contextText, isStale),
+        )
+    : this.runCapture(tabId, trigger, explicit, contextText, isStale);
 
+  if (!explicit) {
     this.inFlightByTab.set(tabId, task);
+  }
 
     try {
       await task;
