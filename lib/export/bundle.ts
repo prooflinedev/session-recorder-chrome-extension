@@ -25,6 +25,7 @@ import { renderManifest, renderReport } from './markdown';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
 import { estimateTokens } from './tokens';
+import { buildIntegrityManifest } from './integrity';
 
 export interface ExportFile {
   path: string;
@@ -394,6 +395,12 @@ export async function buildBundle(
   for (const [path, bytes] of bytesByPath) {
     files.push({ path, bytes });
   }
+
+  const integrity = await buildIntegrityManifest(files);
+  files.push({
+    path: 'MANIFEST.json',
+    text: `${JSON.stringify(integrity, null, 2)}\n`,
+  });
 
   return files;
 }

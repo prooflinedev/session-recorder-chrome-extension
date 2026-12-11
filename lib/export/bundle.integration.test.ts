@@ -12,6 +12,7 @@ import { makeDefaultSettings } from '@/lib/session/settings';
 import { summaryEvidence } from '@/lib/sharing/summary';
 import { buildBundle, estimateForLevels } from './bundle';
 import { zipFiles } from './zip';
+import { verifyIntegrityManifest } from './integrity';
 import type { RawEvent, SessionEvent, VerbosityLevel } from '@/lib/session/types';
 
 function richSession() {
@@ -106,8 +107,10 @@ describe('export pipeline (integration)', () => {
       const files = await buildBundle({ session, events, assets, level });
       const report = files.find((f) => f.path === 'report.md');
       const sessionJson = files.find((f) => f.path === 'session.json');
+      const integrity = files.find((f) => f.path === 'MANIFEST.json');
       expect(report?.text, `report.md exists at ${level}`).toBeTruthy();
       expect(sessionJson?.text, `session.json exists at ${level}`).toBeTruthy();
+      expect(integrity?.text, `MANIFEST.json exists at ${level}`).toBeTruthy();
 
       const md = report!.text!;
       reportSizes[level] = md.length;
@@ -119,6 +122,8 @@ describe('export pipeline (integration)', () => {
       expect(md, `${level} keeps the error`).toContain('TypeError');
       // session.json must be valid JSON.
       JSON.parse(sessionJson!.text!);
+      const manifest = JSON.parse(integrity!.text!);
+      expect(await verifyIntegrityManifest(manifest, files)).toEqual([]);
 
       // Zip round-trips and contains report.md under the root dir.
       const bytes = await zipFiles(files, `session-${level}`);
