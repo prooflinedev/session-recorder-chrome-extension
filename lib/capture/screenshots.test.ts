@@ -333,4 +333,103 @@ describe('ScreenshotScheduler', () => {
       payload: { trigger: 'error' },
     });
   });
+  it('rolls back stored asset and skips onScreenshotAccepted when capture becomes stale during storage', async () => {
+    const storeDeferred = createDeferred<{ assetId: string; size: number }>();
+    const deleteAsset = vi.fn<NonNullable<ScreenshotDeps['deleteAsset']>>(async () => {});
+    const onScreenshotAccepted = vi.fn<NonNullable<ScreenshotDeps['onScreenshotAccepted']>>();
+    const emit = vi.fn<ScreenshotDeps['emit']>();
+
+    const scheduler = new ScreenshotScheduler({
+      captureScreenshot: vi.fn(async () => ({ data: IMG_BASE64 })),
+      getSettings: () => ({ ...DEFAULT_SETTINGS, screenshotPolicy: 'key-moments' }),
+      emit,
+      storeScreenshot: vi.fn(() => storeDeferred.promise),
+      deleteAsset,
+      onScreenshotAccepted,
+    });
+
+    const capturePromise = scheduler.capture(1, 'manual');
+    await flushPromises();
+
+    // Tab closes while storeScreenshot is still pending
+    scheduler.clearTab(1);
+    storeDeferred.resolve({ assetId: 'ast_stale', size: 2048 });
+    await capturePromise;
+
+    expect(deleteAsset).toHaveBeenCalledWith('ast_stale');
+    expect(onScreenshotAccepted).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('keeps TabEpoch alive for an in-flight manual capture after an automatic capture finishes', async () => {
+    const autoDeferred = createDeferred<{ data: string }>();
+    const manualDeferred = createDeferred<{ data: string }>();
+    const captureScreenshot = vi
+      .fn<ScreenshotDeps['captureScreenshot']>()
+      .mockImplementationOnce(() => autoDeferred.promise)
+      .mockImplementationOnce(() => manualDeferred.promise);
+    const emit = vi.fn<ScreenshotDeps['emit']>();
+
+    const scheduler = new ScreenshotScheduler({
+      captureScreenshot,
+      getSettings: () => ({ ...DEFAULT_SETTINGS, screenshotPolicy: 'key-moments' }),
+      emit,
+      storeScreenshot: vi.fn(async () => ({ assetId: 'ast_1', size: 512 })),
+    });
+
+    const autoPromise = scheduler.capture(1, 'interaction');
+    const manualPromise = scheduler.capture(1, 'manual');
+    await flushPromises();
+
+    // Automatic capture finishes first while manual capture is still in flight
+    autoDeferred.resolve({ data: IMG_BASE64 });
+    await autoPromise;
+    expect(emit).toHaveBeenCalledTimes(1);
+
+    // Closing the tab must still cancel the in-flight manual capture
+    scheduler.clearTab(1);
+    manualDeferred.resolve({ data: IMG_BASE64 });
+    await manualPromise;
+
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves higher-priority error trigger over lower-priority nav trigger while a capture is in flight', async () => {
+    const firstDeferred = createDeferred<{ data: string }>();
+    const captureScreenshot = vi
+      .fn<ScreenshotDeps['captureScreenshot']>()
+      .mockImplementationOnce(() => firstDeferred.promise)
+      .mockResolvedValueOnce({ data: IMG_BASE64 });
+    const emitted: RawEvent[] = [];
+
+    hashMocks.averageHashFromBlob
+      .mockResolvedValueOnce('0000000000000000')
+      .mockResolvedValueOnce('ffffffffffffffff');
+
+    const scheduler = new ScreenshotScheduler({
+      captureScreenshot,
+      getSettings: () => ({ ...DEFAULT_SETTINGS, screenshotPolicy: 'key-moments' }),
+      emit: (ev) => emitted.push(ev),
+      storeScreenshot: vi.fn(async () => ({ assetId: 'ast_1', size: 512 })),
+    });
+
+    const firstCapture = scheduler.capture(1, 'interaction');
+    await flushPromises();
+
+    // Queue an error trigger, then a lower-priority nav trigger while tab 1 is busy
+    scheduler.onEvent(makeEvent('error', 1));
+    scheduler.onEvent(makeEvent('nav', 1));
+
+    firstDeferred.resolve({ data: IMG_BASE64 });
+    await firstCapture;
+
+    await vi.waitFor(() => {
+      expect(emitted).toHaveLength(2);
+    });
+    expect(emitted[1]).toMatchObject({
+      type: 'screenshot',
+      tabId: 1,
+      payload: { trigger: 'error' },
+    });
+  });
 });
