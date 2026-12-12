@@ -53,6 +53,7 @@ import {
   appendEvents,
   createSession,
   deleteSession,
+  deleteAsset,
   EventWriter,
   getAsset,
   getAssetsMeta,
@@ -239,6 +240,10 @@ class Orchestrator {
       getSettings: () => this.activeSettings(),
       emit: (raw) => this.recordEvent(raw),
       storeScreenshot: this.storeScreenshot,
+      deleteAsset: this.deleteScreenshotAsset,
+      onScreenshotAccepted: (size) => {
+        if (this.current) this.current.assetBytes += size;
+      },
     });
 
     this.multitab = new MultiTabTracker({
@@ -332,7 +337,9 @@ class Orchestrator {
     broadcast({ kind: 'event/tick', event, counts: session.counts });
 
     // Let the screenshot policy react to the just-recorded event.
+    if (this.current?.status !== 'stopping') {
     this.screenshots.onEvent(event);
+  }
 
     return event;
   }
@@ -602,6 +609,7 @@ class Orchestrator {
 
     session.status = 'stopping';
     this.broadcastState();
+    this.screenshots.pause();
 
     // Don't trust the in-memory flags: rehydrate() forces micOn/videoOn off
     // after a SW restart while the offscreen document (which survives
@@ -630,6 +638,7 @@ class Orchestrator {
     this.multitab.stop();
     this.unregisterNavListeners();
     this.stopHeartbeat();
+    this.screenshots.reset();
 
     for (const t of session.tabs) {
       await sendToTab(t.tabId, { kind: 'content/setActive', active: false });
@@ -683,6 +692,7 @@ class Orchestrator {
     const session = this.current;
     if (!session) return { ok: false };
     this.paused = true;
+    this.screenshots.pause();
     await this.setPointing(false);
     session.status = 'paused';
     // The offscreen doc may still be recording even when the flags are off
@@ -701,6 +711,7 @@ class Orchestrator {
     const session = this.current;
     if (!session) return { ok: false };
     this.paused = false;
+    this.screenshots.resume();
     session.status = 'recording';
     if (this.micOn) void this.sendToOffscreen({ kind: 'audio/resume' });
     if (this.videoOn) await this.resumeVideo();
@@ -807,6 +818,7 @@ class Orchestrator {
 
     info.attached = false;
     info.detachedAt = Date.now();
+    this.screenshots.clearTab(tabId);
     this.recordEvent({
       type: 'tab-closed',
       tabId,
@@ -1963,8 +1975,14 @@ class Orchestrator {
   ): Promise<{ assetId: string; size: number }> => {
     const bytes = base64ToBytes(jpegBase64);
     const blob = new Blob([bytes], { type: 'image/jpeg' });
-    const asset = await this.putAssetBlob('screenshot', blob, 'image/jpeg');
+    const asset = await this.putAssetBlob('screenshot', blob, 'image/jpeg', false);
     return { assetId: asset.id, size: asset.size };
+  };
+
+  private readonly deleteScreenshotAsset = async (
+    assetId: string,
+  ): Promise<void> => {
+    await deleteAsset(assetId);
   };
 
   private readonly storeBodyAsset = async (
@@ -1984,6 +2002,7 @@ class Orchestrator {
     kind: AssetKind,
     blob: Blob,
     mime?: string,
+    countBytes = true,
   ): Promise<Asset> {
     const asset: Asset = {
       id: newId('ast'),
@@ -1994,7 +2013,7 @@ class Orchestrator {
       blob,
     };
     await putAsset(asset);
-    if (this.current) this.current.assetBytes += asset.size;
+    if (countBytes && this.current) this.current.assetBytes += asset.size;
     return asset;
   }
 
