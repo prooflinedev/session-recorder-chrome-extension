@@ -67,7 +67,7 @@ When the recording captured network traffic, the ZIP also contains `network.har`
 
 ## Privacy
 
-Recordings stay in Chrome's local storage by default. Redaction masks common credentials and sensitive fields during capture, but it cannot remove every secret from screenshots, audio, files or arbitrary text.
+Recordings stay in Chrome's local storage by default. Redaction masks common credentials during capture. Values typed into secret and personal fields (passwords, tokens, email, phone, username, name, address) are recorded as redacted, and those fields and elements marked `data-sr-redact` are blurred in screenshots. It cannot remove every secret from screenshots, audio, files or arbitrary text.
 
 Transcription and AI send the relevant audio or text to the service you select. Publishing uploads the report and its included attachments. A private report link does not make the text of a public GitHub issue private. Deleting a local recording does not delete a published report.
 

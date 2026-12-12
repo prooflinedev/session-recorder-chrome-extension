@@ -14,6 +14,13 @@ import type {
   SessionEvent,
 } from '@/lib/session/types';
 import { averageHashFromBlob, hammingHex } from '@/lib/util/hash';
+import {
+  blurCellPx,
+  paintMasks,
+  scaleMaskRects,
+  type MaskPaintTarget,
+  type MaskSnapshot,
+} from '@/lib/capture/screenshot-mask';
 
 export interface ScreenshotDeps {
   captureScreenshot: (
@@ -25,6 +32,11 @@ export interface ScreenshotDeps {
   storeScreenshot: (
     jpegBase64: string,
   ) => Promise<{ assetId: string; size: number }>;
+  /**
+   * Regions to blur, read from the page just before capture. Called only
+   * while redaction is enabled; `null` means the page could not say.
+   */
+  getMaskRegions?: (tabId: number) => Promise<MaskSnapshot | null>;
 }
 
 /** Per-tab debounce window for the `every-interaction` policy. */
@@ -70,7 +82,7 @@ function base64ToBlob(base64: string, mime: string): Blob {
 }
 
 /** Encode a Blob's bytes as a raw (non-prefixed) base64 string. */
-async function blobToBase64(blob: Blob): Promise<string> {
+export async function blobToBase64(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = '';
   const chunk = 0x8000; // avoid arg-count limits on String.fromCharCode
@@ -148,6 +160,12 @@ export class ScreenshotScheduler {
   ): Promise<void> {
     try {
       const settings = this.deps.getSettings();
+      // Ask the page where its secrets are immediately before the capture, so
+      // the boxes match what the screenshot shows.
+      const masks =
+        settings.redactionEnabled && this.deps.getMaskRegions
+          ? await this.deps.getMaskRegions(tabId).catch(() => null)
+          : null;
       const { data } = await this.deps.captureScreenshot(
         tabId,
         settings.screenshotQuality,
@@ -159,8 +177,8 @@ export class ScreenshotScheduler {
       const srcH = bitmap.height;
 
       // Downscale retina/oversized shots before storing: they dominate the
-      // exported session size. Anything within MAX_SHOT_DIM is kept verbatim to
-      // avoid a needless (and lossy) re-encode.
+      // exported session size. A shot within MAX_SHOT_DIM with nothing to mask
+      // is kept verbatim to avoid a needless (and lossy) re-encode.
       let storeBase64 = data;
       let storeBlob = originalBlob;
       let width = srcW;
@@ -170,16 +188,30 @@ export class ScreenshotScheduler {
         const scale = MAX_SHOT_DIM / longest;
         width = Math.max(1, Math.round(srcW * scale));
         height = Math.max(1, Math.round(srcH * scale));
+      }
+      const maskRects = scaleMaskRects(masks, width, height);
+      if (width !== srcW || height !== srcH || maskRects.length > 0) {
         const canvas = new OffscreenCanvas(width, height);
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(bitmap, 0, 0, width, height);
+          // Blur before hashing and storing: the original text never leaves memory.
+          paintMasks(
+            ctx as unknown as MaskPaintTarget,
+            maskRects,
+            blurCellPx(masks, width),
+          );
           const quality = Math.min(1, Math.max(0, settings.screenshotQuality / 100));
           storeBlob = await canvas.convertToBlob({
             type: 'image/jpeg',
             quality,
           });
           storeBase64 = await blobToBase64(storeBlob);
+        } else if (maskRects.length > 0) {
+          // Can't blur without a 2D context: drop the shot rather than store
+          // the fields unblurred.
+          bitmap.close();
+          return;
         } else {
           // No 2D context: fall back to the original, undownscaled dimensions.
           width = srcW;

@@ -21,6 +21,7 @@ import type {
   VerbosityLevel,
 } from './session/types';
 import type { TranscriptionConfig } from './transcription/provider';
+import type { MaskSnapshot } from './capture/screenshot-mask';
 
 /** Transcription config handed to the offscreen doc for live streaming. */
 export type StreamTranscriptionConfig = TranscriptionConfig;
@@ -247,6 +248,77 @@ export function onContentMessage(
     if (msg && (msg as Record<string, unknown>)[CONTENT_MARKER]) {
       cb(msg as ContentMessage);
     }
+  };
+  chrome.runtime.onMessage.addListener(listener);
+  return () => chrome.runtime.onMessage.removeListener(listener);
+}
+
+// ----------------------------------------------------------------------------
+// Content requests (background -> a tab's top-frame content script, with reply)
+// ----------------------------------------------------------------------------
+
+/** Background questions a content script answers synchronously. */
+export type ContentRequest =
+  /** Viewport regions to blur in the next screenshot. */
+  { kind: 'content/maskRegions' };
+
+export interface ContentResponseFor {
+  'content/maskRegions': MaskSnapshot;
+}
+
+const CONTENT_REQUEST_MARKER = '__sr_content_request__';
+
+/** Default wait for a content-script reply before giving up. */
+const CONTENT_REQUEST_TIMEOUT_MS = 300;
+
+/**
+ * Ask the tab's top-frame content script a question. Resolves `null` when no
+ * script answers (none injected, restricted page) or it is slower than
+ * `timeoutMs`; never rejects.
+ */
+export async function requestFromTab<K extends ContentRequest['kind']>(
+  tabId: number,
+  msg: Extract<ContentRequest, { kind: K }>,
+  timeoutMs = CONTENT_REQUEST_TIMEOUT_MS,
+): Promise<ContentResponseFor[K] | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+  });
+  const reply = chrome.tabs
+    .sendMessage(tabId, { ...msg, [CONTENT_REQUEST_MARKER]: true }, { frameId: 0 })
+    .then((r) => (r ?? null) as ContentResponseFor[K] | null)
+    .catch(() => null);
+  try {
+    return await Promise.race([reply, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Answer content requests (content-script side). The handler returns the reply
+ * synchronously, or `undefined` for a request it does not handle.
+ */
+export function onContentRequest(
+  handler: (
+    msg: ContentRequest,
+  ) => ContentResponseFor[ContentRequest['kind']] | undefined,
+): () => void {
+  const listener = (
+    msg: unknown,
+    _sender: chrome.runtime.MessageSender,
+    sendResponse: (response: unknown) => void,
+  ): boolean => {
+    if (msg && (msg as Record<string, unknown>)[CONTENT_REQUEST_MARKER]) {
+      try {
+        const reply = handler(msg as ContentRequest);
+        if (reply !== undefined) sendResponse(reply);
+      } catch {
+        /* never throw into the messaging layer */
+      }
+    }
+    return false;
   };
   chrome.runtime.onMessage.addListener(listener);
   return () => chrome.runtime.onMessage.removeListener(listener);

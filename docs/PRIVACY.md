@@ -43,9 +43,43 @@ masks authorization headers, token-like JSON/form fields, sensitive URL
 parameters, and password inputs. You can add rules or disable redaction per
 session on the options page. The same URL parameter rules apply to web and
 WebSocket URLs in console messages, browser logs, arguments, sources and exception
-stacks before they are stored. Screenshots, audio, attached files and other
-arbitrary text may still contain sensitive information. This does not scrub
-recordings or reports saved before the fix.
+stacks before they are stored.
+
+Two kinds of form field are treated as private:
+
+- password fields and other fields that look secret (token, card, PIN, API key
+  and similar names or labels);
+- fields that look like personal data: `type="email"` and `type="tel"`, personal
+  `autocomplete` values (`username`, `email`, `name`, `given-name`,
+  `family-name`, `tel`, `street-address`, `postal-code`, `bday` and similar),
+  and names or labels such as email, phone, username, login, first or last
+  name, address, street, city, ZIP or postal code and date of birth.
+
+What you type into a private field is recorded as `«redacted»` in `input`
+events, never shown as an element's text in click, key or hover events, and
+text selected inside it is not recorded.
+
+While redaction is on, screenshots also blur private fields and any element
+marked `data-sr-redact` before the image is stored.
+
+The blur is coarse (about 20 CSS pixels), so text inside these areas can't be
+read, but the layout stays visible: you can still see where a field is and
+roughly how long its value is. If that is too much for your page, wrap the area
+in `data-sr-redact` on a larger element.
+
+This covers form fields and marked elements on the top-level page only.
+Personal data written in ordinary page text (a name in a heading, an email in a
+table) is not detected, and neither is content inside iframes or fields whose
+names and labels don't look secret or personal. Mark those with
+`data-sr-redact`. Audio, attached
+files and other arbitrary text may still contain sensitive information. This
+does not scrub recordings or reports saved before the fix.
+
+Sites can mark any area as private by adding `data-sr-redact` to its element,
+for example `<div data-sr-redact>…</div>`. The area is blurred in
+screenshots and text selected inside it is not recorded. Typed values in
+fields that are inside such an area but don't look private are still recorded
+in `input` events.
 
 ## Third-party transcription (optional, off by default)
 

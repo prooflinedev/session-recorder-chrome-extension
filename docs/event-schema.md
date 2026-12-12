@@ -75,7 +75,7 @@ annotation closes.
 | ----------- | ------------------- | ------- |
 | `descriptor`| `ElementDescriptor` | The field. |
 | `value`     | `string`            | The recorded value, or the redaction marker when `redacted` is true. |
-| `redacted`  | `boolean`           | True for sensitive fields, such as passwords or tokens, per `isSensitiveInput`. When true, `value` holds the marker, never the real input. |
+| `redacted`  | `boolean`           | True for private fields per `isPrivateInput`: secrets such as passwords or tokens, and personal data such as email, phone, username, name, address or birthday. When true, `value` holds the marker, never the real input. |
 | `inputType` | `string` (optional) | The `<input type=…>`, for example `password` or `email`. |
 
 ### `scroll`
@@ -107,9 +107,10 @@ shortcut chord.
 content script debounces `selectionchange` (~500ms) so a drag-selection emits a
 single event once it settles. When a previously captured selection becomes
 empty, exactly one `cleared: true` event follows (deselecting when nothing was
-captured emits nothing). Selections inside sensitive fields (`isSensitiveInput`,
-for example password inputs) or any `[data-sr-redact]` region are never
-captured. The trimmer keeps selections through L2, drops `cleared` events at
+captured emits nothing). Selections inside private fields (`isPrivateInput`,
+for example password or email inputs) or any `[data-sr-redact]` region are never
+captured. While redaction is on, the same fields and regions are also blurred in
+`screenshot` images and annotation screenshots. The trimmer keeps selections through L2, drops `cleared` events at
 L1+, and drops all `text-select` events at L3.
 
 | Field       | Type                          | Meaning |
