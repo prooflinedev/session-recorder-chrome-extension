@@ -241,6 +241,9 @@ class Orchestrator {
       emit: (raw) => this.recordEvent(raw),
       storeScreenshot: this.storeScreenshot,
       deleteAsset: this.deleteScreenshotAsset,
+      onScreenshotAccepted: (size) => {
+        if (this.current) this.current.assetBytes += size;
+      },
     });
 
     this.multitab = new MultiTabTracker({
@@ -1972,18 +1975,14 @@ class Orchestrator {
   ): Promise<{ assetId: string; size: number }> => {
     const bytes = base64ToBytes(jpegBase64);
     const blob = new Blob([bytes], { type: 'image/jpeg' });
-    const asset = await this.putAssetBlob('screenshot', blob, 'image/jpeg');
+    const asset = await this.putAssetBlob('screenshot', blob, 'image/jpeg', false);
     return { assetId: asset.id, size: asset.size };
   };
 
   private readonly deleteScreenshotAsset = async (
     assetId: string,
-    size: number,
   ): Promise<void> => {
     await deleteAsset(assetId);
-    if (this.current) {
-      this.current.assetBytes = Math.max(0, this.current.assetBytes - size);
-    }
   };
 
   private readonly storeBodyAsset = async (
@@ -2003,6 +2002,7 @@ class Orchestrator {
     kind: AssetKind,
     blob: Blob,
     mime?: string,
+    countBytes = true,
   ): Promise<Asset> {
     const asset: Asset = {
       id: newId('ast'),

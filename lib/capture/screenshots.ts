@@ -25,7 +25,8 @@ export interface ScreenshotDeps {
   storeScreenshot: (
     jpegBase64: string,
   ) => Promise<{ assetId: string; size: number }>;
-  deleteAsset?: (assetId: string, size: number) => Promise<void> | void;
+  deleteAsset?: (assetId: string) => Promise<void> | void;
+  onScreenshotAccepted?: (size: number) => void;
 }
 
 
@@ -385,10 +386,11 @@ export class ScreenshotScheduler {
 
       const { assetId, size } = await this.deps.storeScreenshot(storeBase64);
       if (isStale()) {
-        await this.deps.deleteAsset?.(assetId, size);
+        await this.deps.deleteAsset?.(assetId);
         return;
       
       };
+      this.deps.onScreenshotAccepted?.(size);
 
       this.deps.emit({
         type: 'screenshot',
