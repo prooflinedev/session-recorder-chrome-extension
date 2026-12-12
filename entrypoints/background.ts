@@ -2013,7 +2013,7 @@ class Orchestrator {
       blob,
     };
     await putAsset(asset);
-    if (this.current) this.current.assetBytes += asset.size;
+    if (countBytes && this.current) this.current.assetBytes += asset.size;
     return asset;
   }
 
