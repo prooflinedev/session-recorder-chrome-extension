@@ -25,12 +25,13 @@ export interface ScreenshotDeps {
   storeScreenshot: (
     jpegBase64: string,
   ) => Promise<{ assetId: string; size: number }>;
-  deleteAsset?: (assetId: string) => Promise<void> | void;
+  deleteAsset?: (assetId: string, size: number) => Promise<void> | void;
 }
 
 
 interface TabEpoch {
   cancelled: boolean;
+  activeCaptures: number;
 }
 
 /** Per-tab debounce window for the `every-interaction` policy. */
@@ -65,6 +66,12 @@ function triggerForEvent(type: SessionEvent['type']): ScreenshotTrigger {
   return 'interaction';
 }
 
+function triggerPriority(trigger: ScreenshotTrigger): number {
+  if (trigger === 'error') return 3;
+  if (trigger === 'nav') return 2;
+  return 1;
+}
+
 /** Decode a raw (non-prefixed) base64 string into a typed Blob. */
 function base64ToBlob(base64: string, mime: string): Blob {
   const binary = atob(base64);
@@ -84,7 +91,9 @@ async function blobToBase64(blob: Blob): Promise<string> {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(binary);
+  
 }
+
 
 export class ScreenshotScheduler {
   private readonly deps: ScreenshotDeps;
@@ -184,9 +193,10 @@ export class ScreenshotScheduler {
     const autoGen = this.autoGeneration;
     let epoch = this.tabEpochs.get(tabId);
     if (!epoch) {
-      epoch = { cancelled: false };
+      epoch = { cancelled: false, activeCaptures: 0 };
       this.tabEpochs.set(tabId, epoch);
     }
+    epoch.activeCaptures += 1;
 
     const isStale = (): boolean =>
       gen !== this.generation ||
@@ -220,9 +230,11 @@ export class ScreenshotScheduler {
         ) {
           this.pendingAutoByTab.delete(tabId);
           this.enqueueAutoCapture(tabId, pendingTrigger);
-        } else if (this.tabEpochs.get(tabId) === epoch) {
-          this.tabEpochs.delete(tabId);
         }
+      }
+      epoch.activeCaptures = Math.max(0, epoch.activeCaptures - 1);
+      if (epoch.activeCaptures === 0 && this.tabEpochs.get(tabId) === epoch) {
+        this.tabEpochs.delete(tabId);
       }
     }
   }
@@ -281,7 +293,10 @@ export class ScreenshotScheduler {
   private enqueueAutoCapture(tabId: number, trigger: ScreenshotTrigger): void {
     if (this.paused) return;
     if (this.inFlightByTab.has(tabId)) {
-      this.pendingAutoByTab.set(tabId, trigger);
+      const existing = this.pendingAutoByTab.get(tabId);
+      if (!existing || triggerPriority(trigger) >= triggerPriority(existing)) {
+        this.pendingAutoByTab.set(tabId, trigger);
+      }
       return;
     }
     void this.capture(tabId, trigger);
@@ -368,8 +383,12 @@ export class ScreenshotScheduler {
         return; // near-duplicate — drop without storing or emitting
       }
 
-      const { assetId } = await this.deps.storeScreenshot(storeBase64);
-      if (isStale()) return;
+      const { assetId, size } = await this.deps.storeScreenshot(storeBase64);
+      if (isStale()) {
+        await this.deps.deleteAsset?.(assetId, size);
+        return;
+      
+      };
 
       this.deps.emit({
         type: 'screenshot',

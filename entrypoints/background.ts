@@ -53,6 +53,7 @@ import {
   appendEvents,
   createSession,
   deleteSession,
+  deleteAsset,
   EventWriter,
   getAsset,
   getAssetsMeta,
@@ -239,6 +240,7 @@ class Orchestrator {
       getSettings: () => this.activeSettings(),
       emit: (raw) => this.recordEvent(raw),
       storeScreenshot: this.storeScreenshot,
+      deleteAsset: this.deleteScreenshotAsset,
     });
 
     this.multitab = new MultiTabTracker({
@@ -813,6 +815,7 @@ class Orchestrator {
 
     info.attached = false;
     info.detachedAt = Date.now();
+    this.screenshots.clearTab(tabId);
     this.recordEvent({
       type: 'tab-closed',
       tabId,
@@ -1971,6 +1974,16 @@ class Orchestrator {
     const blob = new Blob([bytes], { type: 'image/jpeg' });
     const asset = await this.putAssetBlob('screenshot', blob, 'image/jpeg');
     return { assetId: asset.id, size: asset.size };
+  };
+
+  private readonly deleteScreenshotAsset = async (
+    assetId: string,
+    size: number,
+  ): Promise<void> => {
+    await deleteAsset(assetId);
+    if (this.current) {
+      this.current.assetBytes = Math.max(0, this.current.assetBytes - size);
+    }
   };
 
   private readonly storeBodyAsset = async (
