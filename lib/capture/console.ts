@@ -66,16 +66,21 @@ export class ConsoleCapturer {
   }
 
   /** Route a `Runtime.*` / `Log.*` CDP event. Unknown methods are ignored. */
-  handle(tabId: number, method: string, params: Record<string, unknown>): void {
+  handle(
+    tabId: number,
+    method: string,
+    params: Record<string, unknown>,
+    sessionId?: string,
+  ): void {
     switch (method) {
       case 'Runtime.consoleAPICalled':
-        this.onConsoleApiCalled(tabId, params);
+        this.onConsoleApiCalled(tabId, params, sessionId);
         break;
       case 'Runtime.exceptionThrown':
         this.onExceptionThrown(tabId, params);
         break;
       case 'Log.entryAdded':
-        this.onLogEntryAdded(tabId, params);
+        this.onLogEntryAdded(tabId, params, sessionId);
         break;
       default:
         break;
@@ -98,6 +103,7 @@ export class ConsoleCapturer {
   private onConsoleApiCalled(
     tabId: number,
     params: Record<string, unknown>,
+    sessionId?: string,
   ): void {
     const level = mapConsoleType(params['type']);
     const args = Array.isArray(params['args'])
@@ -111,7 +117,7 @@ export class ConsoleCapturer {
     if (argStrings.length > 0) payload.args = argStrings;
     if (source !== undefined) payload.source = source;
 
-    this.pushConsole(tabId, payload);
+    this.pushConsole(tabId, payload, sessionId);
   }
 
   // --------------------------------------------------------------------------
@@ -162,6 +168,7 @@ export class ConsoleCapturer {
   private onLogEntryAdded(
     tabId: number,
     params: Record<string, unknown>,
+    sessionId?: string,
   ): void {
     const entry = (params['entry'] as Record<string, unknown> | undefined) ?? {};
     const level = typeof entry['level'] === 'string' ? (entry['level'] as string) : '';
@@ -195,16 +202,20 @@ export class ConsoleCapturer {
     const payload: ConsolePayload = { level: mapLogLevel(level), text };
     if (args.length > 0) payload.args = args;
     if (source !== undefined) payload.source = source;
-    this.pushConsole(tabId, payload);
+    this.pushConsole(tabId, payload, sessionId);
   }
 
   // --------------------------------------------------------------------------
   // Coalescing
   // --------------------------------------------------------------------------
 
-  /** Buffer a console event, coalescing consecutive duplicates. */
-  private pushConsole(tabId: number, payload: ConsolePayload): void {
-    const key = `${payload.level}\u0000${payload.text}`;
+  /** Buffer a console event, coalescing consecutive duplicates within one CDP target. */
+  private pushConsole(
+    tabId: number,
+    payload: ConsolePayload,
+    sessionId?: string,
+  ): void {
+    const key = `${tabId}\u0000${sessionId ?? ''}\u0000${payload.level}\u0000${payload.text}`;
 
     if (this.pending && this.pending.key === key) {
       // Duplicate within the quiet window: bump repeat, extend the window.

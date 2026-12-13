@@ -29,6 +29,7 @@ export interface NetworkDeps {
     tabId: number,
     method: string,
     params?: object,
+    sessionId?: string,
   ) => Promise<Record<string, unknown>>;
   getSettings: () => CaptureSettings;
   /** The background `recordEvent` funnel. */
@@ -45,9 +46,14 @@ export interface NetworkDeps {
 
 /** In-flight accumulation for a single request or WebSocket. */
 interface PartialRequest {
+  /** Composite map key; requestId remains the raw CDP value in emitted payloads. */
+  key: string;
   requestId: string;
-  /** Tab that owns this request; needed to emit still-open sockets on flush. */
-  tabId?: number;
+  /** Root tab and flattened session that own this request. */
+  tabId: number;
+  sessionId?: string;
+  /** Identity used to suppress queued emissions after this target is cleared. */
+  targetToken: object;
   method?: string;
   url?: string;
   reqHeaders: Record<string, string>;
@@ -103,47 +109,53 @@ const WS_FRAME_CAP = 100;
 export class NetworkCapturer {
   private readonly pending = new Map<string, PartialRequest>();
   private readonly httpChains = new Map<string, HttpChain>();
-  /** Last in-flight emit per requestId, so redirect hops sharing one id emit in order. */
+  /** Last in-flight emit per target/request, so redirect hops sharing one id emit in order. */
   private readonly emitQueue = new Map<string, Promise<void>>();
+  private readonly targetTokens = new Map<string, object>();
   /** Bumped on reset so deferred emits from a previous recording are dropped. */
   private generation = 0;
 
   constructor(private readonly deps: NetworkDeps) {}
 
   /** Route a `Network.*` CDP event. Never throws. */
-  handle(tabId: number, method: string, params: Record<string, unknown>): void {
+  handle(
+    tabId: number,
+    method: string,
+    params: Record<string, unknown>,
+    sessionId?: string,
+  ): void {
     try {
       switch (method) {
         case 'Network.requestWillBeSent':
-          this.onRequestWillBeSent(tabId, params);
+          this.onRequestWillBeSent(tabId, params, sessionId);
           break;
         case 'Network.requestWillBeSentExtraInfo':
-          this.onRequestExtraInfo(params);
+          this.onRequestExtraInfo(tabId, params, sessionId);
           break;
         case 'Network.responseReceived':
-          this.onResponseReceived(params);
+          this.onResponseReceived(tabId, params, sessionId);
           break;
         case 'Network.responseReceivedExtraInfo':
-          this.onResponseExtraInfo(params);
+          this.onResponseExtraInfo(tabId, params, sessionId);
           break;
         case 'Network.loadingFinished':
           // Async: fetch the body NOW before CDP evicts it.
-          void this.onLoadingFinished(tabId, params);
+          void this.onLoadingFinished(tabId, params, sessionId);
           break;
         case 'Network.loadingFailed':
-          this.onLoadingFailed(tabId, params);
+          this.onLoadingFailed(tabId, params, sessionId);
           break;
         case 'Network.webSocketCreated':
-          this.onWebSocketCreated(tabId, params);
+          this.onWebSocketCreated(tabId, params, sessionId);
           break;
         case 'Network.webSocketFrameSent':
-          this.onWebSocketFrame(tabId, 'sent', params);
+          this.onWebSocketFrame(tabId, 'sent', params, sessionId);
           break;
         case 'Network.webSocketFrameReceived':
-          this.onWebSocketFrame(tabId, 'recv', params);
+          this.onWebSocketFrame(tabId, 'recv', params, sessionId);
           break;
         case 'Network.webSocketClosed':
-          this.onWebSocketClosed(tabId, params);
+          this.onWebSocketClosed(tabId, params, sessionId);
           break;
         default:
           break;
@@ -158,7 +170,33 @@ export class NetworkCapturer {
     this.pending.clear();
     this.httpChains.clear();
     this.emitQueue.clear();
+    this.targetTokens.clear();
     this.generation++;
+  }
+
+  /**
+   * Drop one child target, or every target belonging to a root tab. Open sockets
+   * are emitted first; token identity prevents all other late async emissions.
+   */
+  clearTarget(tabId: number, sessionId?: string): void {
+    const prefix = targetPrefix(tabId, sessionId);
+    const matches = (key: string) => key.startsWith(prefix);
+    for (const [key, p] of Array.from(this.pending.entries())) {
+      if (!matches(key)) continue;
+      this.pending.delete(key);
+      if (p.websocket === true) this.emitRequest(p.tabId, p, {});
+    }
+    for (const key of this.httpChains.keys()) {
+      if (matches(key)) this.httpChains.delete(key);
+    }
+    for (const key of this.emitQueue.keys()) {
+      if (matches(key)) this.emitQueue.delete(key);
+    }
+    for (const key of this.targetTokens.keys()) {
+      if (key === tabSessionKey(tabId, sessionId) || (sessionId === undefined && key.startsWith(`${tabId}\u0000`))) {
+        this.targetTokens.delete(key);
+      }
+    }
   }
 
   /**
@@ -170,10 +208,10 @@ export class NetworkCapturer {
    * `pending`, so a later `webSocketClosed` will not double-emit it.
    */
   flushOpen(): void {
-    for (const [requestId, p] of Array.from(this.pending.entries())) {
+    for (const [key, p] of Array.from(this.pending.entries())) {
       if (p.websocket !== true) continue;
-      this.pending.delete(requestId);
-      this.emitRequest(p.tabId ?? -1, p, {});
+      this.pending.delete(key);
+      this.emitRequest(p.tabId, p, {});
     }
   }
 
@@ -181,25 +219,30 @@ export class NetworkCapturer {
   // Request lifecycle
   // --------------------------------------------------------------------------
 
-  private onRequestWillBeSent(tabId: number, params: Record<string, unknown>): void {
+  private onRequestWillBeSent(
+    tabId: number,
+    params: Record<string, unknown>,
+    sessionId?: string,
+  ): void {
     const requestId = asString(params.requestId);
     if (!requestId) return;
+    const key = requestKey(tabId, sessionId, requestId);
 
     // Chrome reuses the requestId for each hop of a redirect and reports the previous
     // hop's response here, so close that hop out before recording the next one.
     const redirect = asRecord(params.redirectResponse);
-    const prev = this.pending.get(requestId);
+    const prev = this.pending.get(key);
     if (redirect && prev) {
       applyResponse(prev, redirect);
       if (prev.timing && prev.startMonotonic !== undefined && typeof params.timestamp === 'number') {
         prev.timing.durationMs = Math.max(0, Math.round((params.timestamp - prev.startMonotonic) * 1000));
       }
-      this.pending.delete(requestId);
+      this.pending.delete(key);
       prev.hasExtraInfo = params.redirectHasExtraInfo === true;
       prev.completed = { tabId, extra: {} };
     }
 
-    const p = this.ensureHttp(requestId);
+    const p = this.ensureHttp(key, requestId, tabId, sessionId);
 
     const request = asRecord(params.request);
     if (request) {
@@ -225,49 +268,66 @@ export class NetworkCapturer {
         : Date.now();
     if (typeof params.timestamp === 'number') p.startMonotonic = params.timestamp;
     p.timing = { startedAt: Math.round(wallTime) };
-    this.drainHttp(requestId);
+    this.drainHttp(key);
   }
 
-  private onRequestExtraInfo(params: Record<string, unknown>): void {
+  private onRequestExtraInfo(
+    tabId: number,
+    params: Record<string, unknown>,
+    sessionId?: string,
+  ): void {
     const requestId = asString(params.requestId);
     if (!requestId) return;
-    this.httpChain(requestId).requests.push({ headers: params.headers });
-    this.drainHttp(requestId);
+    const key = requestKey(tabId, sessionId, requestId);
+    this.httpChain(key).requests.push({ headers: params.headers });
+    this.drainHttp(key);
   }
 
-  private onResponseReceived(params: Record<string, unknown>): void {
+  private onResponseReceived(
+    tabId: number,
+    params: Record<string, unknown>,
+    sessionId?: string,
+  ): void {
     const requestId = asString(params.requestId);
     if (!requestId) return;
-    const p = this.ensureHttp(requestId);
+    const key = requestKey(tabId, sessionId, requestId);
+    const p = this.ensureHttp(key, requestId, tabId, sessionId);
     p.hasExtraInfo = params.hasExtraInfo === true;
 
     const response = asRecord(params.response);
     if (response) applyResponse(p, response);
     const type = asString(params.type);
     if (type) p.resourceType = type;
-    this.drainHttp(requestId);
+    this.drainHttp(key);
   }
 
-  private onResponseExtraInfo(params: Record<string, unknown>): void {
+  private onResponseExtraInfo(
+    tabId: number,
+    params: Record<string, unknown>,
+    sessionId?: string,
+  ): void {
     const requestId = asString(params.requestId);
     if (!requestId) return;
-    this.httpChain(requestId).responses.push({
+    const key = requestKey(tabId, sessionId, requestId);
+    this.httpChain(key).responses.push({
       headers: params.headers,
       statusCode: params.statusCode,
     });
-    this.drainHttp(requestId);
+    this.drainHttp(key);
   }
 
   private async onLoadingFinished(
     tabId: number,
     params: Record<string, unknown>,
+    sessionId?: string,
   ): Promise<void> {
     try {
       const requestId = asString(params.requestId);
       if (!requestId) return;
-      const p = this.pending.get(requestId);
+      const key = requestKey(tabId, sessionId, requestId);
+      const p = this.pending.get(key);
       if (!p) return;
-      this.pending.delete(requestId);
+      this.pending.delete(key);
 
       if (
         p.timing &&
@@ -283,12 +343,12 @@ export class NetworkCapturer {
       const settings = this.deps.getSettings();
       let responseBody: NetBody;
       try {
-        const res = await this.deps.send(tabId, 'Network.getResponseBody', {
-          requestId,
-        });
+        const res = sessionId === undefined
+          ? await this.deps.send(tabId, 'Network.getResponseBody', { requestId })
+          : await this.deps.send(tabId, 'Network.getResponseBody', { requestId }, sessionId);
         // Reset can happen during the fetch. Do not persist an old body into
         // the new recording before completeHttp gets a chance to drop it.
-        if (!this.httpChains.get(requestId)?.hops.includes(p)) return;
+        if (!this.httpChains.get(key)?.hops.includes(p)) return;
         const rawText = asString(res.body) ?? '';
         const base64 = res.base64Encoded === true;
         responseBody = await this.buildResponseBody(
@@ -313,28 +373,35 @@ export class NetworkCapturer {
   private onLoadingFailed(
     tabId: number,
     params: Record<string, unknown>,
+    sessionId?: string,
   ): void {
     const requestId = asString(params.requestId);
     if (!requestId) return;
-    const p = this.pending.get(requestId);
+    const key = requestKey(tabId, sessionId, requestId);
+    const p = this.pending.get(key);
     if (!p) return;
-    this.pending.delete(requestId);
+    this.pending.delete(key);
     const failureReason = asString(params.errorText);
     this.completeHttp(tabId, p, { failed: true, failureReason });
   }
 
-  private httpChain(requestId: string): HttpChain {
-    let chain = this.httpChains.get(requestId);
+  private httpChain(key: string): HttpChain {
+    let chain = this.httpChains.get(key);
     if (!chain) {
       chain = { hops: [], requests: [], responses: [] };
-      this.httpChains.set(requestId, chain);
+      this.httpChains.set(key, chain);
     }
     return chain;
   }
 
-  private ensureHttp(requestId: string): PartialRequest {
-    const p = this.ensure(requestId);
-    const chain = this.httpChain(requestId);
+  private ensureHttp(
+    key: string,
+    requestId: string,
+    tabId: number,
+    sessionId?: string,
+  ): PartialRequest {
+    const p = this.ensure(key, requestId, tabId, sessionId);
+    const chain = this.httpChain(key);
     if (!chain.hops.includes(p)) chain.hops.push(p);
     return p;
   }
@@ -345,13 +412,13 @@ export class NetworkCapturer {
     extra: RequestCompletion,
   ): void {
     // A body fetch may finish after reset; it must not resurrect the old chain.
-    if (!this.httpChains.get(p.requestId)?.hops.includes(p)) return;
+    if (!this.httpChains.get(p.key)?.hops.includes(p)) return;
     p.completed = { tabId, extra };
-    this.drainHttp(p.requestId);
+    this.drainHttp(p.key);
   }
 
-  private drainHttp(requestId: string): void {
-    const chain = this.httpChains.get(requestId);
+  private drainHttp(key: string): void {
+    const chain = this.httpChains.get(key);
     if (!chain) return;
     // Each ExtraInfo stream is in hop order, but can lead or lag the base
     // events. CDP's flags tell us which hops consume a pair (cached/internal
@@ -388,9 +455,9 @@ export class NetworkCapturer {
       !chain.hops.length &&
       !chain.requests.length &&
       !chain.responses.length &&
-      !this.pending.has(requestId)
+      !this.pending.has(key)
     ) {
-      this.httpChains.delete(requestId);
+      this.httpChains.delete(key);
     }
   }
 
@@ -401,10 +468,12 @@ export class NetworkCapturer {
   private onWebSocketCreated(
     tabId: number,
     params: Record<string, unknown>,
+    sessionId?: string,
   ): void {
     const requestId = asString(params.requestId);
     if (!requestId) return;
-    const p = this.ensure(requestId);
+    const key = requestKey(tabId, sessionId, requestId);
+    const p = this.ensure(key, requestId, tabId, sessionId);
     p.tabId = tabId;
     p.websocket = true;
     p.method = 'GET';
@@ -422,10 +491,12 @@ export class NetworkCapturer {
     tabId: number,
     dir: 'sent' | 'recv',
     params: Record<string, unknown>,
+    sessionId?: string,
   ): void {
     const requestId = asString(params.requestId);
     if (!requestId) return;
-    const p = this.ensure(requestId);
+    const key = requestKey(tabId, sessionId, requestId);
+    const p = this.ensure(key, requestId, tabId, sessionId);
     p.tabId = tabId;
     p.websocket = true;
     const frames = (p.wsFrames ??= []);
@@ -455,12 +526,14 @@ export class NetworkCapturer {
   private onWebSocketClosed(
     tabId: number,
     params: Record<string, unknown>,
+    sessionId?: string,
   ): void {
     const requestId = asString(params.requestId);
     if (!requestId) return;
-    const p = this.pending.get(requestId);
+    const key = requestKey(tabId, sessionId, requestId);
+    const p = this.pending.get(key);
     if (!p) return;
-    this.pending.delete(requestId);
+    this.pending.delete(key);
     p.websocket = true;
     this.emitRequest(tabId, p, {});
   }
@@ -643,9 +716,9 @@ export class NetworkCapturer {
 
     // Emission stays synchronous unless a full request body must be persisted
     // first (API-spec capture), or an earlier redirect hop with the same
-    // requestId is still waiting on that store — then this hop queues behind it.
-    const id = p.requestId;
-    const prior = this.emitQueue.get(id);
+    // target/request key is still waiting on that store — then this hop queues behind it.
+    const key = p.key;
+    const prior = this.emitQueue.get(key);
     if (!storeRequestBody && !prior) {
       this.finishEmit(tabId, payload);
       return;
@@ -654,12 +727,16 @@ export class NetworkCapturer {
       ? this.storeRequestBody(payload, storeRequestBody)
       : undefined;
     const gen = this.generation;
+    const target = tabSessionKey(tabId, p.sessionId);
+    const targetToken = p.targetToken;
     const done = Promise.all([prior, stored]).then(() => {
-      if (gen === this.generation) this.finishEmit(tabId, payload);
+      if (gen === this.generation && this.targetTokens.get(target) === targetToken) {
+        this.finishEmit(tabId, payload);
+      }
     });
-    this.emitQueue.set(id, done);
+    this.emitQueue.set(key, done);
     void done.then(() => {
-      if (this.emitQueue.get(id) === done) this.emitQueue.delete(id);
+      if (this.emitQueue.get(key) === done) this.emitQueue.delete(key);
     });
   }
 
@@ -684,11 +761,23 @@ export class NetworkCapturer {
     }
   }
 
-  private ensure(requestId: string): PartialRequest {
-    let p = this.pending.get(requestId);
+  private ensure(
+    key: string,
+    requestId: string,
+    tabId: number,
+    sessionId?: string,
+  ): PartialRequest {
+    let p = this.pending.get(key);
     if (!p) {
-      p = { requestId, reqHeaders: {}, respHeaders: {} };
-      this.pending.set(requestId, p);
+      const target = tabSessionKey(tabId, sessionId);
+      let targetToken = this.targetTokens.get(target);
+      if (!targetToken) {
+        targetToken = {};
+        this.targetTokens.set(target, targetToken);
+      }
+      p = { key, requestId, tabId, targetToken, reqHeaders: {}, respHeaders: {} };
+      if (sessionId !== undefined) p.sessionId = sessionId;
+      this.pending.set(key, p);
     }
     return p;
   }
@@ -697,6 +786,20 @@ export class NetworkCapturer {
 // ----------------------------------------------------------------------------
 // Helpers
 // ----------------------------------------------------------------------------
+
+function tabSessionKey(tabId: number, sessionId?: string): string {
+  return `${tabId}\u0000${sessionId ?? ''}`;
+}
+
+function targetPrefix(tabId: number, sessionId?: string): string {
+  return sessionId === undefined
+    ? `${tabId}\u0000`
+    : `${tabId}\u0000${sessionId}\u0000`;
+}
+
+function requestKey(tabId: number, sessionId: string | undefined, requestId: string): string {
+  return `${tabId}\u0000${sessionId ?? ''}\u0000${requestId}`;
+}
 
 function asString(v: unknown): string | undefined {
   return typeof v === 'string' ? v : undefined;

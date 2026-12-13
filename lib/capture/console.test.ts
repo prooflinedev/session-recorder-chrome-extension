@@ -24,6 +24,7 @@ describe('ConsoleCapturer', () => {
     args: unknown[],
     stackUrl?: string,
     line = 12,
+    sessionId?: string,
   ) =>
     cap.handle(tabId, 'Runtime.consoleAPICalled', {
       type,
@@ -31,7 +32,7 @@ describe('ConsoleCapturer', () => {
       stackTrace: stackUrl
         ? { callFrames: [{ url: stackUrl, lineNumber: line }] }
         : undefined,
-    });
+    }, sessionId);
 
   it('maps warning -> warn and stringifies args, extracts source', () => {
     consoleApi(1, 'warning', [{ type: 'string', value: 'hi' }, { type: 'number', value: 3 }], 'https://x/app.js', 40);
@@ -84,6 +85,30 @@ describe('ConsoleCapturer', () => {
     vi.advanceTimersByTime(1000);
     expect(emitted).toHaveLength(2);
     expect((emitted[0]!.payload as any).repeat).toBeUndefined();
+  });
+
+  it('does not coalesce identical messages from different tabs', () => {
+    consoleApi(1, 'log', [{ type: 'string', value: 'same' }]);
+    consoleApi(2, 'log', [{ type: 'string', value: 'same' }]);
+    vi.advanceTimersByTime(1000);
+
+    expect(emitted).toHaveLength(2);
+    expect(emitted.map((event) => event.tabId)).toEqual([1, 2]);
+    for (const event of emitted) {
+      expect((event.payload as import('@/lib/session/types').ConsolePayload).repeat).toBeUndefined();
+    }
+  });
+
+  it('scopes duplicate coalescing to the originating child session', () => {
+    consoleApi(1, 'log', [{ type: 'string', value: 'same' }]);
+    consoleApi(1, 'log', [{ type: 'string', value: 'same' }], undefined, 12, 'child-a');
+    consoleApi(1, 'log', [{ type: 'string', value: 'same' }], undefined, 12, 'child-a');
+    vi.advanceTimersByTime(1000);
+
+    expect(emitted).toHaveLength(2);
+    expect((emitted[0]!.payload as import('@/lib/session/types').ConsolePayload).repeat).toBeUndefined();
+    expect((emitted[1]!.payload as import('@/lib/session/types').ConsolePayload).repeat).toBe(2);
+    expect(emitted.every((event) => event.tabId === 1)).toBe(true);
   });
 
   it('exceptionThrown -> error origin exception with message + stack', () => {
