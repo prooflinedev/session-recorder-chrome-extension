@@ -34,6 +34,7 @@ test('loads with a service worker and the expected manifest', async ({
 test('side panel renders the Record button', async ({ context, extensionId }) => {
   const page = await context.newPage();
   await page.goto(extUrl(extensionId, 'sidepanel.html'));
+  await page.getByText('Skip setup for now').click();
   await expect(page.getByRole('button', { name: /record/i })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({

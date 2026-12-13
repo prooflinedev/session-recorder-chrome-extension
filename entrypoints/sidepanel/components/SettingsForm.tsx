@@ -16,6 +16,7 @@ import { DEFAULT_HEADER_BLOCKLIST, DEFAULT_KEY_PATTERN } from '@/lib/capture/red
 import { ProoflineSettings } from './ProoflineSettings';
 import { ServicesSettings } from './ServicesSettings';
 import { SharingSettings } from './SharingSettings';
+import { useOnboarding } from './useOnboarding';
 import { useSharingSettings } from './useSharingSettings';
 import { useCaptureSettings } from './useCaptureSettings';
 import { useSettingsNavigation } from './useSettingsNavigation';
@@ -40,6 +41,36 @@ function SavedBadge({ show }: { show: boolean }) {
     </span>
   ) : null;
 }
+function ResumeSetup({ recorded }: { recorded: boolean }) {
+  const { snapshot, navigate, error } = useOnboarding(recorded);
+  const [message, setMessage] = React.useState('');
+  const [windowId, setWindowId] = React.useState<number>();
+  React.useEffect(() => {
+    void chrome.windows.getCurrent().then((current) => setWindowId(current.id));
+  }, []);
+
+  if (!snapshot || snapshot.steps.every((step) => step.done)) return null;
+  function resume() {
+    if (!snapshot) return;
+    const mode = snapshot.connected ? 'proofline' : snapshot.preference.mode;
+    const readyToRecord = snapshot.steps.every(step => step.done || step.action === 'record');
+    if (readyToRecord) navigate({ screen: 'dashboard', mode });
+    else navigate(mode ? { screen: 'setup', mode } : { screen: 'welcome' });
+    setMessage('Continue in the recorder side panel.');
+    if (windowId !== undefined) {
+      void chrome.sidePanel.open({ windowId }).catch(() => {
+        setMessage('Open the Proofline extension to continue setup.');
+      });
+    }
+  }
+  return (
+    <div>
+      <button type="button" className="btn btn--sm" onClick={resume}>Resume setup</button>
+      {(error || message) && <p className="settings__hint" role="status">{error || message}</p>}
+    </div>
+  );
+}
+
 export function SettingsForm(): React.JSX.Element {
   const { page, navigate } = useSettingsNavigation(SETTINGS_PAGES.map((p) => p.id));
   const sharing = useSharingSettings();
@@ -297,6 +328,7 @@ export function SettingsForm(): React.JSX.Element {
                 <SavedBadge show={!!saved.capture} />
               </div>
 
+              <ResumeSetup recorded={sessions.some((session) => session.status === 'stopped')} />
               <label className="settings__field">
                 <span className="settings__label">Screenshot policy</span>
                 <select

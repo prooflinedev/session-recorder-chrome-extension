@@ -128,6 +128,7 @@ test('connects by browser approval and uses Proofline for every service', async 
   const panel = await context.newPage();
   await panel.goto(extUrl(extensionId, 'sidepanel.html'));
   await panel.setViewportSize({ width: 390, height: 844 });
+  await panel.getByText('Skip setup for now').click();
   await expect(panel.getByRole('link', { name: 'Connect to Proofline', exact: true })).toBeVisible();
   await expect(panel.locator('.app__actions .proofline-brand')).toHaveCount(0);
   await panel.screenshot({ path: 'test-results/proofline-connect-panel-light.png', fullPage: true });
@@ -566,3 +567,30 @@ for (const failure of [
     expect(stored.sharingSettings.models.openai.apiKey).toBe('personal-key-must-not-be-used');
   });
 }
+
+test('setup follows workspace repository access, expiry and disconnect', async ({
+  context, background, extensionId,
+}) => {
+  const panel = await context.newPage();
+  await panel.goto(extUrl(extensionId, 'sidepanel.html'));
+  await panel.getByRole('button', { name: /Connect to Proofline/ }).click();
+  await expect(panel.getByRole('status')).toHaveText('0 of 4 completed');
+  await expect(panel.getByText('Open Proofline settings')).toHaveAttribute('href', /#proofline$/);
+  await expect(panel.getByText('Connect GitHub')).toHaveCount(1);
+  await expect(panel.getByRole('link')).toHaveCount(1);
+  const save = (prooflineSettings: ReturnType<typeof connected>) =>
+    background.evaluate(value => chrome.storage.local.set({ prooflineSettings: value }), prooflineSettings);
+  const settings = connected();
+  settings.connection.account = { ...account, repositories: [] };
+  await save(settings);
+  await expect(panel.getByRole('status')).toHaveText('1 of 4 completed');
+  await expect(panel.getByText(/No repositories listed/)).toBeVisible();
+  settings.connection.expiresAt = 1;
+  await save(settings);
+  await expect(panel.getByText('Reconnect to Proofline')).toBeVisible();
+  await background.evaluate(() => chrome.storage.local.remove('prooflineSettings'));
+  await expect(panel.getByText('Connect to Proofline')).toBeVisible();
+  await expect(panel.getByText(/Cloudflare/)).toHaveCount(0);
+  await save(connected());
+  await expect(panel.getByRole('button', { name: 'Start recording' })).toBeVisible();
+});
