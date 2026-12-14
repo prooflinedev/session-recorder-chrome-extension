@@ -11,8 +11,9 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 
 import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descriptor';
+import { captureKeyframeDomSnapshot } from '@/lib/dom/keyframe-snapshot';
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
-import { onContentMessage, sendMessage } from '@/lib/messaging';
+import { onContentMessage, onContentQuery, sendMessage } from '@/lib/messaging';
 import type {
   EventPayloadMap,
   EventType,
@@ -421,6 +422,13 @@ export default defineContentScript({
       } else if (msg.kind === 'content/annotate') {
         setSuspended(msg.on, pointing);
       }
+    });
+
+    onContentQuery((msg) => {
+      if (msg.kind === 'content/captureDomSnapshot') {
+        return captureKeyframeDomSnapshot(document);
+      }
+      throw new Error(`Unsupported content query: ${(msg as { kind?: string }).kind}`);
     });
 
     void (async () => {

@@ -14,6 +14,7 @@ We prefix every path with a single root directory named after the session, so th
   session.json         # trimmed event stream + session meta, asset refs → zip paths
   MANIFEST.md          # index of every included asset (path, kind, size)
   transcript.json      # voice segments; an empty array when there are none
+  keyframes.json       # deterministic keyframe + stalled-action index with scoped DOM snapshots
   openapi.json         # inferred API description, when capture is enabled and endpoints exist
   network.har          # HAR 1.2 log of the captured requests, when there are any
   screenshots/
@@ -38,6 +39,7 @@ Note the following:
 
 - `report.md` is the primary artifact. It is a single chronological narrative with `[mm:ss]` timestamps, section breaks at navigations and tab switches, fenced network bodies and console or error output, screenshot references, and blockquotes for your markers and notes. At Compact and Minimal it retains the main text evidence. Visual details may still require the referenced screenshots or other assets.
 - `session.json` is the machine-readable mirror. It holds the trimmed event stream (the same events, in the same order as the report) plus session metadata, with all asset references rewritten to their zip-relative paths. Use it when you want to program against the events rather than read prose.
+- `keyframes.json` is the structured keyframe index compiled in [`lib/export/keyframes.ts`](../lib/export/keyframes.ts). Each entry pairs a novel screenshot state (`initial`, `navigation`, `state-change`, `stalled-action`, `error`, `marker`, or `annotation`) with the preceding user/agent interactions, any HTTP >= 400 or runtime anomalies, perceptual `ahash` bit deltas, and a secret-redacted `domSnapshot` of the active `<dialog>`/modal controls and `[role="alert"]` / `[aria-invalid]` validation messages. When an advancing click or `Enter` key produces no navigation or visual change within 1500 ms, a `stalled-action` keyframe reuses the active screenshot asset without storing duplicate JPEG bytes.
 - `network.har` holds the requests from `session.json` in HAR 1.2 form, for the Chrome DevTools Network panel (Import HAR), Charles, Fiddler, or Playwright's `routeFromHAR`. It follows the export level: requests and bodies the level drops are absent here too. Bodies are the inline copies from `session.json`, so the file stays about as large as `session.json`. A body cut at the inline capture cap or summarized by the level keeps its partial text with a `comment`; its full copy, when stored, is under `network/`. Export at Full when you need complete responses. URLs, headers and bodies carry the same redaction as the rest of the export, and `cookies` arrays stay empty.
 - `MANIFEST.md` lists every asset actually included in the zip. Some assets are dropped at higher verbosity levels (see below), so the report never points at a file that is not there.
 - Asset naming embeds the sequence and timestamp (`{seq}-{mmss}`) so files sort in capture order and cross-reference the `[mm:ss]` marks in `report.md`.
@@ -111,3 +113,31 @@ Follow these steps in order:
 ## Local and hosted reports
 
 ZIP export and hosted report publication share the evidence bundle but have separate storage lifecycles. Internal managed-transcription request IDs and dictionaries are stripped from exported events. The local HTML viewer and hosted page render evidence from this bundle; neither includes API credentials. Deleting the local session does not delete a published report. See [sharing setup](sharing.md).
+
+## Programmatic Agent API (`globalThis.__srAgent`)
+
+Browser automation harnesses (Playwright `connectOverCDP`, Puppeteer, or privileged `chrome-extension://` views) can drive Session Recorder headlessly through `globalThis.__srAgent` on the MV3 background service worker without opening the Side Panel or stealing tab focus on `stop()`:
+
+```ts
+// From Playwright with the MV3 service worker handle:
+const started = await serviceWorker.evaluate(() =>
+  globalThis.__srAgent.start({ settings: { screenshotPolicy: 'every-interaction' } }),
+);
+
+// ... run deterministic browser steps ...
+
+await serviceWorker.evaluate(() =>
+  globalThis.__srAgent.stop({ openReportTab: false }),
+);
+
+// Inspect only stalled-action / error / marker keyframes with inline JPEGs + DOM snapshots:
+const keyframes = await serviceWorker.evaluate((sessionId) =>
+  globalThis.__srAgent.getKeyframes(sessionId, {
+    onlyProblems: true,
+    includeDataUrls: true,
+  }),
+  started.session?.id,
+);
+```
+
+When an external CDP client already holds the recorded tab (`chrome.debugger.attach` degrades), `ScreenshotScheduler` automatically falls back to `chrome.tabs.captureVisibleTab` while the recorded tab is active. `agent/*` runtime messages reject any sender with `sender.tab != null`, so untrusted web pages and content scripts cannot invoke the programmatic API.
