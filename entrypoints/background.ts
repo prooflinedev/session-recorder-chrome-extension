@@ -913,12 +913,33 @@ class Orchestrator {
     // only a hint URL, before the navigation commits).
     const info = this.current?.tabs.find((t) => t.tabId === details.tabId);
     if (info) info.url = details.url;
+    if (this.annotating && details.tabId === this.annotatingTabId) this.endMarkupForNavigation(details.tabId);
     this.recordEvent({
       type: 'nav',
       tabId: details.tabId,
       payload: { url: details.url, transitionType: details.transitionType },
     });
   };
+
+  /**
+   * Screenshot markup belongs to the document that opened it, which the tab
+   * just left. Close markup so the page now shown in the tab (newly loaded or
+   * restored from the back/forward cache) is not suspended; it may have asked
+   * content/hello before this commit arrived, so re-arm it too.
+   */
+  private endMarkupForNavigation(tabId: number): void {
+    this.annotating = false;
+    this.annotatingTabId = undefined;
+    broadcast({ kind: 'annotation/state', annotating: false });
+    if (!this.paused) {
+      void sendToTab(tabId, {
+        kind: 'content/setActive',
+        active: true,
+        hoverDwellMs: this.current?.settings.hoverDwellMs,
+      });
+    }
+    this.broadcastState();
+  }
 
   private readonly onHistoryStateUpdated = (
     details: chrome.webNavigation.WebNavigationTransitionCallbackDetails,
@@ -1045,7 +1066,15 @@ class Orchestrator {
         const tabId = sender.tab?.id;
         const active =
           !!this.current && tabId !== undefined && this.isSessionTab(tabId);
-        return { active: active && !this.paused, annotating: this.annotating && tabId === this.annotatingTabId, pointing: this.pointing && !this.paused, micOn: this.micOn, hoverDwellMs: this.current?.settings.hoverDwellMs };
+        // Comment mode and the microphone belong to recorded tabs only, as with
+        // the content/point-annotate and content/mic pushes.
+        return {
+          active: active && !this.paused,
+          annotating: this.annotating && tabId === this.annotatingTabId,
+          pointing: active && this.pointing && !this.paused,
+          micOn: active && this.micOn && !this.paused,
+          hoverDwellMs: this.current?.settings.hoverDwellMs,
+        };
       }
       case 'dictation/focus': {
         const tabId = sender.tab?.id;
