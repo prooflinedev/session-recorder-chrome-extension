@@ -25,9 +25,11 @@ import {
   broadcast,
   onMessage,
   OFFSCREEN_MARKER,
+  queryTabTopFrame,
   sendToTab,
   type AppState,
   type RequestMessage,
+  type SessionRecorderAgentApi,
 } from '@/lib/messaging';
 import type {
   AnnotationPayload,
@@ -37,6 +39,8 @@ import type {
   CaptureSettings,
   EventType,
   FilePayload,
+  KeyframeIndex,
+  KeyframeQueryOptions,
   RawEvent,
   ScreenshotPayload,
   Session,
@@ -55,6 +59,7 @@ import {
   deleteSession,
   EventWriter,
   getAsset,
+  getAssets,
   getAssetsMeta,
   getEvents,
   getSession,
@@ -72,6 +77,7 @@ import { newId } from '@/lib/util/ids';
 import { transcribe } from '@/lib/transcription';
 import type { TranscriptionConfig } from '@/lib/transcription/provider';
 import { estimateForLevels } from '@/lib/export/bundle';
+import { buildKeyframeIndex } from '@/lib/export/keyframes';
 import { nameRecordedSession } from '@/lib/sharing/session-title';
 
 // ----------------------------------------------------------------------------
@@ -235,9 +241,16 @@ class Orchestrator {
 
     this.screenshots = new ScreenshotScheduler({
       captureScreenshot: (tabId, quality) =>
-        this.dbg.captureScreenshot(tabId, quality),
+        this.captureScreenshotWithFallback(tabId, quality),
+      captureDomSnapshot: (tabId) =>
+        queryTabTopFrame(tabId, { kind: 'content/captureDomSnapshot' }, 250),
       getSettings: () => this.activeSettings(),
       emit: (raw) => this.recordEvent(raw),
+      updateEvent: (updated) => {
+        this.writer?.add(updated);
+        this.updateRecent(updated);
+      },
+      sessionStart: () => this.sessionStartEpoch,
       storeScreenshot: this.storeScreenshot,
     });
 
@@ -450,11 +463,9 @@ class Orchestrator {
     this.broadcastState();
 
     // Always begin with a screenshot of the starting page, regardless of the
-    // screenshot policy. Best-effort: silently skipped if deep capture is
-    // unavailable (no debugger attached).
-    if (!degradedReason) {
-      await this.screenshots.capture(tabId, 'nav', 'Session start');
-    }
+    // screenshot policy. Best-effort: uses CDP when attached, or falls back to
+    // captureVisibleTab when an external debugger holds the active tab.
+    await this.screenshots.capture(tabId, 'nav', 'Session start');
 
     if (degradedReason) {
       this.recordEvent({
@@ -596,12 +607,18 @@ class Orchestrator {
     }
   }
 
-  private async stop(): Promise<{ ok: boolean }> {
+  private async stop(opts?: {
+    openReportTab?: boolean;
+  }): Promise<{ ok: boolean; sessionId?: string }> {
     const session = this.current;
     if (!session) return { ok: false };
 
     session.status = 'stopping';
     this.broadcastState();
+
+    // Flush any debounced post-interaction screenshot before tearing down capture.
+    await this.screenshots.flushPending().catch(() => {});
+    this.screenshots.reset();
 
     // Don't trust the in-memory flags: rehydrate() forces micOn/videoOn off
     // after a SW restart while the offscreen document (which survives
@@ -660,11 +677,17 @@ class Orchestrator {
     this.lastError = undefined;
     this.broadcastState();
 
-    // Open the rendered report in a new tab so the user sees the result.
-    if ((session.counts && Object.keys(session.counts).length > 0) || session.assetBytes > 0) {
-      chrome.tabs.create({
-        url: `${chrome.runtime.getURL('share.html')}?session=${session.id}`,
-      }).catch(() => {});
+    // Open the rendered report in a new tab unless suppressed by an automated caller.
+    if (
+      opts?.openReportTab !== false &&
+      ((session.counts && Object.keys(session.counts).length > 0) ||
+        session.assetBytes > 0)
+    ) {
+      chrome.tabs
+        .create({
+          url: `${chrome.runtime.getURL('share.html')}?session=${session.id}`,
+        })
+        .catch(() => {});
     }
 
     // Queue missing transcripts and name from available evidence without delaying the report.
@@ -676,7 +699,7 @@ class Orchestrator {
       this.broadcastState();
     }).catch(() => { /* The original page-based name remains usable offline. */ });
 
-    return { ok: true };
+    return { ok: true, sessionId: session.id };
   }
 
   private async pause(): Promise<{ ok: boolean }> {
@@ -984,7 +1007,7 @@ class Orchestrator {
       case 'session/start':
         return this.start(msg.tabId, msg.settings);
       case 'session/stop':
-        return this.stop();
+        return this.stop({ openReportTab: msg.openReportTab });
       case 'session/pause':
         return this.pause();
       case 'session/resume':
@@ -992,13 +1015,36 @@ class Orchestrator {
       case 'session/getState':
         return this.buildState();
 
+      // --- privileged agent API (extension views / SW only) ---
+      case 'agent/start':
+        this.assertPrivilegedSender(sender);
+        return this.agentStart({ tabId: msg.tabId, settings: msg.settings });
+      case 'agent/stop':
+        this.assertPrivilegedSender(sender);
+        return this.agentStop({ openReportTab: msg.openReportTab });
+      case 'agent/mark':
+        this.assertPrivilegedSender(sender);
+        return this.agentMark(msg.name);
+      case 'agent/captureKeyframe':
+        this.assertPrivilegedSender(sender);
+        return this.agentCaptureKeyframe(msg.reason);
+      case 'agent/getKeyframes':
+        this.assertPrivilegedSender(sender);
+        return {
+          ok: true,
+          keyframes: await this.agentGetKeyframes(msg.sessionId, msg.options),
+        };
+
       // --- session data ---
       case 'session/list':
         return { sessions: await listSessions() };
       case 'session/get':
         return { session: (await getSession(msg.sessionId)) ?? null };
       case 'session/delete': {
-        if (this.current?.id === msg.sessionId) await this.stop();
+        if (this.current?.id === msg.sessionId) {
+          await this.stop({ openReportTab: false });
+        }
+        if (this.lastStopped?.id === msg.sessionId) this.lastStopped = null;
         await deleteSession(msg.sessionId);
         return { ok: true };
       }
@@ -1499,6 +1545,35 @@ class Orchestrator {
     broadcast({ kind: 'annotation/state', annotating: this.annotating });
     this.broadcastState();
     return this.annotating;
+  }
+
+  /**
+   * Capture a JPEG frame via CDP when attached, falling back to
+   * `chrome.tabs.captureVisibleTab` when an external automation debugger
+   * (Playwright, Puppeteer, DevTools) already holds the active tab.
+   */
+  private async captureScreenshotWithFallback(
+    tabId: number,
+    quality: number,
+  ): Promise<{ data: string }> {
+    if (this.dbg.isAttached(tabId)) {
+      return this.dbg.captureScreenshot(tabId, quality);
+    }
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab.active) {
+      throw new Error(
+        `Tab ${tabId} is not active; captureVisibleTab fallback skipped.`,
+      );
+    }
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
+      format: 'jpeg',
+      quality,
+    });
+    const comma = dataUrl.indexOf(',');
+    if (comma < 0) {
+      throw new Error('Unexpected captureVisibleTab data URL format.');
+    }
+    return { data: dataUrl.slice(comma + 1) };
   }
 
   /** Grab the current tab view as a JPEG data URL (debugger, else tabs API). */
@@ -2194,6 +2269,132 @@ class Orchestrator {
     broadcast({ kind: 'state/update', state: this.buildState() });
     for (const tab of this.current?.tabs ?? []) void sendToTab(tab.tabId, { kind: 'content/mic', on: this.micOn && !this.paused });
   }
+
+  // --------------------------------------------------------------------------
+  // Agent-first programmatic API (service worker global & privileged messages)
+  // --------------------------------------------------------------------------
+
+  private assertPrivilegedSender(sender: chrome.runtime.MessageSender): void {
+    if (sender.tab != null) {
+      throw new Error(
+        'Privileged agent API is restricted to extension contexts.',
+      );
+    }
+  }
+
+  private async resolveAgentTargetTabId(explicitTabId?: number): Promise<number> {
+    if (typeof explicitTabId === 'number') return explicitTabId;
+
+    const activeTabs = await chrome.tabs.query({
+      active: true,
+      lastFocusedWindow: true,
+    });
+    const webTab = activeTabs.find(
+      (t) => t.id !== undefined && /^https?:\/\//i.test(t.url ?? ''),
+    );
+    if (webTab?.id !== undefined) return webTab.id;
+    if (activeTabs[0]?.id !== undefined) return activeTabs[0].id;
+
+    const allTabs = await chrome.tabs.query({});
+    const fallback = allTabs.find(
+      (t) => t.id !== undefined && /^https?:\/\//i.test(t.url ?? ''),
+    );
+    return fallback?.id ?? -1;
+  }
+
+  async agentStart(opts?: {
+    tabId?: number;
+    settings?: Partial<CaptureSettings>;
+  }): Promise<{ ok: boolean; session?: Session; error?: string }> {
+    const tabId = await this.resolveAgentTargetTabId(opts?.tabId);
+    if (tabId < 0) {
+      return { ok: false, error: 'No active target tab found to record.' };
+    }
+    return this.start(tabId, {
+      screenshotPolicy: 'every-interaction',
+      ...opts?.settings,
+    });
+  }
+
+  async agentStop(opts?: {
+    openReportTab?: boolean;
+  }): Promise<{ ok: boolean; sessionId?: string }> {
+    return this.stop({ openReportTab: opts?.openReportTab ?? false });
+  }
+
+  async agentMark(name: string): Promise<{ ok: boolean }> {
+    if (!this.current) return { ok: false };
+    this.addMarker(name);
+    return { ok: true };
+  }
+
+  async agentCaptureKeyframe(reason?: string): Promise<{ ok: boolean }> {
+    const tabId = await this.activeSessionTabId();
+    if (tabId < 0) return { ok: false };
+    await this.screenshots.capture(tabId, 'manual', reason);
+    return { ok: true };
+  }
+
+  async agentGetKeyframes(
+    sessionId?: string,
+    options?: KeyframeQueryOptions,
+  ): Promise<KeyframeIndex | null> {
+    if (!sessionId || this.current?.id === sessionId) {
+      await this.screenshots.flushPending().catch(() => {});
+      await this.writer?.flush().catch(() => {});
+    }
+
+    let targetId = sessionId ?? this.current?.id ?? this.lastStopped?.id;
+    if (!targetId) {
+      const sessions = await listSessions();
+      targetId = sessions[0]?.id;
+    }
+    if (!targetId) return null;
+
+    const session =
+      this.current?.id === targetId
+        ? this.current
+        : await getSession(targetId);
+    if (!session) return null;
+
+    const [events, assets] = await Promise.all([
+      getEvents(targetId),
+      options?.includeDataUrls ? getAssets(targetId) : Promise.resolve(undefined),
+    ]);
+
+    return buildKeyframeIndex({
+      session,
+      events,
+      assets,
+      options,
+    });
+  }
+
+  async agentDeleteSession(sessionId: string): Promise<{ ok: boolean }> {
+    if (this.current?.id === sessionId) {
+      await this.stop({ openReportTab: false });
+    }
+    if (this.lastStopped?.id === sessionId) {
+      this.lastStopped = null;
+    }
+    await deleteSession(sessionId);
+    return { ok: true };
+  }
+
+  createAgentApi(): SessionRecorderAgentApi {
+    return {
+      version: 1,
+      getState: async () => this.buildState(),
+      start: (opts) => this.agentStart(opts),
+      stop: (opts) => this.agentStop(opts),
+      mark: (name) => this.agentMark(name),
+      captureKeyframe: (reason) => this.agentCaptureKeyframe(reason),
+      listSessions: () => listSessions(),
+      getKeyframes: (sessionId, opts) =>
+        this.agentGetKeyframes(sessionId, opts),
+      deleteSession: (sessionId) => this.agentDeleteSession(sessionId),
+    };
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -2204,6 +2405,9 @@ export default defineBackground(() => {
   void chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   const orchestrator = new Orchestrator();
   orchestrator.init();
+  // Programmatic Agent API for CDP / Playwright / extension-context automation.
+  (globalThis as Record<string, unknown>).__srAgent =
+    orchestrator.createAgentApi();
   // Test hook for the E2E suite (service-worker global only; not web-exposed).
   (globalThis as Record<string, unknown>).__srTest = (
     msg: RequestMessage,

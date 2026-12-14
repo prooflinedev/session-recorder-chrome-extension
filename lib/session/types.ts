@@ -346,6 +346,57 @@ export type ScreenshotTrigger =
   | 'manual'
   | 'key-moment';
 
+export interface KeyframeAlertSummary {
+  text: string;
+  selector: string;
+  role?: string;
+  /** Associated invalid control selector when derived from aria-invalid / aria-errormessage. */
+  forSelector?: string;
+}
+
+export interface KeyframeControlSummary {
+  descriptor: ElementDescriptor;
+  /** Associated <label> text when present (capped at 120 chars). */
+  label?: string;
+  /** Contextual question/section heading via nearestHeading(). */
+  heading?: string;
+  inputType?: string;
+  required?: boolean;
+  disabled?: boolean;
+  checked?: boolean;
+  ariaExpanded?: boolean;
+  ariaInvalid?: boolean;
+  /** True when the control currently holds a non-empty value/selection (never exposes secret values). */
+  filled?: boolean;
+  /** Visible option labels for <select> or listbox controls (capped at 12, 60 chars each). */
+  options?: string[];
+}
+
+export interface KeyframeDomSnapshot {
+  url: string;
+  title: string;
+  viewport: { w: number; h: number };
+  /** Present when an open <dialog>, [role="dialog"], or [aria-modal="true"] is visible; controls are scoped inside it first. */
+  activeModal?: {
+    selector: string;
+    heading?: string;
+    role?: string;
+  };
+  /** Visible [role="alert"], [aria-live="assertive"], and [aria-invalid="true"] validation messages (max 15). */
+  alerts: KeyframeAlertSummary[];
+  /** Visible interactive controls (max 60, modal-first) for deterministic selector & playbook authoring. */
+  controls: KeyframeControlSummary[];
+  truncatedControls?: boolean;
+}
+
+export interface SuppressedScreenshotCapture {
+  /** Milliseconds from session start when this near-duplicate capture ran. */
+  t: number;
+  ahash: string;
+  visualDeltaBits: number;
+  domSnapshot?: KeyframeDomSnapshot;
+}
+
 export interface ScreenshotPayload {
   assetId: string;
   width: number;
@@ -357,6 +408,13 @@ export interface ScreenshotPayload {
   repeat?: number;
   contextText?: string;
   hasAnnotations?: boolean;
+  /** Scoped interactive DOM & validation alert snapshot captured alongside this frame. */
+  domSnapshot?: KeyframeDomSnapshot;
+  /**
+   * Near-duplicate interaction captures folded into this screenshot (no extra
+   * JPEG bytes stored), preserving post-click DOM alerts for stalled actions.
+   */
+  suppressedCaptures?: SuppressedScreenshotCapture[];
 }
 
 export type AnnotationTool =
@@ -537,3 +595,82 @@ export interface Asset {
 
 /** Asset metadata without the blob, for listings/summaries. */
 export type AssetMeta = Omit<Asset, 'blob'>;
+
+// ----------------------------------------------------------------------------
+// Keyframes & Agent API
+// ----------------------------------------------------------------------------
+
+export type KeyframeReason =
+  | 'initial'
+  | 'state-change'
+  | 'navigation'
+  | 'stalled-action'
+  | 'error'
+  | 'marker'
+  | 'annotation';
+
+export interface KeyframeActionContext {
+  eventId: string;
+  t: number;
+  type: 'click' | 'input' | 'key' | 'nav' | 'spa-route';
+  descriptor?: ElementDescriptor;
+  /** Redacted input value, URL, or key chord when applicable. */
+  detail?: string;
+}
+
+export interface KeyframeAnomalySummary {
+  eventId: string;
+  t: number;
+  kind: 'error' | 'console-error' | 'http-error';
+  summary: string;
+  status?: number;
+  url?: string;
+}
+
+export interface KeyframeEntry {
+  index: number;
+  t: number;
+  mmss: string;
+  tabId?: number;
+  reasons: KeyframeReason[];
+  /** Asset ID in IndexedDB and zip-relative path (e.g. screenshots/003-0014.jpg) when exported. */
+  assetId?: string;
+  screenshotPath?: string;
+  /** Optional inline data:image/jpeg;base64,... when requested via __srAgent.getKeyframes({ includeDataUrls: true }). */
+  dataUrl?: string;
+  width?: number;
+  height?: number;
+  ahash?: string;
+  /** Perceptual Hamming distance (0..64) from the previous keyframe on the same tab. */
+  visualDeltaBits?: number;
+  /** User/agent interaction(s) immediately preceding this keyframe. */
+  precedingActions: KeyframeActionContext[];
+  /** Console/runtime errors or HTTP >= 400 / failed network requests within the transition window. */
+  anomalies: KeyframeAnomalySummary[];
+  /** User/agent markers or annotations attached to this moment. */
+  markers: string[];
+  /** Scoped interactive DOM & alert snapshot at this keyframe. */
+  domSnapshot?: KeyframeDomSnapshot;
+}
+
+export interface KeyframeIndex {
+  schemaVersion: 1;
+  sessionId: string;
+  sessionName: string;
+  initialUrl: string;
+  durationMs: number;
+  totalEvents: number;
+  totalKeyframes: number;
+  stalledActionCount: number;
+  errorKeyframeCount: number;
+  keyframes: KeyframeEntry[];
+}
+
+export interface KeyframeQueryOptions {
+  /** Return only stalled-action, error, marker, and annotation keyframes (plus final state). */
+  onlyProblems?: boolean;
+  /** Cap the number of returned keyframes (tail-biased when truncated). */
+  maxKeyframes?: number;
+  /** Inline data:image/jpeg;base64,... strings for each keyframe backed by a screenshot asset. */
+  includeDataUrls?: boolean;
+}
