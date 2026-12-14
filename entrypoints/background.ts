@@ -178,6 +178,8 @@ class Orchestrator {
   private micOn = false;
   private videoOn = false;
   private annotating = false;
+  /** The tab whose screenshot markup is open; only it is suspended while annotating. */
+  private annotatingTabId: number | undefined;
   private pointing = false;
 
   private writer: EventWriter | null = null;
@@ -416,6 +418,7 @@ class Orchestrator {
     this.micOn = false;
     this.videoOn = false;
     this.annotating = false;
+    this.annotatingTabId = undefined;
     this.pointing = false;
     this.feed.begin(session.id);
     this.lastActiveSessionTab = tabId;
@@ -661,6 +664,7 @@ class Orchestrator {
     this.micOn = false;
     this.videoOn = false;
     this.annotating = false;
+    this.annotatingTabId = undefined;
     this.pointing = false;
     this.lastError = undefined;
     this.broadcastState();
@@ -708,11 +712,10 @@ class Orchestrator {
     this.paused = false;
     session.status = 'recording';
     // A page that loaded or was restored while paused was told "not recording".
-    // An open screenshot markup keeps its tab suspended until it exits.
-    if (!this.annotating) {
-      for (const t of session.tabs) {
-        void sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
-      }
+    // An open screenshot markup keeps its own tab suspended until it exits.
+    for (const t of session.tabs) {
+      if (this.annotating && t.tabId === this.annotatingTabId) continue;
+      void sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
     }
     if (this.micOn) void this.sendToOffscreen({ kind: 'audio/resume' });
     if (this.videoOn) await this.resumeVideo();
@@ -1058,7 +1061,7 @@ class Orchestrator {
         const tabId = sender.tab?.id;
         const active =
           !!this.current && tabId !== undefined && this.isSessionTab(tabId);
-        return { active: active && !this.paused, annotating: this.annotating, pointing: this.pointing && !this.paused, micOn: this.micOn, hoverDwellMs: this.current?.settings.hoverDwellMs };
+        return { active: active && !this.paused, annotating: this.annotating && tabId === this.annotatingTabId, pointing: this.pointing && !this.paused, micOn: this.micOn, hoverDwellMs: this.current?.settings.hoverDwellMs };
       }
       case 'dictation/focus': {
         const tabId = sender.tab?.id;
@@ -1265,6 +1268,7 @@ class Orchestrator {
     sender: chrome.runtime.MessageSender,
   ): Promise<{ ok: boolean }> {
     this.annotating = false;
+    this.annotatingTabId = undefined;
     broadcast({ kind: 'annotation/state', annotating: false });
 
     // Resume interaction capture in the tab (the editor tore itself down). Use
@@ -1477,6 +1481,7 @@ class Orchestrator {
     if (on && this.annotating) {
       for (const tab of this.current!.tabs) await sendToTab(tab.tabId, {kind:'content/annotate',on:false});
       this.annotating = false;
+      this.annotatingTabId = undefined;
     }
     this.pointing = on;
     if (!on) this.setDictationTarget(undefined);
@@ -1513,6 +1518,7 @@ class Orchestrator {
     if (this.pointing) await this.setPointing(false);
     this.annotating = !this.annotating;
     const tabId = await this.activeSessionTabId();
+    this.annotatingTabId = this.annotating && tabId >= 0 ? tabId : undefined;
     if (tabId >= 0) {
       if (this.annotating) {
         // Freeze the current view and hand it to the editor to annotate. This
