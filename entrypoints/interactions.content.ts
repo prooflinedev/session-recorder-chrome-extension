@@ -11,6 +11,7 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 
 import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descriptor';
+import { onDocumentResumed } from '@/lib/dom/lifecycle';
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import type {
@@ -423,7 +424,7 @@ export default defineContentScript({
       }
     });
 
-    void (async () => {
+    const syncWithRecorder = async (): Promise<void> => {
       try {
         const reply = await sendMessage({ kind: 'content/hello' });
         setActive(reply.active);
@@ -431,6 +432,10 @@ export default defineContentScript({
       } catch {
         /* background not ready — stays dormant until a setActive arrives */
       }
-    })();
+    };
+    void syncWithRecorder();
+    // setActive messages sent while the document was cached or prerendering
+    // never reached it.
+    onDocumentResumed(() => void syncWithRecorder());
   },
 });

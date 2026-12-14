@@ -1021,6 +1021,9 @@ class Orchestrator {
       // --- capture (content -> bg) ---
       case 'capture/event': {
         const raw = { ...msg.event, tabId: msg.event.tabId ?? sender.tab?.id };
+        // Only recorded tabs feed the funnel: a document cached during an
+        // earlier recording keeps reporting until it re-syncs on restore.
+        if (raw.tabId === undefined || !this.isSessionTab(raw.tabId)) return { ok: false };
         this.recordEvent(raw);
         return { ok: true };
       }
@@ -1179,6 +1182,8 @@ class Orchestrator {
     sender: chrome.runtime.MessageSender,
   ): Promise<{ ok: boolean; error?: string }> {
     if (!this.current) return { ok: false, error: 'No active session.' };
+    const tabId = event.tabId ?? sender.tab?.id;
+    if (tabId === undefined || !this.isSessionTab(tabId)) return { ok: false, error: 'Tab is not recorded.' };
     const p = event.payload as FilePayload;
     const blob = await dataUrlToBlob(dataUrl);
 
@@ -1189,7 +1194,7 @@ class Orchestrator {
     if (blob.size > cap) {
       this.recordEvent({
         type: 'file-captured',
-        tabId: event.tabId ?? sender.tab?.id,
+        tabId,
         payload: { ...p, size: blob.size, metadataOnly: true, assetId: undefined },
       });
       return { ok: true };
@@ -1198,7 +1203,7 @@ class Orchestrator {
     const asset = await this.putAssetBlob('file', blob, p.mime);
     this.recordEvent({
       type: 'file-captured',
-      tabId: event.tabId ?? sender.tab?.id,
+      tabId,
       payload: { ...p, assetId: asset.id, size: asset.size },
     });
     return { ok: true };
