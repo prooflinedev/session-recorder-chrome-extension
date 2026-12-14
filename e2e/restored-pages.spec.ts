@@ -139,3 +139,66 @@ test('records each action once across repeated Back and Forward', async ({
   ]);
   expect(events.filter((e) => e.type === 'input').map((e) => e.payload?.value)).toEqual(['SAVE20']);
 });
+
+test('a page restored while paused records again after resume', async ({ context, background }) => {
+  const page = await context.newPage();
+  await trackRestores(page);
+  await page.goto('/checkout.html');
+  await page.goto('/');
+
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  await page.waitForTimeout(800);
+
+  await dispatch(background, { kind: 'session/pause' });
+  await page.goBack({ waitUntil: 'commit' });
+  await expect(page.locator('#apply')).toBeVisible();
+  expect(await restoredCount(page)).toBe(1);
+  // The restored page asks while paused, so it is told "not recording".
+  await page.waitForTimeout(500);
+  await dispatch(background, { kind: 'session/resume' });
+  await page.waitForTimeout(500);
+  await applyPromo(page);
+
+  await dispatch(background, { kind: 'session/stop' });
+  const { events } = await dispatch<{ events: Ev[] }>(background, {
+    kind: 'events/get',
+    sessionId: started.session!.id,
+  });
+  expect(events.filter((e) => e.type === 'click').map((e) => e.payload?.descriptor?.id)).toEqual([
+    'apply',
+  ]);
+  expect(events.filter((e) => e.type === 'input').map((e) => e.payload?.value)).toEqual(['SAVE20']);
+});
+
+test('a restored page tracks hovers with the recording dwell', async ({ context, background }) => {
+  const page = await context.newPage();
+  await trackRestores(page);
+  await page.goto('/checkout.html');
+  await page.goto('/');
+
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<{ ok: boolean; session: { id: string; settings: { hoverDwellMs: number } } }>(
+    background,
+    { kind: 'session/start', tabId },
+  );
+  expect(started.session.settings.hoverDwellMs).toBe(700);
+  await page.waitForTimeout(800);
+
+  await page.goBack({ waitUntil: 'commit' });
+  await expect(page.locator('#apply')).toBeVisible();
+  expect(await restoredCount(page)).toBe(1);
+  await page.waitForTimeout(500);
+  await page.hover('#apply');
+  await page.waitForTimeout(1200);
+
+  await dispatch(background, { kind: 'session/stop' });
+  const { events } = await dispatch<{ events: Ev[] }>(background, {
+    kind: 'events/get',
+    sessionId: started.session.id,
+  });
+  const hovers = events.filter((e) => e.type === 'hover');
+  expect(hovers.map((e) => e.payload?.descriptor?.id)).toEqual(['apply']);
+  expect(hovers[0]?.payload?.dwellMs).toBe(700);
+});
