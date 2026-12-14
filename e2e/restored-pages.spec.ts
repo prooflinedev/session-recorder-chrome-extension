@@ -6,7 +6,7 @@
  * Chrome does not prerender under Playwright, so prerender activation (the same
  * re-sync) is covered by lib/dom/lifecycle.test.ts.
  */
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect, dispatch, tabIdForUrl } from './support';
 
 test.use({ backForwardCache: true });
@@ -15,8 +15,8 @@ type StartRes = { ok: boolean; session?: { id: string }; error?: string };
 type Ev = { type: string; payload: any };
 
 /** Record whether each `pageshow` restored the document from the back/forward cache. */
-async function trackRestores(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+async function trackRestores(target: Page | BrowserContext): Promise<void> {
+  await target.addInitScript(() => {
     (window as unknown as { __restored: number }).__restored = 0;
     window.addEventListener('pageshow', (e) => {
       if (e.persisted) (window as unknown as { __restored: number }).__restored++;
@@ -202,3 +202,69 @@ test('a restored page tracks hovers with the recording dwell', async ({ context,
   expect(hovers.map((e) => e.payload?.descriptor?.id)).toEqual(['apply']);
   expect(hovers[0]?.payload?.dwellMs).toBe(700);
 });
+
+/**
+ * Screenshot markup open in tab A while tab B, also recorded, goes Back to a
+ * cached page. Only tab A belongs to the markup: tab B must keep recording,
+ * whether or not the recording was paused and resumed meanwhile.
+ */
+for (const pause of [false, true]) {
+  test(`markup in one tab leaves a restored page in another recording${pause ? ' after pause and resume' : ''}`, async ({
+    context,
+    background,
+  }) => {
+    await trackRestores(context);
+    const pageA = await context.newPage();
+    await pageA.goto('/');
+    const tabA = await tabIdForUrl(background, 'http://localhost:5319');
+    const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId: tabA });
+    expect(started.ok).toBe(true);
+    await pageA.waitForTimeout(500);
+
+    // Tab B is followed into the recording and caches its checkout page.
+    const [pageB] = await Promise.all([
+      context.waitForEvent('page'),
+      pageA.evaluate(() => {
+        window.open(`${location.origin}/checkout.html?tab=b`, '_blank', 'noopener');
+      }),
+    ]);
+    await pageB.waitForLoadState();
+    await expect
+      .poll(async () => {
+        const state = await dispatch<{ session: { tabs: Array<{ url?: string }> } | null }>(background, {
+          kind: 'session/getState',
+        });
+        return state.session?.tabs.some((t) => t.url?.includes('tab=b')) ?? false;
+      })
+      .toBe(true);
+    await pageB.waitForTimeout(500);
+    await pageB.goto('/?tab=b');
+    await expect(pageB.getByRole('heading', { level: 1 })).toContainText('Demo');
+
+    // Open the screenshot markup in tab A.
+    await pageA.bringToFront();
+    expect(await dispatch<{ annotating: boolean }>(background, { kind: 'annotation/toggle' })).toMatchObject({
+      annotating: true,
+    });
+
+    if (pause) await dispatch(background, { kind: 'session/pause' });
+    await pageB.goBack({ waitUntil: 'commit' });
+    await expect(pageB.locator('#apply')).toBeVisible();
+    expect(await restoredCount(pageB)).toBe(1);
+    await pageB.waitForTimeout(500);
+    if (pause) {
+      await dispatch(background, { kind: 'session/resume' });
+      await pageB.waitForTimeout(500);
+    }
+    await applyPromo(pageB);
+
+    await dispatch(background, { kind: 'session/stop' });
+    const { events } = await dispatch<{ events: Array<Ev & { tabId?: number }> }>(background, {
+      kind: 'events/get',
+      sessionId: started.session!.id,
+    });
+    const fromB = events.filter((e) => e.tabId !== tabA);
+    expect(fromB.filter((e) => e.type === 'click').map((e) => e.payload?.descriptor?.id)).toEqual(['apply']);
+    expect(fromB.filter((e) => e.type === 'input').map((e) => e.payload?.value)).toEqual(['SAVE20']);
+  });
+}
