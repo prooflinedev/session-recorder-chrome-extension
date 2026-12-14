@@ -1,6 +1,6 @@
 # Privacy Policy — Session Recorder by Proofline
 
-_Last updated: 2026-10-30_
+_Last updated: 2026-12-14_
 
 Session Recorder is a Chrome extension that records a session of you using a web
 app — interactions, network traffic, console logs, screenshots, voice narration,
@@ -32,6 +32,12 @@ recording:
 - Screenshots of the recorded tab
 - Microphone audio, when you start voice narration
 - Files you upload to the app or attach yourself
+- **Environment metadata:** At the start of each recording, the extension
+  collects the browser name and version, operating system, recorded tab's
+  viewport dimensions, device pixel ratio, preferred language, and timezone.
+  This information is stored with the session and included in exported reports.
+  If you publish a report or file a GitHub issue, the environment metadata may
+  be shared as part of that report or issue.
 
 All of this is written to local browser storage. You can export a local ZIP or
 explicitly publish the selected report to Proofline or your Cloudflare Pages project.

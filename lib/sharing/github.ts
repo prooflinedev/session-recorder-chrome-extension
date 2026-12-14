@@ -1,4 +1,49 @@
+import type { SessionEnvironment } from '@/lib/session/types';
 import type { IssueDraft } from './summary';
+
+export function appendEnvironmentToIssueBody(
+  body: string,
+  environment?: SessionEnvironment,
+): string {
+  if (!environment) return body;
+
+  const escape = (value: string) =>
+    value.replace(/[\\`*_{}[\]()#+.!|>~-]/g, '\\$&');
+
+  const lines = [
+    '### Recorded environment',
+    '',
+    `- **Browser:** ${escape(
+      environment.browserVersion
+        ? `${environment.browser} ${environment.browserVersion}`
+        : environment.browser,
+    )}`,
+    `- **Operating System:** ${escape(environment.operatingSystem)}`,
+  ];
+
+  if (
+    environment.viewportWidth != null &&
+    environment.viewportHeight != null
+  ) {
+    lines.push(
+      `- **Viewport:** ${environment.viewportWidth} × ${environment.viewportHeight}`,
+    );
+  }
+
+  if (environment.devicePixelRatio != null) {
+    lines.push(`- **Device Pixel Ratio:** ${environment.devicePixelRatio}`);
+  }
+
+  if (environment.language) {
+    lines.push(`- **Language:** ${escape(environment.language)}`);
+  }
+
+  if (environment.timezone) {
+    lines.push(`- **Timezone:** ${escape(environment.timezone)}`);
+  }
+
+  return `${body.trim()}\n\n${lines.join('\n')}\n`;
+}
 
 export function repositoryPath(value: string): string {
   const path = value
@@ -18,8 +63,13 @@ export function repositoryPath(value: string): string {
   return path;
 }
 
-export function issueBody(draft: IssueDraft, reportUrl: string): string {
+export function issueBody(
+  draft: IssueDraft,
+  reportUrl: string,
+  environment?: SessionEnvironment,
+): string {
   const url = new URL(reportUrl);
+
   if (
     url.protocol !== 'https:' ||
     !(url.hostname.endsWith('.pages.dev') || (url.origin === 'https://proofline.sh' && /^\/recorder\/reports\/[a-f0-9-]+\/[a-f0-9-]+$/.test(url.pathname))) ||
@@ -29,7 +79,10 @@ export function issueBody(draft: IssueDraft, reportUrl: string): string {
     url.hash
   )
     throw new Error('A published Cloudflare Pages or Proofline report URL is required.');
-  return `${draft.body.trim()}\n\n### Recorded session\n[Open the full report](${url.href}) — ${url.hostname === 'proofline.sh' ? 'Proofline' : 'Cloudflare Access'} sign-in required.\n`;
+
+  const body = `${draft.body.trim()}\n\n### Recorded session\n[Open the full report](${url.href}) — ${url.hostname === 'proofline.sh' ? 'Proofline' : 'Cloudflare Access'} sign-in required.\n`;
+
+  return appendEnvironmentToIssueBody(body, environment);
 }
 
 /** Keep encoded URLs small; the clipboard carries longer reviewed summaries. */
@@ -44,9 +97,9 @@ export function githubIssueLink(
   return url.length <= 7500
     ? { url, needsPaste: false }
     : {
-        url: `${base}?${new URLSearchParams({ title: title.slice(0, 120) })}`,
-        needsPaste: true,
-      };
+      url: `${base}?${new URLSearchParams({ title: title.slice(0, 120) })}`,
+      needsPaste: true,
+    };
 }
 
 export interface CreatedIssue {
@@ -90,7 +143,7 @@ function result(
     value.number < 1 ||
     typeof value.html_url !== 'string' ||
     value.html_url.toLowerCase() !==
-      `https://github.com/${repository.toLowerCase()}/issues/${value.number}`
+    `https://github.com/${repository.toLowerCase()}/issues/${value.number}`
   )
     throw new GitHubRequestError(
       'GitHub returned an unexpected issue response. Check the repository before retrying.',
@@ -163,6 +216,7 @@ export async function createGitHubIssue(
   draft: IssueDraft,
   reportUrl: string,
   signal?: AbortSignal,
+  environment?: SessionEnvironment,
 ): Promise<CreatedIssue> {
   const path = repositoryPath(attempt.repository);
   const response = await fetch(`https://api.github.com/repos/${path}/issues`, {
@@ -172,7 +226,7 @@ export async function createGitHubIssue(
     redirect: 'error',
     body: JSON.stringify({
       title: draft.title.trim().slice(0, 120),
-      body: `${issueBody(draft, reportUrl)}\n${marker(attempt)}`,
+      body: `${issueBody(draft, reportUrl, environment)}\n${marker(attempt)}`,
     }),
   });
   if (!response.ok)

@@ -163,6 +163,20 @@ export interface TabInfo {
 // Session
 // ----------------------------------------------------------------------------
 
+/**
+ * Best-effort browser and device environment captured at session start.
+ */
+export interface SessionEnvironment {
+  browser: string;
+  browserVersion?: string;
+  operatingSystem: string;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  devicePixelRatio?: number;
+  language?: string;
+  timezone?: string;
+}
+
 export interface Session {
   id: string;
   name: string;
@@ -172,6 +186,7 @@ export interface Session {
   tabs: TabInfo[];
   settings: CaptureSettings;
   status: SessionStatus;
+  environment?: SessionEnvironment;
   /** Per-type event counts, kept in sync for the summary UI. */
   counts: Partial<Record<EventType, number>>;
   /** Total bytes of assets, for the storage/summary UI. */

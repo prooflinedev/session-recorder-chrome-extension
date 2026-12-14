@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { githubIssueLink, issueBody, repositoryPath } from './github';
 import { cloudflareTokenUrl } from './settings';
+import type { SessionEnvironment } from '@/lib/session/types';
 
 describe('issue handoff', () => {
   it('includes a protected report link and encodes Markdown exactly', () => {
@@ -38,5 +39,42 @@ describe('issue handoff', () => {
       { key: 'page', type: 'edit' },
       { key: 'access', type: 'read' },
     ]);
+  });
+  it('includes captured environment details in the issue body', () => {
+    const environment: SessionEnvironment = {
+      browser: 'Google Chrome',
+      browserVersion: '131.0.0.0',
+      operatingSystem: 'Linux',
+      viewportWidth: 1366,
+      viewportHeight: 768,
+      devicePixelRatio: 1,
+      language: 'en-US',
+      timezone: 'Asia/Kolkata',
+    };
+
+    const body = issueBody(
+      { title: 'Checkout failure', body: 'Checkout returns 500.' },
+      'https://abc.reports.pages.dev',
+      environment,
+    );
+
+    expect(body).toContain('### Recorded environment');
+    expect(body).toContain('Google Chrome 131\\.0\\.0\\.0');
+    expect(body).toContain('Linux');
+    expect(body).toContain('1366 × 768');
+    expect(body).toContain('Device Pixel Ratio:** 1');
+    expect(body).toContain('en\\-US');
+    expect(body).toContain('Asia/Kolkata');
+  });
+
+  it('keeps the existing issue body when environment is unavailable', () => {
+    const body = issueBody(
+      { title: 'Checkout failure', body: 'Checkout returns 500.' },
+      'https://abc.reports.pages.dev',
+    );
+
+    expect(body).not.toContain('### Recorded environment');
+    expect(body).toContain('Checkout returns 500.');
+    expect(body).toContain('### Recorded session');
   });
 });

@@ -11,7 +11,9 @@ import {
   isSummaryConfigured,
 } from './summary';
 import { publishReport, validateFiles, waitForDeployment } from './cloudflare';
+import type { SessionEnvironment } from '@/lib/session/types';
 import {
+  appendEnvironmentToIssueBody,
   createGitHubIssue,
   findCreatedIssue,
   GitHubRequestError,
@@ -31,6 +33,7 @@ interface FileIssueInput {
   progress: (message: string) => void;
   signal: AbortSignal;
   stage?: (stage: FilingStage) => void;
+  environment?: SessionEnvironment;
 }
 /** One transaction, with durable checkpoints before each external side effect. */
 export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
@@ -205,7 +208,13 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
       ? await fileProoflineIssue(
           settings.proofline!,
           attempt,
-          saved.draft,
+          {
+            ...saved.draft,
+            body: appendEnvironmentToIssueBody(
+              saved.draft.body,
+              input.environment,
+            ),
+          },
           signal,
           false,
           progress,
@@ -216,6 +225,7 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
           saved.draft,
           publicationUrl(saved.publication!),
           signal,
+          input.environment,
         );
     await checkpoint({ issue, attempt: undefined });
   } catch (error) {
