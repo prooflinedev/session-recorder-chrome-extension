@@ -427,7 +427,7 @@ export default defineContentScript({
     const syncWithRecorder = async (): Promise<void> => {
       try {
         const reply = await sendMessage({ kind: 'content/hello' });
-        setActive(reply.active);
+        setActive(reply.active, reply.hoverDwellMs);
         setSuspended(reply.annotating, reply.pointing);
       } catch {
         /* background not ready — stays dormant until a setActive arrives */

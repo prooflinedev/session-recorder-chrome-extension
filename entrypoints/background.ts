@@ -702,6 +702,13 @@ class Orchestrator {
     if (!session) return { ok: false };
     this.paused = false;
     session.status = 'recording';
+    // A page that loaded or was restored while paused was told "not recording".
+    // An open screenshot markup keeps its tab suspended until it exits.
+    if (!this.annotating) {
+      for (const t of session.tabs) {
+        void sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
+      }
+    }
     if (this.micOn) void this.sendToOffscreen({ kind: 'audio/resume' });
     if (this.videoOn) await this.resumeVideo();
     await this.persistSession();
@@ -1035,7 +1042,7 @@ class Orchestrator {
         const tabId = sender.tab?.id;
         const active =
           !!this.current && tabId !== undefined && this.isSessionTab(tabId);
-        return { active: active && !this.paused, annotating: this.annotating, pointing: this.pointing && !this.paused, micOn: this.micOn };
+        return { active: active && !this.paused, annotating: this.annotating, pointing: this.pointing && !this.paused, micOn: this.micOn, hoverDwellMs: this.current?.settings.hoverDwellMs };
       }
       case 'dictation/focus': {
         const tabId = sender.tab?.id;

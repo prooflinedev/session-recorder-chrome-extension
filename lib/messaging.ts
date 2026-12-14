@@ -140,7 +140,7 @@ export type ResponseFor = {
   'session/rename': { ok: boolean };
   'capture/event': { ok: boolean };
   'capture/fileBlob': { ok: boolean };
-  'content/hello': { active: boolean; annotating: boolean; pointing: boolean; micOn: boolean };
+  'content/hello': { active: boolean; annotating: boolean; pointing: boolean; micOn: boolean; hoverDwellMs?: number };
   'dictation/focus': { ok: boolean; micOn: boolean };
   'dictation/blur': { ok: boolean };
   'dictation/mic': { ok: boolean; micOn: boolean; error?: string };
