@@ -268,3 +268,91 @@ for (const pause of [false, true]) {
     expect(fromB.filter((e) => e.type === 'input').map((e) => e.payload?.value)).toEqual(['SAVE20']);
   });
 }
+
+test('comment mode in one recording does not stick to an unrecorded restored page', async ({
+  context,
+  background,
+}) => {
+  await trackRestores(context);
+  // Tab B is not recorded yet; its checkout page is cached.
+  const pageB = await context.newPage();
+  await pageB.goto('/checkout.html?tab=b');
+  await pageB.goto('/?tab=b');
+
+  // Tab A records with comment mode on while tab B goes Back.
+  const pageA = await context.newPage();
+  await pageA.goto('/?tab=a');
+  const tabA = await tabIdForUrl(background, 'http://localhost:5319/?tab=a');
+  const first = await dispatch<StartRes>(background, { kind: 'session/start', tabId: tabA });
+  expect(first.ok).toBe(true);
+  await pageA.waitForTimeout(500);
+  await dispatch(background, { kind: 'point-annotation/toggle', on: true });
+  await pageB.goBack({ waitUntil: 'commit' });
+  await expect(pageB.locator('#apply')).toBeVisible();
+  expect(await restoredCount(pageB)).toBe(1);
+  await pageB.waitForTimeout(500);
+  await dispatch(background, { kind: 'session/stop' });
+
+  // A later recording of tab B captures what the user does there.
+  const tabB = await tabIdForUrl(background, 'http://localhost:5319/checkout.html?tab=b');
+  const second = await dispatch<StartRes>(background, { kind: 'session/start', tabId: tabB });
+  expect(second.ok).toBe(true);
+  await pageB.waitForTimeout(800);
+  await applyPromo(pageB);
+
+  await dispatch(background, { kind: 'session/stop' });
+  const { events } = await dispatch<{ events: Ev[] }>(background, {
+    kind: 'events/get',
+    sessionId: second.session!.id,
+  });
+  expect(events.filter((e) => e.type === 'click').map((e) => e.payload?.descriptor?.id)).toEqual([
+    'apply',
+  ]);
+  expect(events.filter((e) => e.type === 'input').map((e) => e.payload?.value)).toEqual(['SAVE20']);
+});
+
+/**
+ * Screenshot markup belongs to the page that opened it. Going Back in that same
+ * tab ends the markup, and the restored page records, whether or not the
+ * recording was paused and resumed meanwhile.
+ */
+for (const pause of [false, true]) {
+  test(`going Back from open markup records on the restored page${pause ? ' after pause and resume' : ''}`, async ({
+    context,
+    background,
+  }) => {
+    const page = await context.newPage();
+    await trackRestores(page);
+    await page.goto('/checkout.html');
+    await page.goto('/');
+
+    const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+    const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+    expect(started.ok).toBe(true);
+    await page.waitForTimeout(500);
+    expect(await dispatch<{ annotating: boolean }>(background, { kind: 'annotation/toggle' })).toMatchObject({
+      annotating: true,
+    });
+
+    if (pause) await dispatch(background, { kind: 'session/pause' });
+    await page.goBack({ waitUntil: 'commit' });
+    await expect(page.locator('#apply')).toBeVisible();
+    expect(await restoredCount(page)).toBe(1);
+    await page.waitForTimeout(500);
+    if (pause) {
+      await dispatch(background, { kind: 'session/resume' });
+      await page.waitForTimeout(500);
+    }
+    const state = await dispatch<{ annotating?: boolean }>(background, { kind: 'session/getState' });
+    expect(state.annotating ?? false).toBe(false);
+    await applyPromo(page);
+
+    await dispatch(background, { kind: 'session/stop' });
+    const { events } = await dispatch<{ events: Ev[] }>(background, {
+      kind: 'events/get',
+      sessionId: started.session!.id,
+    });
+    expect(events.filter((e) => e.type === 'click').map((e) => e.payload?.descriptor?.id)).toEqual(['apply']);
+    expect(events.filter((e) => e.type === 'input').map((e) => e.payload?.value)).toEqual(['SAVE20']);
+  });
+}
