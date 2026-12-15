@@ -84,12 +84,13 @@ test('files an issue in one click with an automatic summary and protected report
   extensionId,
 }) => {
   const page = await context.newPage();
-  await page.goto('/');
+  await page.goto('/build.html');
   const started = await dispatch<{ ok: boolean; session: { id: string } }>(background, {
     kind: 'session/start',
     tabId: await tabIdForUrl(background, 'http://localhost:5319'),
   });
   expect(started.ok).toBe(true);
+  await page.waitForTimeout(800); // the build meta tag is read on start
   await dispatch(background, {
     kind: 'marker/add',
     name: 'Checkout unexpectedly returns an error',
@@ -219,6 +220,7 @@ test('files an issue in one click with an automatic summary and protected report
       expect(payload.title).toBe('Checkout shows an error');
       expect(payload.body).toContain(reportUrl);
       expect(payload.body).toContain('session-recorder:');
+      expect(payload.body).toContain('**App build:** `1.0.0`');
       await route.fulfill({
         status: 201,
         json: { number: 42, html_url: 'https://github.com/owner/repository/issues/42' },

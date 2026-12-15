@@ -43,6 +43,17 @@ Note the following:
 - Asset naming embeds the sequence and timestamp (`{seq}-{mmss}`) so files sort in capture order and cross-reference the `[mm:ss]` marks in `report.md`.
 - We include only assets still referenced by a surviving event. The exceptions are annotation screenshots, audio, and file assets, which we always include regardless of level because they are protected signal.
 
+## App build
+
+The report header has an `App build` line that names the deployed build of the recorded app and where it was read from, for example `` `a1b2c3d` (`x-commit-sha` response header) ``. The same line is added to GitHub issues filed from the report. We read response headers (`x-commit-sha`, `x-git-sha`, `x-git-commit`, `x-release`, `x-app-version`, `x-build-id`, `x-build-version`) and meta tags (`app-version`, `version`, `build`, `build-id`, `commit`, `commit-sha`, `git-sha`, `release`), and prefer headers. The line has these outcomes:
+
+- one value: `` `a1b2c3d` (`x-commit-sha` response header) ``.
+- changed: `changed during the recording: `a` first seen at 00:00, `b` first seen at 00:42 (…)`. The timeline also gets a `> 🏷️ [mm:ss] App build `b` first seen` line at the moment the new value appeared.
+- several builds at once: `several builds serving the app: `a`, `b` (…)`. This is what a rolling deploy looks like, so it is not reported as a change.
+- nothing found: `not detected`. With more than one app origin, each origin gets its own line.
+
+Only responses from the origins the recorded tab visited count, so a third-party API or CDN header is ignored, and so is an API on another subdomain of the app. We compute the line from the full event stream, so it is the same at every verbosity level.
+
 ## Verbosity levels
 
 Levels are cumulative transform pipelines, not budget solvers. Each higher level runs the previous level's transforms plus a few more, so the output is deterministic and explainable. The token figures below are calibration targets (a chars/4 estimate), not hard runtime limits.
