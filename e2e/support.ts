@@ -190,3 +190,16 @@ export async function fulfillWebsiteRequest(route: Route, secrets: string[]): Pr
     await route.fulfill({ contentType: 'text/html', body: '<p>Website fixture</p>' });
   else await route.fulfill({ status: 404, json: { message: 'Not Found' } });
 }
+
+/** Number of recorded events of `type` in a session, read through the background's dispatcher. */
+export async function eventCount(
+  background: Worker,
+  sessionId: string,
+  type: string,
+): Promise<number> {
+  const { events } = await dispatch<{ events: Array<{ type: string }> }>(background, {
+    kind: 'events/get',
+    sessionId,
+  });
+  return events.filter((e) => e.type === type).length;
+}

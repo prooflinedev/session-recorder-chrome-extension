@@ -5,6 +5,7 @@ import {
   dispatch,
   tabIdForUrl,
   fromExtension,
+  eventCount,
   fulfillWebsiteRequest,
 } from './support';
 
@@ -90,7 +91,7 @@ test('files an issue in one click with an automatic summary and protected report
     tabId: await tabIdForUrl(background, 'http://localhost:5319'),
   });
   expect(started.ok).toBe(true);
-  await page.waitForTimeout(800); // the build meta tag is read on start
+  await expect.poll(() => eventCount(background, started.session.id, 'app-build')).toBe(1); // read on start
   await dispatch(background, {
     kind: 'marker/add',
     name: 'Checkout unexpectedly returns an error',
