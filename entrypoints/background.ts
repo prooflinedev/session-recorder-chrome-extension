@@ -338,8 +338,8 @@ class Orchestrator {
 
     // Let the screenshot policy react to the just-recorded event.
     if (this.current?.status !== 'stopping') {
-    this.screenshots.onEvent(event);
-  }
+      this.screenshots.onEvent(event);
+    }
 
     return event;
   }

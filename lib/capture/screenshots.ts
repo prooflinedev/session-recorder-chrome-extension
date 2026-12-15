@@ -29,7 +29,6 @@ export interface ScreenshotDeps {
   onScreenshotAccepted?: (size: number) => void;
 }
 
-
 interface TabEpoch {
   cancelled: boolean;
   activeCaptures: number;
@@ -91,10 +90,8 @@ async function blobToBase64(blob: Blob): Promise<string> {
   for (let i = 0; i < bytes.length; i += chunk) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
-  return btoa(binary);
-  
+  return btoa(binary);  
 }
-
 
 export class ScreenshotScheduler {
   private readonly deps: ScreenshotDeps;
@@ -205,17 +202,17 @@ export class ScreenshotScheduler {
       (!explicit && (this.paused || autoGen !== this.autoGeneration));
 
     const prev = explicit ? undefined : this.inFlightByTab.get(tabId);
-  const task = prev
-    ? prev
-        .catch(() => {})
-        .then(() =>
-          this.runCapture(tabId, trigger, explicit, contextText, isStale),
-        )
-    : this.runCapture(tabId, trigger, explicit, contextText, isStale);
+    const task = prev
+      ? prev
+          .catch(() => {})
+          .then(() =>
+            this.runCapture(tabId, trigger, explicit, contextText, isStale),
+          )
+      : this.runCapture(tabId, trigger, explicit, contextText, isStale);
 
-  if (!explicit) {
-    this.inFlightByTab.set(tabId, task);
-  }
+    if (!explicit) {
+      this.inFlightByTab.set(tabId, task);
+    }
 
     try {
       await task;
@@ -388,8 +385,7 @@ export class ScreenshotScheduler {
       if (isStale()) {
         await this.deps.deleteAsset?.(assetId);
         return;
-      
-      };
+      }
       this.deps.onScreenshotAccepted?.(size);
 
       this.deps.emit({
