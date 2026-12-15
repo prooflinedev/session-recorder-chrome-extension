@@ -373,3 +373,21 @@ protected.
 | ------ | --------------------------------------------- | ------- |
 | `text` | `string`                                      | Note text. |
 | `kind` | `'rehydrate' \| 'detach' \| 'info' \| 'warning'` | Category of system note. |
+
+---
+
+## App build events
+
+### `app-build`
+`AppBuildPayload` records one build meta tag read from the live page, such as
+`<meta name="app-version" content="1.4.2">`. There is one event per tag. It is
+low importance and not protected. Detection of the deployed build reads it
+together with response headers on `net-request` events; renderers show nothing
+for the raw event.
+
+| Field    | Type     | Meaning |
+| -------- | -------- | ------- |
+| `source` | `'meta'` | Where the value came from. Only `meta` exists today. |
+| `name`   | `string` | Meta tag name, lowercased (`app-version`, `version`, `build`, `build-id`, `commit`, `commit-sha`, `git-sha`, `release`). |
+| `value`  | `string` | Tag content, trimmed, at most 200 characters, never the redaction marker. |
+| `url`    | `string` | Page URL the tag was read from. Its origin is the app origin the build belongs to. |

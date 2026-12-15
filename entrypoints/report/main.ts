@@ -333,6 +333,10 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
       b.append(clockOf(e), tag('file'), el('span', 'r-signal__text', e.payload.fileName));
       return b;
     }
+    case 'app-build':
+      // Detection input only; it renders nothing.
+      row.hidden = true;
+      return row;
     default:
       row.className = 'r-row r-muted';
       row.append(clockOf(e), el('span', 'r-txt', descOf(e)));

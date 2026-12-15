@@ -1,0 +1,209 @@
+/**
+ * Pure detection of the deployed build of the recorded app.
+ *
+ * Builds come from response headers on captured `net-request` events and from
+ * build meta tags carried by `app-build` events. No chrome, DOM or network
+ * access; inputs are never mutated.
+ */
+
+import type {
+  AppBuildPayload,
+  CaptureSettings,
+  NetRequestPayload,
+  Session,
+  SessionEvent,
+} from '@/lib/session/types';
+import { DEFAULT_KEY_PATTERN, REDACTED, buildKeyMatcher, redactUrl, redactUrlsInText } from './redaction';
+
+/** Response header names, in priority order (lowercase). */
+export const DEFAULT_BUILD_HEADER_NAMES: readonly string[] = [
+  'x-commit-sha',
+  'x-git-sha',
+  'x-git-commit',
+  'x-release',
+  'x-app-version',
+  'x-build-id',
+  'x-build-version',
+];
+
+/** Meta tag names, in priority order (lowercase). */
+export const DEFAULT_BUILD_META_NAMES: readonly string[] = [
+  'app-version',
+  'version',
+  'build',
+  'build-id',
+  'commit',
+  'commit-sha',
+  'git-sha',
+  'release',
+];
+
+export const MAX_BUILD_VALUE_LENGTH = 200;
+
+/** Trim a build value; undefined when empty, too long or the redaction marker. */
+export function cleanBuildValue(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const v = value.trim();
+  if (!v || v.length > MAX_BUILD_VALUE_LENGTH || v.includes(REDACTED)) return undefined;
+  return v;
+}
+
+/**
+ * Clean an `app-build` payload before recording. Returns undefined when the
+ * event should be dropped.
+ */
+export function sanitizeAppBuildEvent(
+  payload: AppBuildPayload,
+  settings: Pick<CaptureSettings, 'redactionEnabled' | 'customRedaction'>,
+): AppBuildPayload | undefined {
+  const name = typeof payload.name === 'string' ? payload.name.trim().toLowerCase() : '';
+  if (!DEFAULT_BUILD_META_NAMES.includes(name)) return undefined;
+  let value = cleanBuildValue(payload.value);
+  if (value === undefined) return undefined;
+  let url = payload.url;
+  if (settings.redactionEnabled) {
+    const rules = settings.customRedaction;
+    if (DEFAULT_KEY_PATTERN.test(name) || buildKeyMatcher(rules)(name)) return undefined;
+    value = cleanBuildValue(redactUrlsInText(value, rules));
+    if (value === undefined) return undefined;
+    url = redactUrl(url, rules);
+  }
+  return { source: 'meta', name, value, url };
+}
+
+export interface AppBuildValue {
+  value: string;
+  /** Session-relative ms when the value was first seen (in a run). */
+  t: number;
+  /** URL of the request or page it came from. */
+  url: string;
+}
+
+export type AppBuildOutcome = 'single' | 'changed' | 'multiple';
+
+export interface AppBuildResult {
+  origin: string;
+  signal: { source: 'header' | 'meta'; name: string };
+  /** Ordered runs of distinct consecutive values. */
+  values: AppBuildValue[];
+  outcome: AppBuildOutcome;
+}
+
+function originOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url);
+    return u.origin === 'null' ? undefined : u.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+interface Observation {
+  origin: string;
+  source: 'header' | 'meta';
+  name: string;
+  rank: number;
+  value: string;
+  t: number;
+  url: string;
+}
+
+/** Detect the app build per app origin. */
+export function detectAppBuild(
+  session: Pick<Session, 'initialUrl' | 'tabs'>,
+  events: readonly SessionEvent[],
+): AppBuildResult[] {
+  const primary = session.tabs.find((tb) => tb.role === 'primary') ?? session.tabs[0];
+  const primaryId = primary?.tabId;
+  const appOrigins = new Map<number | undefined, Set<string>>();
+  const addOrigin = (tabId: number | undefined, url: string | undefined) => {
+    const o = originOf(url);
+    if (!o) return;
+    let set = appOrigins.get(tabId);
+    if (!set) appOrigins.set(tabId, (set = new Set()));
+    set.add(o);
+  };
+  addOrigin(primaryId, session.initialUrl);
+
+  const headerRank = new Map(DEFAULT_BUILD_HEADER_NAMES.map((n, i) => [n, i]));
+  const metaRank = new Map(DEFAULT_BUILD_META_NAMES.map((n, i) => [n, i]));
+  const obs: Observation[] = [];
+
+  const ordered = events
+    .map((e, i) => ({ e, i }))
+    .sort((a, b) => a.e.t - b.e.t || a.i - b.i)
+    .map((x) => x.e);
+
+  for (const e of ordered) {
+    switch (e.type) {
+      case 'tab-opened':
+        addOrigin(e.tabId, e.payload.url);
+        break;
+      case 'nav':
+      case 'spa-route':
+        addOrigin(e.tabId ?? primaryId, e.payload.url);
+        break;
+      case 'net-request': {
+        const p: NetRequestPayload = e.payload;
+        if (p.fromCache) break;
+        const origin = originOf(p.url);
+        if (!origin || !appOrigins.get(e.tabId ?? primaryId)?.has(origin)) break;
+        for (const h of p.responseHeaders ?? []) {
+          const name = h.name.toLowerCase();
+          const rank = headerRank.get(name);
+          const value = cleanBuildValue(h.value);
+          if (rank === undefined || value === undefined) continue;
+          obs.push({ origin, source: 'header', name, rank, value, t: e.t, url: p.url });
+        }
+        break;
+      }
+      case 'app-build': {
+        const p = e.payload;
+        const origin = originOf(p.url);
+        const name = p.name.toLowerCase();
+        const rank = metaRank.get(name);
+        const value = cleanBuildValue(p.value);
+        if (!origin || rank === undefined || value === undefined) break;
+        obs.push({ origin, source: 'meta', name, rank: 100 + rank, value, t: e.t, url: p.url });
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  const byOrigin = new Map<string, Observation[]>();
+  for (const o of obs) {
+    const list = byOrigin.get(o.origin);
+    if (list) list.push(o);
+    else byOrigin.set(o.origin, [o]);
+  }
+
+  const results: AppBuildResult[] = [];
+  for (const [origin, list] of byOrigin) {
+    const best = list.reduce((a, b) => (b.rank < a.rank ? b : a));
+    const same = list.filter((o) => o.source === best.source && o.name === best.name);
+    const values: AppBuildValue[] = [];
+    for (const o of same) {
+      if (values[values.length - 1]?.value === o.value) continue;
+      values.push({ value: o.value, t: o.t, url: o.url });
+    }
+    const distinct = new Set(values.map((v) => v.value)).size;
+    const outcome: AppBuildOutcome =
+      distinct <= 1 ? 'single' : distinct === values.length ? 'changed' : 'multiple';
+    results.push({
+      origin,
+      signal: { source: best.source, name: best.name },
+      values: outcome === 'multiple' ? firstSeen(values) : values,
+      outcome,
+    });
+  }
+  return results;
+}
+
+/** For interleaved values, list each distinct value once at its first sighting. */
+function firstSeen(values: AppBuildValue[]): AppBuildValue[] {
+  const seen = new Set<string>();
+  return values.filter((v) => (seen.has(v.value) ? false : (seen.add(v.value), true)));
+}

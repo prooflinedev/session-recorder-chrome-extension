@@ -69,7 +69,9 @@ export type EventType =
   | 'marker'
   | 'note'
   // system
-  | 'session-note';
+  | 'session-note'
+  // app build
+  | 'app-build';
 
 // ----------------------------------------------------------------------------
 // Shared value objects
@@ -463,6 +465,21 @@ export interface SessionNotePayload {
   kind: 'rehydrate' | 'detach' | 'info' | 'warning';
 }
 
+/**
+ * One build meta tag read from the live page (for example
+ * `<meta name="app-version" content="1.4.2">`). One event per tag. Used only to
+ * detect the deployed build of the recorded app; it is not rendered.
+ */
+export interface AppBuildPayload {
+  source: 'meta';
+  /** Meta tag name, lowercased. */
+  name: string;
+  /** Tag content, trimmed. */
+  value: string;
+  /** Page URL the tag was read from. */
+  url: string;
+}
+
 // ----------------------------------------------------------------------------
 // Event union
 // ----------------------------------------------------------------------------
@@ -492,6 +509,7 @@ export interface EventPayloadMap {
   marker: MarkerPayload;
   note: NotePayload;
   'session-note': SessionNotePayload;
+  'app-build': AppBuildPayload;
 }
 
 export interface BaseEvent<T extends EventType = EventType> {

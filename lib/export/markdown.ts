@@ -447,6 +447,9 @@ function renderEvent(
       lines.push(`> ℹ️ ${clock} (${e.payload.kind}) ${escapeInline(e.payload.text)}`);
       break;
     }
+    case 'app-build':
+      // Detected build info is summarized elsewhere; the raw tag renders nothing.
+      break;
 
     default:
       assertNever(e);

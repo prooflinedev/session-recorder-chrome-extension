@@ -251,7 +251,16 @@ export class SessionBuilder {
   net(
     method: string,
     url: string,
-    opts?: { status?: number; reqBody?: string; resBody?: string; mime?: string },
+    opts?: {
+      status?: number;
+      reqBody?: string;
+      resBody?: string;
+      mime?: string;
+      /** Extra response headers, appended after content-type. */
+      headers?: Record<string, string>;
+      fromCache?: boolean;
+      tabId?: number;
+    },
   ): this {
     const status = opts?.status ?? 200;
     const mime = opts?.mime ?? 'application/json';
@@ -267,7 +276,11 @@ export class SessionBuilder {
         { name: 'accept', value: 'application/json' },
         { name: 'content-type', value: 'application/json' },
       ],
-      responseHeaders: [{ name: 'content-type', value: mime }],
+      responseHeaders: [
+        { name: 'content-type', value: mime },
+        ...Object.entries(opts?.headers ?? {}).map(([name, value]) => ({ name, value })),
+      ],
+      ...(opts?.fromCache ? { fromCache: true } : {}),
       mime,
       // Epoch ms, like real capture.
       timing: { startedAt: this.session.startedAt + this.t + STEP_MS, durationMs: 42 },
@@ -277,7 +290,24 @@ export class SessionBuilder {
     if (reqBody) payload.requestBody = reqBody;
     const resBody = netBody(opts?.resBody, mime);
     if (resBody) payload.responseBody = resBody;
-    this.push('net-request', payload);
+    this.push('net-request', payload, opts?.tabId);
+    return this;
+  }
+
+  /** A build meta tag read from the page at `url`. */
+  appBuild(name: string, value: string, url = 'https://app.example.com/', tabId?: number): this {
+    this.push('app-build', { source: 'meta', name, value, url }, tabId);
+    return this;
+  }
+
+  /** A tab opened at `url` (for multi-tab origin tracking). */
+  tabOpened(tabId: number, url: string): this {
+    this.push('tab-opened', { url }, tabId);
+    return this;
+  }
+
+  spaRoute(url: string): this {
+    this.push('spa-route', { url, method: 'pushState' });
     return this;
   }
 

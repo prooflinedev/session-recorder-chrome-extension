@@ -202,6 +202,7 @@ function groupItems(events: SessionEvent[]): TimelineItem[] {
     run = [];
   };
   for (const e of events) {
+    if (e.type === 'app-build') continue; // detection input only; renders nothing
     if (e.type === 'net-request') {
       run.push(e);
     } else {
@@ -387,6 +388,8 @@ function visualFor(e: SessionEvent): Visual {
       return { Icon: StickyNote, label: truncate(e.payload.text), tone: 'signal' };
     case 'session-note':
       return { Icon: Info, label: truncate(e.payload.text), tone: 'muted' };
+    case 'app-build':
+      return { Icon: Info, label: '', tone: 'muted' };
     default:
       return assertNever(e);
   }
