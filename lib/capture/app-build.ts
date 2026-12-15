@@ -10,6 +10,7 @@ import type {
   AppBuildPayload,
   CaptureSettings,
   NetRequestPayload,
+  RawEvent,
   Session,
   SessionEvent,
 } from '@/lib/session/types';
@@ -69,6 +70,20 @@ export function sanitizeAppBuildEvent(
     url = redactUrl(url, rules);
   }
   return { source: 'meta', name, value, url };
+}
+
+/**
+ * Background-side gate for a raw capture event: `app-build` events are
+ * sanitized with the session settings (content scripts never see them) and
+ * dropped when invalid; every other event passes through untouched.
+ */
+export function sanitizeRawAppBuild(
+  raw: RawEvent,
+  settings: Pick<CaptureSettings, 'redactionEnabled' | 'customRedaction'>,
+): RawEvent | undefined {
+  if (raw.type !== 'app-build') return raw;
+  const payload = sanitizeAppBuildEvent(raw.payload as AppBuildPayload, settings);
+  return payload ? ({ ...raw, payload } as RawEvent) : undefined;
 }
 
 export interface AppBuildValue {

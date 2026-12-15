@@ -67,6 +67,7 @@ import { DebuggerManager } from '@/lib/capture/debugger';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
 import { ScreenshotScheduler } from '@/lib/capture/screenshots';
+import { sanitizeRawAppBuild } from '@/lib/capture/app-build';
 import { MultiTabTracker } from '@/lib/capture/multitab';
 import { newId } from '@/lib/util/ids';
 import { transcribe } from '@/lib/transcription';
@@ -1020,8 +1021,11 @@ class Orchestrator {
 
       // --- capture (content -> bg) ---
       case 'capture/event': {
-        const raw = { ...msg.event, tabId: msg.event.tabId ?? sender.tab?.id };
-        this.recordEvent(raw);
+        const withTab = { ...msg.event, tabId: msg.event.tabId ?? sender.tab?.id };
+        const raw = this.current
+          ? sanitizeRawAppBuild(withTab, this.current.settings)
+          : withTab;
+        if (raw) this.recordEvent(raw);
         return { ok: true };
       }
       case 'capture/fileBlob':

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SessionBuilder } from '@/lib/fixtures/session-builder';
 import { makeDefaultSettings } from '@/lib/session/settings';
+import type { RawEvent } from '@/lib/session/types';
 import { REDACTED } from './redaction';
 import {
   DEFAULT_BUILD_HEADER_NAMES,
@@ -8,6 +9,7 @@ import {
   cleanBuildValue,
   detectAppBuild,
   sanitizeAppBuildEvent,
+  sanitizeRawAppBuild,
 } from './app-build';
 
 const APP = 'https://app.example.com';
@@ -195,5 +197,40 @@ describe('sanitizeAppBuildEvent', () => {
     expect(sanitizeAppBuildEvent(tag('build', v), off)!.value).toBe(v);
     const clean = 'https://ci.example.com/run?id=7';
     expect(sanitizeAppBuildEvent(tag('build', clean), on)!.value).toBe(clean);
+  });
+});
+
+describe('sanitizeRawAppBuild', () => {
+  const on = makeDefaultSettings();
+  const off = { ...makeDefaultSettings(), redactionEnabled: false };
+  const raw = (name: string, value: string): RawEvent => ({
+    type: 'app-build',
+    at: 1,
+    tabId: 3,
+    payload: { source: 'meta', name, value, url: `${APP}/` },
+  });
+
+  it('passes other event types through untouched', () => {
+    const e: RawEvent = { type: 'note', at: 1, payload: { text: 'hi' } } as RawEvent;
+    expect(sanitizeRawAppBuild(e, on)).toBe(e);
+  });
+
+  it('drops invalid names and values', () => {
+    expect(sanitizeRawAppBuild(raw('viewport', '1'), on)).toBeUndefined();
+    expect(sanitizeRawAppBuild(raw('version', '   '), on)).toBeUndefined();
+    expect(sanitizeRawAppBuild(raw('version', 'x'.repeat(201)), off)).toBeUndefined();
+  });
+
+  it('keeps a valid tag and its tab', () => {
+    expect(sanitizeRawAppBuild(raw('Version', ' 1.0 '), on)).toMatchObject({
+      tabId: 3,
+      payload: { name: 'version', value: '1.0' },
+    });
+  });
+
+  it('redacts when on and not when off', () => {
+    const v = 'https://ci.example.com/run?token=abc123';
+    expect(sanitizeRawAppBuild(raw('build', v), on)).toBeUndefined();
+    expect((sanitizeRawAppBuild(raw('build', v), off)!.payload as { value: string }).value).toBe(v);
   });
 });

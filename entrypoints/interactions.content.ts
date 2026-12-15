@@ -11,6 +11,7 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 
 import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descriptor';
+import { createBuildMetaReader } from '@/lib/dom/build-meta';
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import type {
@@ -398,16 +399,33 @@ export default defineContentScript({
       pointing = nextPointing;
     }
 
+    // Build meta tags: read on every activation (open tab at record start,
+    // fresh load via content/hello); the reader dedupes until deactivation.
+    const buildMeta = createBuildMetaReader({
+      doc: document,
+      win: window,
+      isActive: () => active,
+      post: (payload) => void safeSend({ type: 'app-build', at: Date.now(), payload }),
+    });
+
     function setActive(next: boolean, dwell?: number): void {
       if (typeof dwell === 'number') hoverDwellMs = dwell;
       // Resuming active capture also lifts any annotation pause. The background
       // sends setActive(true) after an annotation exits (rather than
       // content/annotate{on:false}, which would race the next editor).
       if (next) setSuspended(false, pointing);
-      if (next === active) return;
+      if (next === active) {
+        if (active) buildMeta.read();
+        return;
+      }
       active = next;
-      if (active) attach();
-      else detach();
+      if (active) {
+        attach();
+        buildMeta.read();
+      } else {
+        detach();
+        buildMeta.reset(); // a later activation reads the tags again
+      }
     }
 
     // -- lifecycle -----------------------------------------------------------
