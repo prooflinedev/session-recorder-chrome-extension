@@ -17,6 +17,7 @@ import {
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { formatClock } from '@/lib/export/markdown';
+import { appBuildLines } from '@/lib/capture/app-build';
 import type { VerbosityLevel } from '@/lib/session/types';
 import {
   isProoflinePublication,
@@ -378,6 +379,18 @@ function ReportDetails({ share }: { share: ShareModel }) {
               )}
           </dd>
         </div>
+        {state.appBuild.length > 0 && (
+          <div>
+            <dt>App build</dt>
+            <dd>
+              {appBuildLines(state.appBuild, { clock: formatClock, code: (t) => t }).map(
+                (line) => (
+                  <div key={line}>{line}</div>
+                ),
+              )}
+            </dd>
+          </div>
+        )}
       </dl>
       <p className="report-protection">
         <LockKeyhole size={13} />

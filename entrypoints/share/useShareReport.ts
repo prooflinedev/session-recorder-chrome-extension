@@ -59,8 +59,9 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
         data.events,
         data.assets.map(({ blob: _blob, ...meta }) => meta),
       );
-      const buildLine = appBuildIssueLine(detectAppBuild(data.session, data.events), formatClock);
-      dispatch({ type: 'prepared', files, evidence, buildLine });
+      const appBuild = detectAppBuild(data.session, data.events);
+      const buildLine = appBuildIssueLine(appBuild, formatClock);
+      dispatch({ type: 'prepared', files, evidence, buildLine, appBuild });
     } catch (error) {
       if (revision === preparation.current)
         dispatch({ type: 'error', message: errorMessage(error) });

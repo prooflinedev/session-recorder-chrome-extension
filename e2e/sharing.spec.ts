@@ -237,6 +237,7 @@ test('files an issue in one click with an automatic summary and protected report
   });
   await page.goto(extUrl(extensionId, `share.html?session=${sessionId}&level=L2`));
   await expect(page.getByRole('checkbox')).toHaveCount(0);
+  await expect(page.locator('dt', { hasText: 'App build' }).locator('xpath=following-sibling::dd')).toContainText('1.0.0');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({
     path: '/tmp/session-recorder-file-mobile.png',

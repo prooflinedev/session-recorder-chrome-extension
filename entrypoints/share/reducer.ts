@@ -4,6 +4,7 @@ import type { ExportFile } from '@/lib/export/bundle';
 import { defaultSharingSettings, preferredRepository, type SharingSettings } from '@/lib/sharing/settings';
 import { initialDraft, type Publication, type SavedDraft } from '@/lib/sharing/draft';
 import type { IssueDraft } from '@/lib/sharing/summary';
+import type { AppBuildResult } from '@/lib/capture/app-build';
 
 export interface ShareState {
   summaryRequestId?: string;
@@ -13,6 +14,8 @@ export interface ShareState {
   files: ExportFile[];
   evidence: string;
   buildLine?: string;
+  /** Detection result the row and the issue line both come from. */
+  appBuild: AppBuildResult[];
   draft: IssueDraft;
   repository: string;
   publication?: Publication;
@@ -32,7 +35,7 @@ export type ShareAction =
   | { type: 'loaded'; session: Session; settings: SharingSettings; saved?: SavedDraft }
   | { type: 'settings'; settings: SharingSettings }
   | { type: 'prepare'; level: VerbosityLevel }
-  | { type: 'prepared'; files: ExportFile[]; evidence: string; buildLine?: string }
+  | { type: 'prepared'; files: ExportFile[]; evidence: string; buildLine?: string; appBuild: AppBuildResult[] }
   | { type: 'draft'; draft: IssueDraft; source?: ShareState['draftSource'] }
   | { type: 'saved'; saved: SavedDraft }
   | { type: 'repository'; repository: string }
@@ -51,6 +54,7 @@ export function initialShareState(level: VerbosityLevel): ShareState {
     level,
     files: [],
     evidence: '',
+    appBuild: [],
     draft: { title: '', body: '' },
     repository: '',
     loading: true,
@@ -99,6 +103,7 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         files: action.files,
         evidence: action.evidence,
         buildLine: action.buildLine,
+        appBuild: action.appBuild,
         preparing: false,
       };
     case 'draft':
