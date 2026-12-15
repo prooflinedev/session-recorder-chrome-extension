@@ -222,3 +222,93 @@ function firstSeen(values: AppBuildValue[]): AppBuildValue[] {
   const seen = new Set<string>();
   return values.filter((v) => (seen.has(v.value) ? false : (seen.add(v.value), true)));
 }
+
+// ----------------------------------------------------------------------------
+// Wording shared by report.md, the report page and the GitHub issue
+// ----------------------------------------------------------------------------
+
+export interface AppBuildFormatOptions {
+  /** Format a session-relative time, e.g. `formatClock`. */
+  clock: (ms: number) => string;
+  /** Wrap a value as code. Defaults to a Markdown code span; the page passes plain text. */
+  code?: (text: string) => string;
+}
+
+const markdownCode = (s: string): string => `\`${s}\``;
+
+/**
+ * Make page-supplied text safe to show as code: control characters and
+ * newlines become spaces, backticks are dropped, so it cannot close the code
+ * span or start a mention, link or heading.
+ */
+export function safeBuildText(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/`/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function signalText(r: AppBuildResult, code: (s: string) => string): string {
+  const name = code(safeBuildText(r.signal.name));
+  return r.signal.source === 'header' ? `${name} response header` : `${name} meta tag`;
+}
+
+function lineFor(r: AppBuildResult, opts: AppBuildFormatOptions): string {
+  const code = opts.code ?? markdownCode;
+  const val = (v: AppBuildValue) => code(safeBuildText(v.value));
+  const signal = signalText(r, code);
+  switch (r.outcome) {
+    case 'single':
+      return `${val(r.values[0]!)} (${signal})`;
+    case 'changed':
+      return `changed during the recording: ${r.values
+        .map((v) => `${val(v)} first seen at ${opts.clock(v.t)}`)
+        .join(', ')} (${signal})`;
+    case 'multiple':
+      return `several builds serving the app: ${r.values.map(val).join(', ')} (${signal})`;
+  }
+}
+
+function originLabel(r: AppBuildResult, code: (s: string) => string): string {
+  return code(safeBuildText(r.origin));
+}
+
+/** One line per app origin (prefixed with the origin when there are several). */
+export function appBuildLines(
+  results: readonly AppBuildResult[],
+  opts: AppBuildFormatOptions,
+): string[] {
+  if (results.length === 0) return ['not detected'];
+  const code = opts.code ?? markdownCode;
+  if (results.length === 1) return [lineFor(results[0]!, opts)];
+  return results.map((r) => `${originLabel(r, code)}: ${lineFor(r, opts)}`);
+}
+
+/** Timeline entries for builds that changed: one per first-seen value. */
+export function appBuildChanges(
+  results: readonly AppBuildResult[],
+  opts: AppBuildFormatOptions,
+): { t: number; text: string }[] {
+  const code = opts.code ?? markdownCode;
+  const out: { t: number; text: string }[] = [];
+  for (const r of results) {
+    if (r.outcome !== 'changed') continue;
+    const where = results.length > 1 ? ` on ${originLabel(r, code)}` : '';
+    for (const v of r.values)
+      out.push({ t: v.t, text: `App build ${code(safeBuildText(v.value))} first seen${where}` });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/**
+ * The issue's build text, or undefined when nothing was detected. Added when
+ * the issue is sent, never stored in the draft.
+ */
+export function appBuildIssueLine(
+  results: readonly AppBuildResult[],
+  clock: (ms: number) => string,
+): string | undefined {
+  if (results.length === 0) return undefined;
+  const lines = appBuildLines(results, { clock });
+  return lines.length === 1
+    ? `**App build:** ${lines[0]}`
+    : `**App build:**\n${lines.map((l) => `- ${l}`).join('\n')}`;
+}

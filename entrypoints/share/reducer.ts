@@ -12,6 +12,7 @@ export interface ShareState {
   level: VerbosityLevel;
   files: ExportFile[];
   evidence: string;
+  buildLine?: string;
   draft: IssueDraft;
   repository: string;
   publication?: Publication;
@@ -31,7 +32,7 @@ export type ShareAction =
   | { type: 'loaded'; session: Session; settings: SharingSettings; saved?: SavedDraft }
   | { type: 'settings'; settings: SharingSettings }
   | { type: 'prepare'; level: VerbosityLevel }
-  | { type: 'prepared'; files: ExportFile[]; evidence: string }
+  | { type: 'prepared'; files: ExportFile[]; evidence: string; buildLine?: string }
   | { type: 'draft'; draft: IssueDraft; source?: ShareState['draftSource'] }
   | { type: 'saved'; saved: SavedDraft }
   | { type: 'repository'; repository: string }
@@ -97,6 +98,7 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         ...state,
         files: action.files,
         evidence: action.evidence,
+        buildLine: action.buildLine,
         preparing: false,
       };
     case 'draft':

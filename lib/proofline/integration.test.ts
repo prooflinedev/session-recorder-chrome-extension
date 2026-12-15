@@ -6,7 +6,9 @@ import {
   type ProoflineSettings,
 } from './settings';
 import { runProoflineAi } from './ai';
-import { publishProoflineReport } from './reports';
+import { fileProoflineIssue, publishProoflineReport } from './reports';
+import { fileIssue } from '@/lib/sharing/file-issue';
+import { defaultSharingSettings } from '@/lib/sharing/settings';
 import { configuredRepositories, loadSharingSettings } from '@/lib/sharing/settings';
 import type { ProoflinePublication } from '@/lib/sharing/draft';
 import { beginProoflineSignIn } from './auth';
@@ -185,6 +187,94 @@ describe('Proofline integration boundaries', () => {
     await expect(beginProoflineSignIn(new AbortController().signal)).rejects.toThrow(
       'invalid sign-in address',
     );
+  });
+});
+
+describe('Proofline managed issue build line', () => {
+  const attempt = {
+    id: 'attempt-1',
+    repository: 'alice/app',
+    startedAt: new Date().toISOString(),
+    proofline: { organizationId: org, reportId: 'report-1', repositoryId: 'r1' },
+  };
+  const draft = { title: 'Title', body: 'Summary' };
+  const line = '**App build:** `a1b2c3d` (`x-commit-sha` response header)';
+  const complete = { status: 'complete', number: 7, url: 'https://github.com/alice/app/issues/7' };
+  function stubFetch() {
+    const calls: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url, init });
+        return Response.json(complete);
+      }),
+    );
+    return calls;
+  }
+  it('sends the body with the build line, leaving the draft alone', async () => {
+    const calls = stubFetch();
+    const d = { ...draft };
+    await fileProoflineIssue(managed(), attempt, d, new AbortController().signal, false, () => {}, line);
+    const sent = JSON.parse(calls[0]!.init.body as string);
+    expect(sent.body).toBe(`Summary\n\n${line}\n`);
+    expect(d).toEqual(draft);
+  });
+  it('sends the plain body when no build was detected', async () => {
+    const calls = stubFetch();
+    await fileProoflineIssue(managed(), attempt, draft, new AbortController().signal);
+    expect(JSON.parse(calls[0]!.init.body as string).body).toBe('Summary');
+  });
+  it('resume reads the job and sends no body', async () => {
+    const calls = stubFetch();
+    await fileProoflineIssue(managed(), attempt, draft, new AbortController().signal, true, () => {}, line);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toContain('/reports/report-1/issues/attempt-1');
+    expect(calls[0]!.init.body).toBeUndefined();
+  });
+  it('does not duplicate the line when the same request is sent twice', async () => {
+    const calls = stubFetch();
+    for (let i = 0; i < 2; i++)
+      await fileProoflineIssue(managed(), attempt, draft, new AbortController().signal, false, () => {}, line);
+    const bodies = calls.map((c) => JSON.parse(c.init.body as string).body as string);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(bodies[1]!.match(/App build/g)).toHaveLength(1);
+  });
+  it('fileIssue carries the line to the managed request but not to the saved draft or a resumed check', async () => {
+    const calls = stubFetch();
+    const publication: ProoflinePublication = {
+      provider: 'proofline',
+      id: 'report-1',
+      organizationId: org,
+      url: `https://proofline.sh/recorder/reports/${org}/report-1`,
+      level: 'L1',
+      requestId: 'req',
+      attachments: [],
+    };
+    const snapshots: unknown[] = [];
+    const base = {
+      saved: { draft, draftSource: 'edited' as const, repository: 'alice/app', publication },
+      settings: { ...defaultSharingSettings(), proofline: managed() },
+      files: [{ path: 'report.md', text: '# Report' }],
+      evidence: '',
+      level: 'L1' as const,
+      buildLine: line,
+      save: async (v: unknown) => void snapshots.push(v),
+      progress: () => {},
+      signal: new AbortController().signal,
+    };
+    const result = await fileIssue(base);
+    const post = calls.find((c) => c.url.endsWith('/issue'))!;
+    expect(JSON.parse(post.init.body as string).body).toContain(line);
+    expect(result.draft.body).toBe('Summary');
+    expect(JSON.stringify(snapshots)).not.toContain('App build');
+    // A retry after an uncertain attempt only reads the job.
+    calls.length = 0;
+    await fileIssue({
+      ...base,
+      saved: { ...base.saved, attempt },
+    });
+    expect(calls.every((c) => c.init.body === undefined || !String(c.init.body).includes('App build'))).toBe(true);
+    expect(calls.some((c) => c.url.endsWith('/issue'))).toBe(false);
   });
 });
 

@@ -168,6 +168,17 @@ describe('summary providers', () => {
     expect(evidence).not.toContain('at handler');
     expect(evidence.length).toBeLessThan(SUMMARY_INPUT_LIMIT);
   });
+  it('does not mention the detected build, so the AI input is unchanged', () => {
+    const base = () => new SessionBuilder().nav('https://app.example.com/').annotation([{ tool: 'text', text: 'Fix the title', color: '#fff', strokeWidth: 1 }]).note('Looks off');
+    const plain = base().build();
+    const withBuild = base()
+      .appBuild('version', 'BUILD-9.9.9')
+      .net('GET', 'https://app.example.com/x', { headers: { 'x-commit-sha': 'SHA-abc123' } })
+      .build();
+    const evidence = summaryEvidence(withBuild.session, withBuild.events, []);
+    expect(evidence).not.toMatch(/BUILD-9\.9\.9|SHA-abc123|App build/i);
+    expect(summaryEvidence(plain.session, plain.events, [])).not.toMatch(/App build/i);
+  });
   it('generates a short session name with the same annotation-first context', async () => {
     const fetcher = vi.fn().mockResolvedValue(Response.json({ choices: [{ message: { content: '{"title":"Finishing recipes: help and empty states"}' } }] }));
     vi.stubGlobal('fetch', fetcher);

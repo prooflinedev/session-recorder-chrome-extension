@@ -32,6 +32,8 @@ import {
   type IssueDraft,
 } from '@/lib/sharing/summary';
 import { fileIssue } from '@/lib/sharing/file-issue';
+import { detectAppBuild, appBuildIssueLine } from '@/lib/capture/app-build';
+import { formatClock } from '@/lib/export/markdown';
 import { issueBody, repositoryPath } from '@/lib/sharing/github';
 import { initialShareState, shareReducer, type ShareState } from './reducer';
 
@@ -57,7 +59,8 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
         data.events,
         data.assets.map(({ blob: _blob, ...meta }) => meta),
       );
-      dispatch({ type: 'prepared', files, evidence });
+      const buildLine = appBuildIssueLine(detectAppBuild(data.session, data.events), formatClock);
+      dispatch({ type: 'prepared', files, evidence, buildLine });
     } catch (error) {
       if (revision === preparation.current)
         dispatch({ type: 'error', message: errorMessage(error) });
@@ -293,7 +296,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     });
   }
   const finalBody = state.publication && publicationReady(state.publication)
-    ? issueBody(state.draft, publicationUrl(state.publication))
+    ? issueBody(state.draft, publicationUrl(state.publication), state.buildLine)
     : '';
   function submitIssue() {
     return run('github', async (signal) => {
@@ -311,6 +314,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
             settings: await loadSharingSettings(),
             files: state.files,
             evidence: state.evidence,
+            buildLine: state.buildLine,
             level: state.level,
             signal,
             progress,

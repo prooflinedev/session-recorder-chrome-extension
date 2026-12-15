@@ -223,4 +223,49 @@ describe('export pipeline OpenAPI compilation (captureApiSpec)', () => {
     const quietFiles = await buildBundle({ ...quiet, level: 'L0' });
     expect(quietFiles.find((f) => f.path === 'openapi.json')).toBeUndefined();
   });
+
+  it('shows the same app build header at L0 to L3, even when trimming drops the requests that carried it', async () => {
+    const b = new SessionBuilder({ name: 'Build' })
+      .nav('https://app.example.com/', 'Home')
+      .net('GET', 'https://app.example.com/app.css', {
+        status: 200,
+        mime: 'text/css',
+        headers: { 'x-commit-sha': 'a1b2c3d' },
+      })
+      .click('Go');
+    const data = b.build();
+    const lines: string[] = [];
+    for (const level of ['L0', 'L1', 'L2', 'L3'] as VerbosityLevel[]) {
+      const files = await buildBundle({ ...data, level });
+      const md = files.find((f) => f.path === 'report.md')!.text!;
+      lines.push(md.split('\n').find((l) => l.startsWith('- **App build:**'))!);
+      if (level === 'L3') expect(md).not.toContain('app.css'); // the carrying request was trimmed
+    }
+    expect(lines[0]).toBe('- **App build:** `a1b2c3d` (`x-commit-sha` response header)');
+    expect(new Set(lines).size).toBe(1);
+  });
+
+  it('says not detected when nothing carried a build, at every level', async () => {
+    const data = new SessionBuilder().nav('https://app.example.com/').click('Go').build();
+    for (const level of ['L0', 'L1', 'L2', 'L3'] as VerbosityLevel[]) {
+      const files = await buildBundle({ ...data, level });
+      expect(files.find((f) => f.path === 'report.md')!.text).toContain(
+        '- **App build:** not detected',
+      );
+    }
+  });
+
+  it('keeps the build change timeline lines at every level', async () => {
+    const b = new SessionBuilder().nav('https://app.example.com/');
+    b.net('GET', 'https://app.example.com/a.css', { mime: 'text/css', headers: { 'x-commit-sha': 'AAA' } });
+    b.click('One');
+    b.net('GET', 'https://app.example.com/b.css', { mime: 'text/css', headers: { 'x-commit-sha': 'BBB' } });
+    b.click('Two');
+    const data = b.build();
+    for (const level of ['L0', 'L1', 'L2', 'L3'] as VerbosityLevel[]) {
+      const md = (await buildBundle({ ...data, level })).find((f) => f.path === 'report.md')!.text!;
+      expect(md).toContain('App build `AAA` first seen');
+      expect(md).toContain('App build `BBB` first seen');
+    }
+  });
 });

@@ -22,6 +22,11 @@ import type {
   SessionEvent,
   VerbosityLevel,
 } from '@/lib/session/types';
+import {
+  appBuildChanges,
+  appBuildLines,
+  type AppBuildResult,
+} from '@/lib/capture/app-build';
 import { buildAnchorMap } from './anchor';
 
 export interface RenderInput {
@@ -33,6 +38,11 @@ export interface RenderInput {
   assetPath: (assetId: string) => string | undefined;
   /** Set when the bundle includes a compiled OpenAPI spec (captureApiSpec). */
   openapi?: { path: string; endpointCount: number };
+  /**
+   * Detected app build(s), computed by the caller from the UNTRIMMED events so
+   * the header is the same at every level. Omit to render no build line.
+   */
+  appBuild?: AppBuildResult[];
 }
 
 // ----------------------------------------------------------------------------
@@ -65,9 +75,22 @@ export function renderReport(input: RenderInput): string {
   lines.push('');
   // Stitch runs of consecutive voice segments into one narration line; render
   // everything else event-by-event.
+  // Build-change lines come from the detection result, not from events (the
+  // events that carried the value may have been trimmed); place them by time.
+  const changes = input.appBuild
+    ? appBuildChanges(input.appBuild, { clock: formatClock })
+    : [];
+  let next = 0;
+  const flushChanges = (upTo: number) => {
+    while (next < changes.length && changes[next]!.t <= upTo) {
+      const c = changes[next++]!;
+      lines.push(`> 🏷️ [${formatClock(c.t)}] ${c.text}`);
+    }
+  };
   let i = 0;
   while (i < events.length) {
     const e = events[i] as SessionEvent;
+    flushChanges(e.t);
     if (e.type === 'voice-segment') {
       let j = i;
       const run: Extract<SessionEvent, { type: 'voice-segment' }>[] = [];
@@ -84,6 +107,7 @@ export function renderReport(input: RenderInput): string {
     }
   }
 
+  flushChanges(Infinity);
   renderAppendices(events, input, lines);
 
   return normalize(lines);
@@ -148,6 +172,14 @@ function renderHeader(
   lines.push(`- **Duration:** ${formatClock(durationMs)}`);
   lines.push(`- **Verbosity level:** ${input.level}`);
   lines.push(`- **Events:** ${events.length}`);
+  if (input.appBuild) {
+    const build = appBuildLines(input.appBuild, { clock: formatClock });
+    if (build.length === 1) lines.push(`- **App build:** ${build[0]}`);
+    else {
+      lines.push('- **App build:**');
+      for (const l of build) lines.push(`  - ${l}`);
+    }
+  }
   if (input.openapi) {
     lines.push(
       `- **API spec:** \`${input.openapi.path}\` (${input.openapi.endpointCount} endpoint(s) compiled from captured requests)`,
