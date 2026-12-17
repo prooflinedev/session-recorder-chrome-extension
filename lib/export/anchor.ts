@@ -8,6 +8,7 @@
  * error fired"). The renderer prepends this to the narration line.
  */
 import type { NetRequestPayload, SessionEvent } from '@/lib/session/types';
+import { graphqlErrorText, graphqlOf, operationLabel } from './graphql';
 
 /** A short human phrase for what an event represents, or undefined if dull. */
 export function briefEventLabel(e: SessionEvent): string | undefined {
@@ -31,6 +32,10 @@ export function briefEventLabel(e: SessionEvent): string | undefined {
       const p = e.payload as NetRequestPayload;
       if (p.failed || (typeof p.status === 'number' && p.status >= 400)) {
         return `as ${p.status ?? 'a failed'} ${p.method} ${pathOf(p.url)} returned`;
+      }
+      const gql = graphqlOf(p);
+      if (gql?.errors) {
+        return `as GraphQL ${operationLabel(gql)} returned ${graphqlErrorText(gql)}`;
       }
       return undefined;
     }

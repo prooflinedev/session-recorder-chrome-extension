@@ -317,6 +317,12 @@ export interface NetRequestPayload {
   collapsed?: { count: number; statuses: number[]; note?: string };
   /** Set by the trimmer when the body was reduced to a JSON shape summary. */
   bodyShape?: { request?: string; response?: string };
+  /**
+   * Set by the trimmer on a GraphQL request, before bodies are reduced: its
+   * operation names and the count of GraphQL errors its response reported.
+   * `errorsCut` marks a count that a body cut short at capture only bounds.
+   */
+  graphql?: { operations: string[]; errors: number; errorsCut?: boolean };
 }
 
 export interface ConsolePayload {
