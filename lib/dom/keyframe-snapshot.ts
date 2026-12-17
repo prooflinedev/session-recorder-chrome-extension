@@ -16,15 +16,11 @@
 import {
   bestSelector,
   buildDescriptor,
+  extractRedactedText,
+  isRedactedOrOverlay,
   isSensitiveInput,
   nearestHeading,
-  visibleText,
 } from '@/lib/dom/descriptor';
-import {
-  ANNOTATION_HOST_ID,
-  POINT_ANNOTATION_HOST_ID,
-  isAnnotationOverlay,
-} from '@/lib/dom/overlay';
 import type {
   KeyframeAlertSummary,
   KeyframeControlSummary,
@@ -57,22 +53,31 @@ const CONTROL_SELECTOR = [
   '[role="tab"]',
 ].join(', ');
 
-const OVERLAY_HOST_SELECTOR = `#${ANNOTATION_HOST_ID}, #${POINT_ANNOTATION_HOST_ID}`;
+const LABEL_SKIP_TAGS: ReadonlySet<string> = new Set([
+  'input',
+  'select',
+  'textarea',
+  'button',
+]);
 
 function collapse(text: string, cap: number): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   return clean.length > cap ? clean.slice(0, cap) : clean;
 }
 
-function isExcludedByOverlayOrRedaction(el: Element): boolean {
-  if (isAnnotationOverlay(el)) return true;
-  if (el.closest(OVERLAY_HOST_SELECTOR)) return true;
-  if (el.closest('[data-sr-redact]')) return true;
-  return false;
+function safeOptionText(opt: HTMLOptionElement, cap: number): string {
+  if (isRedactedOrOverlay(opt)) return '';
+  if (opt.hasAttribute('hidden') || opt.getAttribute('aria-hidden') === 'true') {
+    return '';
+  }
+  const text = extractRedactedText(opt, { cap, skipHidden: true });
+  if (text) return text;
+  if (opt.querySelector('[data-sr-redact]')) return '';
+  return collapse(opt.getAttribute('label') ?? '', cap);
 }
 
 function isElementVisible(el: Element, win: Window): boolean {
-  if (isExcludedByOverlayOrRedaction(el)) return false;
+  if (isRedactedOrOverlay(el)) return false;
   if (el.closest('[hidden], [aria-hidden="true"], dialog:not([open])')) {
     return false;
   }
@@ -122,8 +127,8 @@ function resolveIdRefsText(doc: Document, idsAttr: string | null, cap = 160): st
   for (const id of idsAttr.split(/\s+/)) {
     if (!id) continue;
     const ref = doc.getElementById(id);
-    if (!ref || isExcludedByOverlayOrRedaction(ref)) continue;
-    const txt = collapse(ref.textContent ?? '', cap);
+    if (!ref || isRedactedOrOverlay(ref)) continue;
+    const txt = extractRedactedText(ref, { cap, skipHidden: true });
     if (txt) parts.push(txt);
   }
   return collapse(parts.join(' '), cap);
@@ -133,8 +138,14 @@ function resolveAssociatedLabel(el: Element, doc: Document): string | undefined 
   const labeled = el as Partial<HTMLInputElement>;
   if (labeled.labels && labeled.labels.length > 0) {
     const texts = Array.from(labeled.labels)
-      .filter((lbl) => !isExcludedByOverlayOrRedaction(lbl))
-      .map((lbl) => collapse(lbl.textContent ?? '', 120))
+      .filter((lbl) => !isRedactedOrOverlay(lbl))
+      .map((lbl) =>
+        extractRedactedText(lbl, {
+          cap: 120,
+          skipTags: LABEL_SKIP_TAGS,
+          skipHidden: true,
+        }),
+      )
       .filter(Boolean);
     if (texts.length > 0) return collapse(texts.join(' '), 120);
   }
@@ -145,19 +156,23 @@ function resolveAssociatedLabel(el: Element, doc: Document): string | undefined 
         ? globalThis.CSS.escape(el.id)
         : el.id.replace(/(["\\])/g, '\\$1');
     const explicit = doc.querySelector(`label[for="${escaped}"]`);
-    if (explicit && !isExcludedByOverlayOrRedaction(explicit)) {
-      const txt = collapse(explicit.textContent ?? '', 120);
+    if (explicit && !isRedactedOrOverlay(explicit)) {
+      const txt = extractRedactedText(explicit, {
+        cap: 120,
+        skipTags: LABEL_SKIP_TAGS,
+        skipHidden: true,
+      });
       if (txt) return txt;
     }
   }
 
   const wrapping = el.closest('label');
-  if (wrapping && !isExcludedByOverlayOrRedaction(wrapping)) {
-    const clone = wrapping.cloneNode(true) as HTMLElement;
-    for (const child of Array.from(clone.querySelectorAll('input, select, textarea, button'))) {
-      child.remove();
-    }
-    const txt = collapse(clone.textContent ?? '', 120);
+  if (wrapping && !isRedactedOrOverlay(wrapping)) {
+    const txt = extractRedactedText(wrapping, {
+      cap: 120,
+      skipTags: LABEL_SKIP_TAGS,
+      skipHidden: true,
+    });
     if (txt) return txt;
   }
 
@@ -175,15 +190,23 @@ function detectActiveModal(
 
   // Pick the last visible modal in document order (topmost stacked layer).
   const modal = candidates[candidates.length - 1]!;
-  const headingEl = modal.querySelector('h1, h2, h3, h4, [role="heading"]');
   const ariaLabel = modal.getAttribute('aria-label');
   const labelledBy = resolveIdRefsText(doc, modal.getAttribute('aria-labelledby'), 100);
+  let headingFromDom = '';
+  for (const headingEl of Array.from(
+    modal.querySelectorAll('h1, h2, h3, h4, [role="heading"]'),
+  )) {
+    if (!isElementVisible(headingEl, win)) continue;
+    const text = extractRedactedText(headingEl, { cap: 100, skipHidden: true });
+    if (text) {
+      headingFromDom = text;
+      break;
+    }
+  }
   const heading =
     (ariaLabel && collapse(ariaLabel, 100)) ||
     labelledBy ||
-    (headingEl && !isExcludedByOverlayOrRedaction(headingEl)
-      ? visibleText(headingEl, 100)
-      : '') ||
+    headingFromDom ||
     undefined;
 
   const role =
@@ -249,7 +272,7 @@ function collectAlerts(
       continue;
     }
 
-    const text = collapse(node.textContent ?? '', 160);
+    const text = extractRedactedText(node, { cap: 160, skipHidden: true });
     if (!text) continue;
     const selector = bestSelector(node);
     const key = `alert::${selector}::${text}`;
@@ -320,11 +343,9 @@ function summarizeControl(
       summary.disabled = true;
     }
     summary.filled = el.value.trim().length > 0;
-    if (sensitive) {
-      delete summary.descriptor.text;
-    } else {
+    if (!sensitive) {
       const selectedOpt = el.selectedOptions?.[0] ?? el.options[el.selectedIndex];
-      const selectedText = selectedOpt ? collapse(selectedOpt.textContent ?? '', 80) : '';
+      const selectedText = selectedOpt ? safeOptionText(selectedOpt, 80) : '';
       if (selectedText) {
         summary.descriptor.text = selectedText;
       } else {
@@ -334,7 +355,7 @@ function summarizeControl(
       for (const opt of Array.from(el.options)) {
         if (opts.length >= MAX_CONTROL_OPTIONS) break;
         if (opt.disabled && !opt.value) continue;
-        const optLabel = collapse(opt.textContent ?? opt.label ?? '', 60);
+        const optLabel = safeOptionText(opt, 60);
         if (optLabel) opts.push(optLabel);
       }
       if (opts.length > 0) summary.options = opts;
@@ -355,10 +376,15 @@ function summarizeControl(
       const opts = Array.from(el.querySelectorAll('[role="option"]'))
         .filter((o) => isElementVisible(o, win))
         .slice(0, MAX_CONTROL_OPTIONS)
-        .map((o) => collapse(o.textContent ?? '', 60))
+        .map((o) => extractRedactedText(o, { cap: 60, skipHidden: true }))
         .filter(Boolean);
       if (opts.length > 0) summary.options = opts;
     }
+  }
+
+  if (sensitive) {
+    delete summary.descriptor.text;
+    delete summary.options;
   }
 
   const ariaExpanded = el.getAttribute('aria-expanded');

@@ -115,7 +115,7 @@ export class ScreenshotScheduler {
   private readonly lastShotByTab = new Map<number, LastTabShot>();
 
   /** Active in-flight captures so `flushPending()` can await them cleanly before stop(). */
-  private readonly inFlight = new Set<Promise<void>>();
+  private readonly inFlight = new Set<Promise<boolean>>();
 
   constructor(deps: ScreenshotDeps) {
     this.deps = deps;
@@ -165,12 +165,12 @@ export class ScreenshotScheduler {
     }
   }
 
-  /** Take an explicit/manual screenshot, applying dedup before storing. */
+  /** Take an explicit/manual screenshot, applying dedup before storing. Returns `true` if captured/folded, `false` on error. */
   capture(
     tabId: number,
     trigger: ScreenshotTrigger,
     contextText?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const task = this.runCapture(tabId, trigger, contextText);
     this.inFlight.add(task);
     void task.finally(() => {
@@ -183,7 +183,7 @@ export class ScreenshotScheduler {
     tabId: number,
     trigger: ScreenshotTrigger,
     contextText?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       const settings = this.deps.getSettings();
       const [{ data }, domSnapshot] = await Promise.all([
@@ -270,7 +270,7 @@ export class ScreenshotScheduler {
             last.event = updated;
             this.deps.updateEvent(updated);
           }
-          return;
+          return true;
         }
       }
 
@@ -293,8 +293,10 @@ export class ScreenshotScheduler {
         event:
           emitted && emitted.type === 'screenshot' ? emitted : undefined,
       });
+      return true;
     } catch {
       /* screenshot failures are non-fatal to the recording */
+      return false;
     }
   }
 

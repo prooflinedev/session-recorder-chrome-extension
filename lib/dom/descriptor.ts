@@ -6,11 +6,46 @@
  * scripts rely on. Pure DOM: no `chrome`, no network, no global mutable state.
  */
 
+import {
+  ANNOTATION_HOST_ID,
+  POINT_ANNOTATION_HOST_ID,
+  isAnnotationOverlay,
+} from '@/lib/dom/overlay';
 import type { ElementDescriptor, Rect } from '@/lib/session/types';
 
 // ----------------------------------------------------------------------------
 // Constants
 // ----------------------------------------------------------------------------
+
+const OVERLAY_HOST_SELECTOR = `#${ANNOTATION_HOST_ID}, #${POINT_ANNOTATION_HOST_ID}`;
+const SKIPPED_TEXT_TAGS: ReadonlySet<string> = new Set([
+  'script',
+  'style',
+  'noscript',
+  'template',
+]);
+const BLOCK_TEXT_TAGS: ReadonlySet<string> = new Set([
+  'p',
+  'div',
+  'li',
+  'br',
+  'tr',
+  'td',
+  'th',
+  'dt',
+  'dd',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'option',
+]);
 
 /** Matches names/ids/autocomplete tokens/placeholders of secret-bearing fields. */
 const SENSITIVE_RE = /pass|secret|token|cc-|card|cvv|ssn/i;
@@ -61,6 +96,74 @@ function isElement(node: Node | null): node is Element {
   return node != null && node.nodeType === 1;
 }
 
+/** True when `el` is (or sits inside) a `[data-sr-redact]` region or recorder overlay. */
+export function isRedactedOrOverlay(el: Element): boolean {
+  if (isAnnotationOverlay(el)) return true;
+  if (el.closest(OVERLAY_HOST_SELECTOR)) return true;
+  if (el.closest('[data-sr-redact]')) return true;
+  return false;
+}
+
+function isExcludedSubtreeNode(el: Element, skipHidden: boolean): boolean {
+  if (isAnnotationOverlay(el)) return true;
+  if (el.hasAttribute('data-sr-redact')) return true;
+  const tag = el.tagName.toLowerCase();
+  if (SKIPPED_TEXT_TAGS.has(tag)) return true;
+  if (skipHidden) {
+    if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') {
+      return true;
+    }
+    if (tag === 'dialog' && !el.hasAttribute('open')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Tree-walking text extractor that strictly skips `[data-sr-redact]` subtrees,
+ * recorder overlays, `<script>`/`<style>`, and optionally hidden elements or
+ * specified tag names (e.g. nested form controls inside wrapping `<label>`s).
+ */
+export function extractRedactedText(
+  root: Element,
+  opts?: {
+    cap?: number;
+    skipTags?: ReadonlySet<string>;
+    skipHidden?: boolean;
+  },
+): string {
+  const skipHidden = opts?.skipHidden ?? true;
+  if (isRedactedOrOverlay(root)) return '';
+  if (skipHidden && root.closest('[hidden], [aria-hidden="true"], dialog:not([open])')) {
+    return '';
+  }
+
+  const parts: string[] = [];
+  const walk = (node: Node) => {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === 3) {
+        if (child.nodeValue) parts.push(child.nodeValue);
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const el = child as Element;
+      if (isExcludedSubtreeNode(el, skipHidden)) continue;
+      const tag = el.tagName.toLowerCase();
+      if (opts?.skipTags?.has(tag)) continue;
+      const isBlock = BLOCK_TEXT_TAGS.has(tag);
+      if (isBlock) parts.push(' ');
+      walk(el);
+      if (isBlock) parts.push(' ');
+    }
+  };
+  walk(root);
+
+  const collapsed = collapseWhitespace(parts.join(''));
+  if (!collapsed) return '';
+  return typeof opts?.cap === 'number' ? capText(collapsed, opts.cap) : collapsed;
+}
+
 // ----------------------------------------------------------------------------
 // visibleText
 // ----------------------------------------------------------------------------
@@ -71,18 +174,17 @@ function isElement(node: Node | null): node is Element {
  * value/placeholder and image alt text when there is no text content.
  */
 export function visibleText(el: Element, cap: number = DEFAULT_TEXT_CAP): string {
+  if (isRedactedOrOverlay(el)) return '';
+
   const html = el as HTMLElement & {
     value?: string;
     placeholder?: string;
     alt?: string;
   };
 
-  // Prefer rendered text; textContent is used as a jsdom-friendly fallback.
-  const raw =
-    (typeof html.innerText === 'string' && html.innerText) ||
-    el.textContent ||
-    '';
-  const collapsed = collapseWhitespace(raw);
+  // Walk the DOM tree so `[data-sr-redact]`, overlay hosts, and hidden
+  // descendants are strictly excluded from rendered text.
+  const collapsed = extractRedactedText(el, { skipHidden: true });
   if (collapsed) return capText(collapsed, cap);
 
   // Form controls / images carry no text content but still show something.
@@ -124,10 +226,31 @@ function isSensitiveHint(hint: string): boolean {
   return SENSITIVE_RE.test(hint) || SENSITIVE_WORD_RE.test(hintWords(hint));
 }
 
-/** Text of the labels associated with a field (wrapping label or label[for]). */
+/** Text of the labels associated with a field (wrapping label, label[for], or aria-labelledby). */
 function labelTexts(el: Element): string[] {
+  const texts: string[] = [];
   const labels = (el as Partial<HTMLInputElement>).labels;
-  return labels ? Array.from(labels, (label) => label.textContent ?? '') : [];
+  if (labels) {
+    for (const label of Array.from(labels)) {
+      if (label.textContent) texts.push(label.textContent);
+    }
+  }
+  const doc = el.ownerDocument;
+  if (doc) {
+    if (el.id && texts.length === 0) {
+      const explicit = doc.querySelector(`label[for="${cssEscape(el.id)}"]`);
+      if (explicit?.textContent) texts.push(explicit.textContent);
+    }
+    const labelledBy = el.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      for (const id of labelledBy.split(/\s+/)) {
+        if (!id) continue;
+        const ref = doc.getElementById(id);
+        if (ref?.textContent) texts.push(ref.textContent);
+      }
+    }
+  }
+  return texts;
 }
 
 /**
@@ -239,8 +362,8 @@ function resolveLabelledBy(el: Element): string | undefined {
   for (const id of ids.split(/\s+/)) {
     if (!id) continue;
     const ref = doc.getElementById(id);
-    if (ref) {
-      const text = collapseWhitespace(ref.textContent ?? '');
+    if (ref && !isRedactedOrOverlay(ref)) {
+      const text = extractRedactedText(ref, { skipHidden: true });
       if (text) parts.push(text);
     }
   }
@@ -250,6 +373,8 @@ function resolveLabelledBy(el: Element): string | undefined {
 
 /** A labelling string derived from a container element, if any. */
 function containerLabel(el: Element): string | undefined {
+  if (isRedactedOrOverlay(el)) return undefined;
+
   const ariaLabel = el.getAttribute('aria-label');
   if (ariaLabel && collapseWhitespace(ariaLabel)) {
     return capText(ariaLabel, DEFAULT_TEXT_CAP);
@@ -259,8 +384,8 @@ function containerLabel(el: Element): string | undefined {
   if (labelledBy) return labelledBy;
 
   if (el.matches(LABELLED_CONTAINER_SELECTOR)) {
-    const heading = el.querySelector(HEADING_SELECTOR);
-    if (heading) {
+    for (const heading of Array.from(el.querySelectorAll(HEADING_SELECTOR))) {
+      if (isRedactedOrOverlay(heading)) continue;
       const text = visibleText(heading);
       if (text) return text;
     }
@@ -282,7 +407,7 @@ export function nearestHeading(el: Element): string | undefined {
       sib;
       sib = sib.previousElementSibling
     ) {
-      if (sib.matches(HEADING_SELECTOR)) {
+      if (sib.matches(HEADING_SELECTOR) && !isRedactedOrOverlay(sib)) {
         const text = visibleText(sib);
         if (text) return text;
       }
@@ -290,7 +415,7 @@ export function nearestHeading(el: Element): string | undefined {
 
     // The ancestor itself may be (or contain) the labelling element.
     if (cur !== el) {
-      if (cur.matches(HEADING_SELECTOR)) {
+      if (cur.matches(HEADING_SELECTOR) && !isRedactedOrOverlay(cur)) {
         const text = visibleText(cur);
         if (text) return text;
       }
