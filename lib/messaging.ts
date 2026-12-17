@@ -15,6 +15,9 @@ import type {
   ElementDescriptor,
   CaptureSettings,
   EventType,
+  KeyframeDomSnapshot,
+  KeyframeIndex,
+  KeyframeQueryOptions,
   RawEvent,
   Session,
   SessionEvent,
@@ -32,7 +35,7 @@ export type StreamTranscriptionConfig = TranscriptionConfig;
 export type RequestMessage =
   // --- session lifecycle (sidepanel -> bg) ---
   | { kind: 'session/start'; tabId: number; settings?: Partial<CaptureSettings> }
-  | { kind: 'session/stop' }
+  | { kind: 'session/stop'; openReportTab?: boolean }
   | { kind: 'session/pause' }
   | { kind: 'session/resume' }
   | { kind: 'session/getState' }
@@ -40,6 +43,12 @@ export type RequestMessage =
   | { kind: 'session/get'; sessionId: string }
   | { kind: 'session/delete'; sessionId: string }
   | { kind: 'session/rename'; sessionId: string; name: string }
+  // --- privileged agent control (extension contexts only; web content scripts rejected) ---
+  | { kind: 'agent/start'; tabId?: number; settings?: Partial<CaptureSettings> }
+  | { kind: 'agent/stop'; openReportTab?: boolean; autoName?: boolean }
+  | { kind: 'agent/mark'; name: string }
+  | { kind: 'agent/captureKeyframe'; reason?: string }
+  | { kind: 'agent/getKeyframes'; sessionId?: string; options?: KeyframeQueryOptions }
   // --- capture (content -> bg) ---
   | { kind: 'capture/event'; event: RawEvent }
   | { kind: 'capture/fileBlob'; event: RawEvent; dataUrl: string }
@@ -128,9 +137,30 @@ export interface TokenEstimate {
   omitted: string[];
 }
 
+export interface SessionRecorderAgentApi {
+  version: 1;
+  getState(): Promise<AppState>;
+  start(opts?: {
+    tabId?: number;
+    settings?: Partial<CaptureSettings>;
+  }): Promise<{ ok: boolean; session?: Session; error?: string }>;
+  stop(opts?: {
+    openReportTab?: boolean;
+    autoName?: boolean;
+  }): Promise<{ ok: boolean; sessionId?: string }>;
+  mark(name: string): Promise<{ ok: boolean }>;
+  captureKeyframe(reason?: string): Promise<{ ok: boolean }>;
+  listSessions(): Promise<Session[]>;
+  getKeyframes(
+    sessionId?: string,
+    opts?: KeyframeQueryOptions,
+  ): Promise<KeyframeIndex | null>;
+  deleteSession(sessionId: string): Promise<{ ok: boolean }>;
+}
+
 export type ResponseFor = {
   'session/start': { ok: boolean; session?: Session; error?: string };
-  'session/stop': { ok: boolean };
+  'session/stop': { ok: boolean; sessionId?: string };
   'session/pause': { ok: boolean };
   'session/resume': { ok: boolean };
   'session/getState': AppState;
@@ -138,6 +168,11 @@ export type ResponseFor = {
   'session/get': { session: Session | null };
   'session/delete': { ok: boolean };
   'session/rename': { ok: boolean };
+  'agent/start': { ok: boolean; session?: Session; error?: string };
+  'agent/stop': { ok: boolean; sessionId?: string; error?: string };
+  'agent/mark': { ok: boolean; error?: string };
+  'agent/captureKeyframe': { ok: boolean; error?: string };
+  'agent/getKeyframes': { ok: boolean; keyframes: KeyframeIndex | null; error?: string };
   'capture/event': { ok: boolean };
   'capture/fileBlob': { ok: boolean };
   'content/hello': { active: boolean; annotating: boolean; pointing: boolean; micOn: boolean };
@@ -217,7 +252,14 @@ export type ContentMessage =
       viewport?: { w: number; h: number };
     };
 
+export type ContentQueryMessage = { kind: 'content/captureDomSnapshot' };
+
+export type ContentQueryResponseFor = {
+  'content/captureDomSnapshot': KeyframeDomSnapshot;
+};
+
 const CONTENT_MARKER = '__sr_content__';
+const CONTENT_QUERY_MARKER = '__sr_content_query__';
 
 /**
  * Marks a message the background sends toward the offscreen document
@@ -252,6 +294,59 @@ export function onContentMessage(
   return () => chrome.runtime.onMessage.removeListener(listener);
 }
 
+/**
+ * Query the top-level frame (`frameId: 0`) of a tab with a bounded timeout so
+ * unresponsive or restricted pages never stall screenshot storage.
+ */
+export async function queryTabTopFrame<K extends ContentQueryMessage['kind']>(
+  tabId: number,
+  msg: Extract<ContentQueryMessage, { kind: K }>,
+  timeoutMs = 250,
+): Promise<ContentQueryResponseFor[K] | undefined> {
+  try {
+    const query = chrome.tabs.sendMessage(
+      tabId,
+      { ...msg, [CONTENT_QUERY_MARKER]: true },
+      { frameId: 0 },
+    ) as Promise<ContentQueryResponseFor[K] | undefined>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), timeoutMs);
+    });
+    const result = await Promise.race([query.catch(() => undefined), timeout]);
+    if (timer !== undefined) clearTimeout(timer);
+    return result;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Register a request/response query handler in the top-frame content script. */
+export function onContentQuery(
+  handler: <K extends ContentQueryMessage['kind']>(
+    msg: Extract<ContentQueryMessage, { kind: K }>,
+  ) => ContentQueryResponseFor[K] | Promise<ContentQueryResponseFor[K]>,
+): () => void {
+  const listener = (
+    msg: unknown,
+    _sender: chrome.runtime.MessageSender,
+    sendResponse: (res?: unknown) => void,
+  ) => {
+    if (!msg || !(msg as Record<string, unknown>)[CONTENT_QUERY_MARKER]) {
+      return false;
+    }
+    if (typeof window !== 'undefined' && window !== window.top) {
+      return false;
+    }
+    Promise.resolve(handler(msg as never))
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse(undefined));
+    return true;
+  };
+  chrome.runtime.onMessage.addListener(listener);
+  return () => chrome.runtime.onMessage.removeListener(listener);
+}
+
 const BROADCAST_MARKER = '__sr_broadcast__';
 
 /** Send a request to the background and await the typed response. */
@@ -271,7 +366,10 @@ export function onMessage(
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (
       msg &&
-      (msg[BROADCAST_MARKER] || msg[CONTENT_MARKER] || msg[OFFSCREEN_MARKER])
+      (msg[BROADCAST_MARKER] ||
+        msg[CONTENT_MARKER] ||
+        msg[CONTENT_QUERY_MARKER] ||
+        msg[OFFSCREEN_MARKER])
     ) {
       return false; // not a request the background should answer
     }

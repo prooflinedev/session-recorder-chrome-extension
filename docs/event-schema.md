@@ -257,6 +257,8 @@ renderer isolates these with a `⚠` prefix.
 | `repeat`        | `number` (optional)  | Count of consecutive near-duplicates folded into this shot. |
 | `contextText`   | `string` (optional)  | One-line description of what triggered it, used as the image alt text or caption. |
 | `hasAnnotations`| `boolean` (optional) | True when annotation shapes were drawn over it. |
+| `domSnapshot`   | `KeyframeDomSnapshot` (optional) | Bounded, secret-redacted summary of the active `<dialog>`/modal, visible `[role="alert"]` / `[aria-invalid="true"]` validation messages (max 15), and visible interactive controls (max 60, modal-first). Respects `[data-sr-redact]` and `isSensitiveInput`. |
+| `suppressedCaptures` | `SuppressedScreenshotCapture[]` (optional) | Post-interaction near-duplicate captures (`ahash` Hamming distance <= `screenshotDedupThreshold`) folded into this shot without storing duplicate JPEG bytes, preserving newly rendered DOM validation alerts for `stalled-action` keyframe indexing. |
 
 ### `annotation-start`
 `AnnotationStartPayload` records that the user entered annotation mode.

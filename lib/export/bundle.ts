@@ -22,6 +22,7 @@ import type { TokenEstimate } from '@/lib/messaging';
 import { applyLevel } from './trimmer';
 import type { TrimContext } from './trimmer';
 import { renderManifest, renderReport } from './markdown';
+import { compileKeyframeIndex } from './keyframes';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
 import { estimateTokens } from './tokens';
@@ -380,11 +381,18 @@ export async function buildBundle(
       text: e.payload.transcript,
     }));
 
+  const keyframeIndex = compileKeyframeIndex({
+    session,
+    events,
+    pathById: dedupById,
+  });
+
   const files: ExportFile[] = [
     { path: 'report.md', text: report },
     { path: 'session.json', text: sessionJson },
     { path: 'MANIFEST.md', text: manifest },
     { path: 'transcript.json', text: JSON.stringify(transcript, null, 2) },
+    { path: 'keyframes.json', text: JSON.stringify(keyframeIndex, null, 2) },
   ];
   if (openapiFile) files.push(openapiFile);
   const har = buildHar(session, trimmed);
