@@ -193,8 +193,8 @@ class Orchestrator {
   private lastError: string | undefined;
   /** The most recently stopped session, kept in state until dismissed/replaced. */
   private lastStopped: Session | null = null;
-  /** Synchronous guard so concurrent rehydrate() calls don't double-run. */
-  private rehydrating = false;
+  /** In-flight rehydration promise so concurrent calls & agent APIs await recovery cleanly. */
+  private rehydratePromise: Promise<void> | null = null;
   /** True while the mic is streaming live transcripts (vs batch segments). */
   private micStreaming = false;
   private dictationTarget?: DictationTarget;
@@ -609,6 +609,7 @@ class Orchestrator {
 
   private async stop(opts?: {
     openReportTab?: boolean;
+    autoName?: boolean;
   }): Promise<{ ok: boolean; sessionId?: string }> {
     const session = this.current;
     if (!session) return { ok: false };
@@ -690,8 +691,10 @@ class Orchestrator {
         .catch(() => {});
     }
 
-    // Queue missing transcripts and name from available evidence without delaying the report.
+    // Queue missing transcripts and optionally name from available evidence without delaying the report.
+    const shouldAutoName = opts?.autoName !== false;
     void this.transcribePending(session.id).catch(() => {}).then(async () => {
+      if (!shouldAutoName) return;
       const renamed = await nameRecordedSession(session);
       if (!renamed) return;
       if (this.lastStopped?.id === renamed.id) this.lastStopped = renamed;
@@ -1013,15 +1016,19 @@ class Orchestrator {
       case 'session/resume':
         return this.resume();
       case 'session/getState':
+        await this.ensureRehydrated();
         return this.buildState();
 
-      // --- privileged agent API (extension views / SW only) ---
+      // --- privileged agent API (extension contexts / SW only) ---
       case 'agent/start':
         this.assertPrivilegedSender(sender);
         return this.agentStart({ tabId: msg.tabId, settings: msg.settings });
       case 'agent/stop':
         this.assertPrivilegedSender(sender);
-        return this.agentStop({ openReportTab: msg.openReportTab });
+        return this.agentStop({
+          openReportTab: msg.openReportTab,
+          autoName: msg.autoName,
+        });
       case 'agent/mark':
         this.assertPrivilegedSender(sender);
         return this.agentMark(msg.name);
@@ -1041,8 +1048,9 @@ class Orchestrator {
       case 'session/get':
         return { session: (await getSession(msg.sessionId)) ?? null };
       case 'session/delete': {
+        await this.ensureRehydrated();
         if (this.current?.id === msg.sessionId) {
-          await this.stop({ openReportTab: false });
+          await this.stop({ openReportTab: false, autoName: false });
         }
         if (this.lastStopped?.id === msg.sessionId) this.lastStopped = null;
         await deleteSession(msg.sessionId);
@@ -1559,16 +1567,49 @@ class Orchestrator {
     if (this.dbg.isAttached(tabId)) {
       return this.dbg.captureScreenshot(tabId, quality);
     }
-    const tab = await chrome.tabs.get(tabId);
-    if (!tab.active) {
+    const tabBefore = await chrome.tabs.get(tabId);
+    if (!tabBefore.active) {
       throw new Error(
         `Tab ${tabId} is not active; captureVisibleTab fallback skipped.`,
       );
     }
-    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
-      format: 'jpeg',
-      quality,
-    });
+    const targetWindowId = tabBefore.windowId;
+    let activeChanged = false;
+    const onActivated = (info: { tabId: number; windowId: number }) => {
+      if (info.windowId === targetWindowId && info.tabId !== tabId) {
+        activeChanged = true;
+      }
+    };
+    chrome.tabs.onActivated.addListener(onActivated);
+    let dataUrl: string;
+    try {
+      const tabVerified = await chrome.tabs.get(tabId);
+      if (
+        !tabVerified.active ||
+        tabVerified.windowId !== targetWindowId ||
+        activeChanged
+      ) {
+        throw new Error(
+          `Tab ${tabId} is no longer active; captureVisibleTab fallback skipped.`,
+        );
+      }
+      dataUrl = await chrome.tabs.captureVisibleTab(targetWindowId, {
+        format: 'jpeg',
+        quality,
+      });
+      const tabAfter = await chrome.tabs.get(tabId);
+      if (
+        activeChanged ||
+        !tabAfter.active ||
+        tabAfter.windowId !== targetWindowId
+      ) {
+        throw new Error(
+          `Active tab changed while capturing tab ${tabId}; discarding captureVisibleTab frame.`,
+        );
+      }
+    } finally {
+      chrome.tabs.onActivated.removeListener(onActivated);
+    }
     const comma = dataUrl.indexOf(',');
     if (comma < 0) {
       throw new Error('Unexpected captureVisibleTab data URL format.');
@@ -2105,12 +2146,27 @@ class Orchestrator {
   // Rehydration after a service-worker restart
   // --------------------------------------------------------------------------
 
-  private async rehydrate(): Promise<void> {
-    if (this.current || this.rehydrating) return;
-    // Synchronous flag: init() and onStartup/onInstalled can all fire rehydrate
-    // on cold start; without this guard they race past the `await listSessions()`
-    // and double-attach / emit duplicate rehydrate notes.
-    this.rehydrating = true;
+  private rehydrate(): Promise<void> {
+    if (this.current) return Promise.resolve();
+    if (this.rehydratePromise) return this.rehydratePromise;
+    // Synchronously store the promise so init(), onStartup/onInstalled, and
+    // early agent API calls on SW wake all share one recovery pass.
+    const run = this.runRehydrate().finally(() => {
+      if (this.rehydratePromise === run) {
+        this.rehydratePromise = null;
+      }
+    });
+    this.rehydratePromise = run;
+    return run;
+  }
+
+  private async ensureRehydrated(): Promise<void> {
+    if (this.rehydratePromise) {
+      await this.rehydratePromise;
+    }
+  }
+
+  private async runRehydrate(): Promise<void> {
     try {
       const sessions = await listSessions();
       const live = sessions.find(
@@ -2170,8 +2226,6 @@ class Orchestrator {
       this.broadcastState();
     } catch {
       /* nothing to recover */
-    } finally {
-      this.rehydrating = false;
     }
   }
 
@@ -2275,7 +2329,31 @@ class Orchestrator {
   // --------------------------------------------------------------------------
 
   private assertPrivilegedSender(sender: chrome.runtime.MessageSender): void {
+    const extRoot = chrome.runtime.getURL('');
+    const extOrigin = extRoot.replace(/\/$/, '');
+    const sameExtension = !sender.id || sender.id === chrome.runtime.id;
+    const urlAllowed =
+      typeof sender.url === 'string' && sender.url.startsWith(extRoot);
+    const originAllowed =
+      typeof sender.origin === 'string' && sender.origin === extOrigin;
+
+    if (!sameExtension) {
+      throw new Error(
+        'Privileged agent API is restricted to extension contexts.',
+      );
+    }
     if (sender.tab != null) {
+      if (!urlAllowed && !originAllowed) {
+        throw new Error(
+          'Privileged agent API is restricted to extension contexts.',
+        );
+      }
+      return;
+    }
+    if (
+      (sender.url !== undefined && !urlAllowed) ||
+      (sender.origin !== undefined && !originAllowed)
+    ) {
       throw new Error(
         'Privileged agent API is restricted to extension contexts.',
       );
@@ -2306,6 +2384,7 @@ class Orchestrator {
     tabId?: number;
     settings?: Partial<CaptureSettings>;
   }): Promise<{ ok: boolean; session?: Session; error?: string }> {
+    await this.ensureRehydrated();
     const tabId = await this.resolveAgentTargetTabId(opts?.tabId);
     if (tabId < 0) {
       return { ok: false, error: 'No active target tab found to record.' };
@@ -2318,27 +2397,35 @@ class Orchestrator {
 
   async agentStop(opts?: {
     openReportTab?: boolean;
+    autoName?: boolean;
   }): Promise<{ ok: boolean; sessionId?: string }> {
-    return this.stop({ openReportTab: opts?.openReportTab ?? false });
+    await this.ensureRehydrated();
+    return this.stop({
+      openReportTab: opts?.openReportTab ?? false,
+      autoName: opts?.autoName ?? false,
+    });
   }
 
   async agentMark(name: string): Promise<{ ok: boolean }> {
+    await this.ensureRehydrated();
     if (!this.current) return { ok: false };
     this.addMarker(name);
     return { ok: true };
   }
 
   async agentCaptureKeyframe(reason?: string): Promise<{ ok: boolean }> {
+    await this.ensureRehydrated();
     const tabId = await this.activeSessionTabId();
     if (tabId < 0) return { ok: false };
-    await this.screenshots.capture(tabId, 'manual', reason);
-    return { ok: true };
+    const ok = await this.screenshots.capture(tabId, 'manual', reason);
+    return { ok };
   }
 
   async agentGetKeyframes(
     sessionId?: string,
     options?: KeyframeQueryOptions,
   ): Promise<KeyframeIndex | null> {
+    await this.ensureRehydrated();
     if (!sessionId || this.current?.id === sessionId) {
       await this.screenshots.flushPending().catch(() => {});
       await this.writer?.flush().catch(() => {});
@@ -2371,8 +2458,9 @@ class Orchestrator {
   }
 
   async agentDeleteSession(sessionId: string): Promise<{ ok: boolean }> {
+    await this.ensureRehydrated();
     if (this.current?.id === sessionId) {
-      await this.stop({ openReportTab: false });
+      await this.stop({ openReportTab: false, autoName: false });
     }
     if (this.lastStopped?.id === sessionId) {
       this.lastStopped = null;
@@ -2384,7 +2472,10 @@ class Orchestrator {
   createAgentApi(): SessionRecorderAgentApi {
     return {
       version: 1,
-      getState: async () => this.buildState(),
+      getState: async () => {
+        await this.ensureRehydrated();
+        return this.buildState();
+      },
       start: (opts) => this.agentStart(opts),
       stop: (opts) => this.agentStop(opts),
       mark: (name) => this.agentMark(name),

@@ -43,9 +43,9 @@ export type RequestMessage =
   | { kind: 'session/get'; sessionId: string }
   | { kind: 'session/delete'; sessionId: string }
   | { kind: 'session/rename'; sessionId: string; name: string }
-  // --- privileged agent control (extension views / SW only; sender.tab rejected) ---
+  // --- privileged agent control (extension contexts only; web content scripts rejected) ---
   | { kind: 'agent/start'; tabId?: number; settings?: Partial<CaptureSettings> }
-  | { kind: 'agent/stop'; openReportTab?: boolean }
+  | { kind: 'agent/stop'; openReportTab?: boolean; autoName?: boolean }
   | { kind: 'agent/mark'; name: string }
   | { kind: 'agent/captureKeyframe'; reason?: string }
   | { kind: 'agent/getKeyframes'; sessionId?: string; options?: KeyframeQueryOptions }
@@ -146,6 +146,7 @@ export interface SessionRecorderAgentApi {
   }): Promise<{ ok: boolean; session?: Session; error?: string }>;
   stop(opts?: {
     openReportTab?: boolean;
+    autoName?: boolean;
   }): Promise<{ ok: boolean; sessionId?: string }>;
   mark(name: string): Promise<{ ok: boolean }>;
   captureKeyframe(reason?: string): Promise<{ ok: boolean }>;

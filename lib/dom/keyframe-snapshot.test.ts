@@ -175,4 +175,167 @@ describe('captureKeyframeDomSnapshot', () => {
     expect(snap.controls).toHaveLength(MAX_KEYFRAME_CONTROLS);
     expect(snap.truncatedControls).toBe(true);
   });
+
+  it('strips [data-sr-redact] and overlay descendants across the entire captured tree', () => {
+    mount(`
+      <div id="checkout-modal" role="dialog" aria-modal="true">
+        <h2 data-sr-redact>Secret Internal Heading: SECRET_MODAL_HEADING_1</h2>
+        <h3>Billing Details <span data-sr-redact>SECRET_MODAL_HEADING_2</span></h3>
+
+        <div role="alert" id="mixed-alert">
+          Payment failed for account <span data-sr-redact>SECRET_ALERT_ACCT</span>
+          <span id="${ANNOTATION_HOST_ID}">OVERLAY_ALERT_TEXT</span>.
+        </div>
+
+        <span id="err-msg">
+          Invalid code <strong data-sr-redact>SECRET_ERR_REF</strong>
+          <em id="${POINT_ANNOTATION_HOST_ID}">OVERLAY_ERR_TEXT</em>
+        </span>
+        <span id="lbl-ref">
+          Workspace <span data-sr-redact>SECRET_LABELLED_BY</span>
+        </span>
+
+        <h4 data-sr-redact>SECRET_PRECEDING_HEADING</h4>
+        <h4>Section <span data-sr-redact>SECRET_INLINE_HEADING</span></h4>
+
+        <label for="explicit-inp">
+          Account Name <span data-sr-redact>SECRET_EXPLICIT_LABEL</span>
+        </label>
+        <input
+          id="explicit-inp"
+          type="text"
+          aria-invalid="true"
+          aria-errormessage="err-msg"
+          aria-labelledby="lbl-ref"
+        />
+
+        <fieldset>
+          <legend>Group <span data-sr-redact>SECRET_LEGEND</span></legend>
+          <label>
+            Contact Email <span data-sr-redact>SECRET_WRAP_LABEL</span>
+            <span id="${ANNOTATION_HOST_ID}">OVERLAY_WRAP_LABEL</span>
+            <input id="wrapped-inp" type="text" />
+          </label>
+        </fieldset>
+
+        <button id="mixed-btn">
+          Continue <span data-sr-redact>SECRET_BTN_TEXT</span>
+          <span id="${POINT_ANNOTATION_HOST_ID}">OVERLAY_BTN_TEXT</span>
+        </button>
+
+        <select id="plan-select">
+          <option value="pro" selected>Pro Plan</option>
+          <option value="secret-opt" data-sr-redact>SECRET_OPTION_NODE</option>
+          <option value="enterprise">Enterprise</option>
+        </select>
+
+        <div id="role-list" role="listbox" aria-label="Regions">
+          <div role="option">US East <span data-sr-redact>SECRET_LIST_OPT_INLINE</span></div>
+          <div role="option" data-sr-redact>SECRET_LIST_OPT_NODE</div>
+          <div role="option">EU West <span id="${ANNOTATION_HOST_ID}">OVERLAY_LIST_OPT</span></div>
+        </div>
+      </div>
+    `);
+
+    const snap = captureKeyframeDomSnapshot(document);
+    const serialized = JSON.stringify(snap);
+
+    for (const secret of [
+      'SECRET_MODAL_HEADING_1',
+      'SECRET_MODAL_HEADING_2',
+      'SECRET_ALERT_ACCT',
+      'OVERLAY_ALERT_TEXT',
+      'SECRET_ERR_REF',
+      'OVERLAY_ERR_TEXT',
+      'SECRET_LABELLED_BY',
+      'SECRET_PRECEDING_HEADING',
+      'SECRET_INLINE_HEADING',
+      'SECRET_EXPLICIT_LABEL',
+      'SECRET_LEGEND',
+      'SECRET_WRAP_LABEL',
+      'OVERLAY_WRAP_LABEL',
+      'SECRET_BTN_TEXT',
+      'OVERLAY_BTN_TEXT',
+      'SECRET_OPTION_NODE',
+      'SECRET_LIST_OPT_INLINE',
+      'SECRET_LIST_OPT_NODE',
+      'OVERLAY_LIST_OPT',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    expect(snap.activeModal?.heading).toBe('Billing Details');
+    expect(snap.alerts).toEqual([
+      {
+        text: 'Payment failed for account .',
+        selector: '#mixed-alert',
+        role: 'alert',
+      },
+      {
+        text: 'Invalid code',
+        selector: '#explicit-inp',
+        forSelector: '#explicit-inp',
+      },
+    ]);
+
+    const explicitInp = snap.controls.find((c) => c.descriptor.id === 'explicit-inp')!;
+    expect(explicitInp.label).toBe('Account Name');
+    expect(explicitInp.heading).toBe('Section');
+    expect(explicitInp.descriptor.ariaLabel).toBe('Workspace');
+
+    const wrappedInp = snap.controls.find((c) => c.descriptor.id === 'wrapped-inp')!;
+    expect(wrappedInp.label).toBe('Contact Email');
+    expect(wrappedInp.heading).toBe('Group');
+
+    const mixedBtn = snap.controls.find((c) => c.descriptor.id === 'mixed-btn')!;
+    expect(mixedBtn.descriptor.text).toBe('Continue');
+
+    const planSelect = snap.controls.find((c) => c.descriptor.id === 'plan-select')!;
+    expect(planSelect.options).toEqual(['Pro Plan', 'Enterprise']);
+
+    const roleList = snap.controls.find((c) => c.descriptor.id === 'role-list')!;
+    expect(roleList.options).toEqual(['US East', 'EU West']);
+    expect(roleList.descriptor.text).toBe('US East EU West');
+  });
+
+  it('strips descriptor.text and options from sensitive custom controls', () => {
+    mount(`
+      <form>
+        <div id="secret-listbox" role="listbox" aria-label="API Secret Keys">
+          <div role="option" aria-selected="true">sk_live_custom_listbox_1</div>
+          <div role="option">sk_live_custom_listbox_2</div>
+        </div>
+
+        <label for="token-combo">Access Token</label>
+        <div id="token-combo" role="combobox" aria-expanded="false">
+          <span>ghp_super_secret_combo_token</span>
+        </div>
+
+        <span id="cvv-heading">Card CVV</span>
+        <div id="cvv-widget" role="combobox" aria-labelledby="cvv-heading">
+          <span>9876</span>
+        </div>
+      </form>
+    `);
+
+    const snap = captureKeyframeDomSnapshot(document);
+    const serialized = JSON.stringify(snap);
+
+    expect(serialized).not.toContain('sk_live_custom_listbox_1');
+    expect(serialized).not.toContain('sk_live_custom_listbox_2');
+    expect(serialized).not.toContain('ghp_super_secret_combo_token');
+    expect(serialized).not.toContain('9876');
+
+    const listbox = snap.controls.find((c) => c.descriptor.id === 'secret-listbox')!;
+    expect(listbox.descriptor.text).toBeUndefined();
+    expect(listbox.options).toBeUndefined();
+
+    const combo = snap.controls.find((c) => c.descriptor.id === 'token-combo')!;
+    expect(combo.descriptor.text).toBeUndefined();
+    expect(combo.options).toBeUndefined();
+
+    const cvv = snap.controls.find((c) => c.descriptor.id === 'cvv-widget')!;
+    expect(cvv.descriptor.text).toBeUndefined();
+    expect(cvv.options).toBeUndefined();
+  });
 });
