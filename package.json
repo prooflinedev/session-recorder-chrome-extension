@@ -25,7 +25,7 @@
     "@fontsource-variable/geist": "^5.3.0",
     "@fontsource-variable/geist-mono": "^5.3.0",
     "@noble/hashes": "^1.8.0",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "fabric": "^7.4.0",
     "fflate": "^0.8.2",
     "genson-js": "^0.0.8",
@@ -48,7 +48,7 @@
     "@wxt-dev/module-react": "^1.2.2",
     "jsdom": "^25.0.1",
     "typescript": "~5.6.3",
-    "vite": "^8.3.6",
+    "vite": "^8.4.4",
     "vitest": "^4.1.12",
     "wxt": "^0.21.5"
   },
