@@ -221,7 +221,8 @@ class Orchestrator {
     this.dbg = new DebuggerManager();
 
     this.network = new NetworkCapturer({
-      send: (tabId, method, params) => this.dbg.send(tabId, method, params),
+      send: (tabId, method, params, sessionId) =>
+        this.dbg.send(tabId, method, params, sessionId),
       getSettings: () => this.activeSettings(),
       emit: (raw) => this.recordEvent(raw),
       storeBodyAsset: this.storeBodyAsset,
@@ -255,13 +256,16 @@ class Orchestrator {
 
   init(): void {
     // CDP fan-out: one shared listener in DebuggerManager, routed here.
-    this.dbg.onEvent((tabId, method, params) => {
+    this.dbg.onEvent((tabId, method, params, sessionId) => {
       if (method.startsWith('Network.')) {
-        this.network.handle(tabId, method, params);
+        this.network.handle(tabId, method, params, sessionId);
       } else if (CONSOLE_METHODS.has(method)) {
-        this.console.handle(tabId, method, params);
+        this.console.handle(tabId, method, params, sessionId);
       }
     });
+    this.dbg.onTargetDetach((tabId, sessionId) =>
+      this.network.clearTarget(tabId, sessionId),
+    );
     this.dbg.onDetach((tabId, reason) => this.onDebuggerDetach(tabId, reason));
 
     // Typed request/response messaging.
@@ -625,6 +629,7 @@ class Orchestrator {
     this.writer?.dispose();
 
     for (const t of this.dbg.attachedTabs()) {
+      this.network.clearTarget(t);
       await this.dbg.detach(t).catch(() => {});
     }
     this.multitab.stop();
@@ -747,6 +752,7 @@ class Orchestrator {
   // --------------------------------------------------------------------------
 
   private onDebuggerDetach(tabId: number, reason: string): void {
+    this.network.clearTarget(tabId);
     const session = this.current;
     if (!session) return;
 

@@ -651,3 +651,288 @@ describe('NetworkCapturer redirects', () => {
     expect(emitted).toHaveLength(0);
   });
 });
+
+describe('NetworkCapturer target isolation', () => {
+  function finishRequest(
+    cap: NetworkCapturer,
+    tabId: number,
+    sessionId: string | undefined,
+    requestId: string,
+    url: string,
+  ): void {
+    cap.handle(tabId, 'Network.requestWillBeSent', {
+      requestId,
+      request: { method: 'GET', url, headers: {} },
+      type: 'XHR',
+    }, sessionId);
+    cap.handle(tabId, 'Network.responseReceived', {
+      requestId,
+      response: { status: 200, headers: {}, mimeType: 'text/plain' },
+      type: 'XHR',
+    }, sessionId);
+    cap.handle(tabId, 'Network.loadingFinished', { requestId }, sessionId);
+  }
+
+  it('isolates identical request IDs across root, child, and tab targets', async () => {
+    const send = vi.fn(async (
+      tabId: number,
+      _method: string,
+      params?: object,
+      sessionId?: string,
+    ) => ({
+      body: `${tabId}:${sessionId ?? 'root'}:${(params as Record<string, unknown>).requestId}`,
+      base64Encoded: false,
+    }));
+    const { cap, emitted } = makeCapturer({ send });
+
+    finishRequest(cap, 1, undefined, 'shared', 'https://root.test/data');
+    finishRequest(cap, 1, 'child-a', 'shared', 'https://child-a.test/data');
+    finishRequest(cap, 2, 'child-b', 'shared', 'https://child-b.test/data');
+
+    await vi.waitFor(() => expect(emitted).toHaveLength(3));
+    const byUrl = new Map(emitted.map((event) => [payloadOf(event).url, event]));
+    expect(payloadOf(byUrl.get('https://root.test/data')!).responseBody?.text).toBe('1:root:shared');
+    expect(payloadOf(byUrl.get('https://child-a.test/data')!).responseBody?.text).toBe('1:child-a:shared');
+    expect(payloadOf(byUrl.get('https://child-b.test/data')!).responseBody?.text).toBe('2:child-b:shared');
+    expect(byUrl.get('https://root.test/data')!.tabId).toBe(1);
+    expect(byUrl.get('https://child-a.test/data')!.tabId).toBe(1);
+    expect(byUrl.get('https://child-b.test/data')!.tabId).toBe(2);
+    for (const event of emitted) expect(payloadOf(event).requestId).toBe('shared');
+
+    expect(send).toHaveBeenCalledWith(1, 'Network.getResponseBody', { requestId: 'shared' });
+    expect(send).toHaveBeenCalledWith(1, 'Network.getResponseBody', { requestId: 'shared' }, 'child-a');
+    expect(send).toHaveBeenCalledWith(2, 'Network.getResponseBody', { requestId: 'shared' }, 'child-b');
+  });
+
+  it('keeps ExtraInfo streams on their originating targets', async () => {
+    const send = vi.fn(async () => ({ body: 'response', base64Encoded: false }));
+    const { cap, emitted } = makeCapturer({ send });
+    for (const sessionId of [undefined, 'child-a']) {
+      cap.handle(1, 'Network.requestWillBeSentExtraInfo', {
+        requestId: 'shared-extra',
+        headers: { 'X-Request-Target': sessionId ?? 'root' },
+      }, sessionId);
+      cap.handle(1, 'Network.requestWillBeSent', {
+        requestId: 'shared-extra',
+        request: {
+          method: 'GET',
+          url: `https://${sessionId ?? 'root'}.test/data`,
+          headers: {},
+        },
+      }, sessionId);
+      cap.handle(1, 'Network.responseReceived', {
+        requestId: 'shared-extra',
+        hasExtraInfo: true,
+        response: { headers: {}, mimeType: 'text/plain' },
+      }, sessionId);
+      cap.handle(1, 'Network.responseReceivedExtraInfo', {
+        requestId: 'shared-extra',
+        statusCode: sessionId === undefined ? 503 : 500,
+        headers: { 'X-Response-Target': sessionId ?? 'root' },
+      }, sessionId);
+      cap.handle(1, 'Network.loadingFinished', { requestId: 'shared-extra' }, sessionId);
+    }
+
+    await vi.waitFor(() => expect(emitted).toHaveLength(2));
+    const root = emitted.find((event) => payloadOf(event).url.includes('root.test'))!;
+    const child = emitted.find((event) => payloadOf(event).url.includes('child-a.test'))!;
+    expect(payloadOf(root)).toMatchObject({ status: 503 });
+    expect(payloadOf(child)).toMatchObject({ status: 500 });
+    expect(payloadOf(root).requestHeaders).toContainEqual({ name: 'X-Request-Target', value: 'root' });
+    expect(payloadOf(root).responseHeaders).toContainEqual({ name: 'X-Response-Target', value: 'root' });
+    expect(payloadOf(child).requestHeaders).toContainEqual({ name: 'X-Request-Target', value: 'child-a' });
+    expect(payloadOf(child).responseHeaders).toContainEqual({ name: 'X-Response-Target', value: 'child-a' });
+  });
+
+  it('keeps redirect chains with the same request ID independent', async () => {
+    const { cap, emitted } = makeCapturer({
+      send: vi.fn(async () => ({ body: 'done', base64Encoded: false })),
+    });
+    for (const sessionId of [undefined, 'child-a']) {
+      const prefix = sessionId ?? 'root';
+      cap.handle(1, 'Network.requestWillBeSent', {
+        requestId: 'redirect-shared',
+        request: { method: 'GET', url: `https://${prefix}.test/old`, headers: {} },
+      }, sessionId);
+      cap.handle(1, 'Network.requestWillBeSent', {
+        requestId: 'redirect-shared',
+        request: { method: 'GET', url: `https://${prefix}.test/final`, headers: {} },
+        redirectResponse: { status: 302, headers: {} },
+      }, sessionId);
+      cap.handle(1, 'Network.responseReceived', {
+        requestId: 'redirect-shared',
+        response: { status: 200, headers: {} },
+      }, sessionId);
+      cap.handle(1, 'Network.loadingFinished', { requestId: 'redirect-shared' }, sessionId);
+    }
+
+    await vi.waitFor(() => expect(emitted).toHaveLength(4));
+    expect(emitted.map(payloadOf).map((payload) => [payload.url, payload.status])).toEqual([
+      ['https://root.test/old', 302],
+      ['https://child-a.test/old', 302],
+      ['https://root.test/final', 200],
+      ['https://child-a.test/final', 200],
+    ]);
+  });
+
+  it('keeps same-ID WebSockets independent across targets', () => {
+    const { cap, emitted } = makeCapturer();
+    for (const sessionId of [undefined, 'child-a']) {
+      cap.handle(1, 'Network.webSocketCreated', {
+        requestId: 'socket-shared',
+        url: `wss://${sessionId ?? 'root'}.test/socket`,
+      }, sessionId);
+      cap.handle(1, 'Network.webSocketFrameReceived', {
+        requestId: 'socket-shared',
+        response: { opcode: 1, payloadData: sessionId ?? 'root-frame' },
+      }, sessionId);
+    }
+
+    cap.handle(1, 'Network.webSocketClosed', { requestId: 'socket-shared' }, 'child-a');
+    expect(emitted).toHaveLength(1);
+    expect(payloadOf(emitted[0]!).url).toBe('wss://child-a.test/socket');
+    expect(payloadOf(emitted[0]!).wsFrames?.[0]?.text).toBe('child-a');
+
+    cap.flushOpen();
+    expect(emitted).toHaveLength(2);
+    expect(payloadOf(emitted[1]!).url).toBe('wss://root.test/socket');
+    expect(payloadOf(emitted[1]!).wsFrames?.[0]?.text).toBe('root-frame');
+  });
+
+  it('flushes a detached child WebSocket exactly once', () => {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(7, 'Network.webSocketCreated', {
+      requestId: 'child-socket',
+      url: 'wss://child.test/socket',
+    }, 'child-1');
+    cap.handle(7, 'Network.webSocketFrameSent', {
+      requestId: 'child-socket',
+      response: { opcode: 1, payloadData: 'question' },
+    }, 'child-1');
+    cap.handle(7, 'Network.webSocketFrameReceived', {
+      requestId: 'child-socket',
+      response: { opcode: 1, payloadData: 'answer' },
+    }, 'child-1');
+
+    cap.clearTarget(7, 'child-1');
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]!.tabId).toBe(7);
+    expect(payloadOf(emitted[0]!)).toMatchObject({
+      requestId: 'child-socket',
+      url: 'wss://child.test/socket',
+      websocket: true,
+    });
+    expect(payloadOf(emitted[0]!).wsFrames).toMatchObject([
+      { dir: 'sent', opcode: 1, text: 'question' },
+      { dir: 'recv', opcode: 1, text: 'answer' },
+    ]);
+
+    cap.flushOpen();
+    cap.handle(7, 'Network.webSocketClosed', { requestId: 'child-socket' }, 'child-1');
+    expect(emitted).toHaveLength(1);
+  });
+
+  it('flushes root and child sockets on root detach without flushing another tab', () => {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(1, 'Network.webSocketCreated', {
+      requestId: 'root-socket', url: 'wss://root.test/socket',
+    });
+    cap.handle(1, 'Network.webSocketFrameReceived', {
+      requestId: 'root-socket',
+      response: { opcode: 1, payloadData: 'root-frame' },
+    });
+    cap.handle(1, 'Network.webSocketCreated', {
+      requestId: 'child-socket', url: 'wss://child.test/socket',
+    }, 'child-1');
+    cap.handle(1, 'Network.webSocketFrameReceived', {
+      requestId: 'child-socket',
+      response: { opcode: 1, payloadData: 'child-frame' },
+    }, 'child-1');
+    cap.handle(2, 'Network.webSocketCreated', {
+      requestId: 'other-socket', url: 'wss://other.test/socket',
+    });
+    cap.handle(2, 'Network.webSocketFrameReceived', {
+      requestId: 'other-socket',
+      response: { opcode: 1, payloadData: 'other-frame' },
+    });
+
+    cap.clearTarget(1);
+
+    expect(emitted).toHaveLength(2);
+    expect(emitted.map((event) => event.tabId)).toEqual([1, 1]);
+    expect(payloadOf(emitted[0]!).url).toBe('wss://root.test/socket');
+    expect(payloadOf(emitted[0]!).wsFrames?.[0]?.text).toBe('root-frame');
+    expect(payloadOf(emitted[1]!).url).toBe('wss://child.test/socket');
+    expect(payloadOf(emitted[1]!).wsFrames?.[0]?.text).toBe('child-frame');
+
+    cap.flushOpen();
+    expect(emitted).toHaveLength(3);
+    expect(emitted[2]!.tabId).toBe(2);
+    expect(payloadOf(emitted[2]!).url).toBe('wss://other.test/socket');
+    expect(payloadOf(emitted[2]!).wsFrames?.[0]?.text).toBe('other-frame');
+
+    cap.flushOpen();
+    expect(emitted).toHaveLength(3);
+  });
+
+  it('drops a late response body after its child target is cleared', async () => {
+    let finishBody!: (body: { body: string; base64Encoded: boolean }) => void;
+    const send = vi.fn(async () => ({ body: 'new-body', base64Encoded: false }))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishBody = resolve; }));
+    const { cap, emitted } = makeCapturer({ send });
+
+    finishRequest(cap, 1, 'child-a', 'shared', 'https://old.test/data');
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    cap.clearTarget(1, 'child-a');
+    finishRequest(cap, 1, 'child-a', 'shared', 'https://new.test/data');
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+
+    finishBody({ body: 'old-body', base64Encoded: false });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(emitted).toHaveLength(1);
+    expect(payloadOf(emitted[0]!).url).toBe('https://new.test/data');
+    expect(payloadOf(emitted[0]!).responseBody?.text).toBe('new-body');
+  });
+
+  it('suppresses queued asset emission only for the cleared target', async () => {
+    let finishStore!: (id: string) => void;
+    const storeBodyAsset = vi.fn(
+      () => new Promise<string>((resolve) => { finishStore = resolve; }),
+    );
+    const { cap, emitted } = makeCapturer({
+      getSettings: () => ({ ...SETTINGS, captureApiSpec: true }),
+      storeBodyAsset,
+    });
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'asset-shared',
+      request: {
+        method: 'POST',
+        url: 'https://child-a.test/upload',
+        headers: { 'content-type': 'application/json' },
+        postData: `{"data":"${'x'.repeat(100 * 1024)}"}`,
+      },
+      type: 'XHR',
+    }, 'child-a');
+    cap.handle(1, 'Network.loadingFailed', {
+      requestId: 'asset-shared', errorText: 'net::ERR_ABORTED',
+    }, 'child-a');
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'asset-shared',
+      request: { method: 'GET', url: 'https://root.test/keep', headers: {} },
+    });
+    cap.handle(1, 'Network.loadingFailed', {
+      requestId: 'asset-shared', errorText: 'net::ERR_ABORTED',
+    });
+    expect(emitted).toHaveLength(1);
+    expect(storeBodyAsset).toHaveBeenCalled();
+
+    cap.clearTarget(1, 'child-a');
+    finishStore('asset-old');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(emitted).toHaveLength(1);
+    expect(payloadOf(emitted[0]!).url).toBe('https://root.test/keep');
+  });
+});
