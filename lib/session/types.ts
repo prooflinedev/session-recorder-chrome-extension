@@ -271,7 +271,18 @@ export interface NetHeader {
   value: string;
 }
 
+/** Counts only, never samples of omitted stream content. */
+export interface StreamOmissions {
+  metadataLines: number;
+  invalidRecords: number;
+  incompleteRecords: number;
+}
+
 export interface NetBody {
+  /** Transfer failed after streaming capture was enabled. */
+  partial?: boolean;
+  /** Set for recovered bodies filtered to complete JSON records. */
+  streamOmissions?: StreamOmissions;
   present: boolean;
   mime?: string;
   /** Possibly truncated and/or redacted body text. */

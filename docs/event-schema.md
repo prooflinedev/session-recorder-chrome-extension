@@ -205,7 +205,7 @@ bodies before emit.
 | `collapsed`      | `{ count: number; statuses: number[]; note?: string }` (optional) | The trimmer sets this when it folds repeated calls to the same endpoint into this representative request. |
 | `bodyShape`      | `{ request?: string; response?: string }` (optional) | The trimmer sets this when it reduces a body to a JSON shape summary. |
 
-`NetBody` is `{ present, mime?, text?, truncated?, originalSize?, assetId?, base64? }`:
+`NetBody` is `{ present, mime?, text?, truncated?, originalSize?, assetId?, base64?, partial?, streamOmissions? }`:
 - `present` is whether a body exists. It is false when the CDP body was evicted.
 - `mime` is the body MIME type
 - `text` is the body text, possibly truncated or redacted
@@ -213,6 +213,10 @@ bodies before emit.
 - `originalSize` is the original size in bytes, before truncation
 - `assetId` is the id of the full body, stored as a `net-body` asset when it overflowed the inline cap
 - `base64` is true when `text` is base64 (a binary body)
+
+For interrupted `application/x-ndjson` and `text/event-stream` responses, `partial: true` identifies recovered evidence. The original HTTP status and transport failure are retained. `truncated` independently indicates a size limit. Capture retains a prefix up to the selected inline limit (at most 1 MiB per stream, up to eight active streams). Browsers without incremental capture still report the failed request.
+
+With redaction enabled, only terminated records with valid JSON data are exported, using the normal default and custom body-key rules. SSE data lines are joined before parsing. Event metadata and non-JSON messages are omitted. `streamOmissions` counts omitted metadata lines, invalid records, and an unterminated record in the inspected prefix. Counts contain no sample values. With redaction off, `text` is the base64 encoding of the captured bytes, including malformed or incomplete text. Recovered stream prefixes are held in memory and never written as raw body assets.
 
 `WsFrame` is `{ dir: 'sent' | 'recv'; opcode: number; ts: number; text?: string; truncated?: boolean }`. `ts` is milliseconds from session start.
 

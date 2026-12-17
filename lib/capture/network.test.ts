@@ -651,3 +651,58 @@ describe('NetworkCapturer redirects', () => {
     expect(emitted).toHaveLength(0);
   });
 });
+
+describe('interrupted stream capture', () => {
+  function streamFixture(send: NetworkDeps['send'], settings = SETTINGS) {
+    const storeBodyAsset = vi.fn(async () => 'unexpected');
+    const { cap, emitted } = makeCapturer({ send, getSettings: () => settings, storeBodyAsset });
+    const requestId = 'fixture';
+    cap.handle(4, 'Network.requestWillBeSent', { requestId, request: { method: 'GET', url: 'https://example.test/feed' } });
+    cap.handle(4, 'Network.responseReceived', { requestId, response: { mimeType: 'application/x-ndjson', status: 200 } });
+    return {
+      cap, emitted, storeBodyAsset,
+      append: (text: string) => cap.handle(4, 'Network.dataReceived', { requestId, data: btoa(text) }),
+      finish: () => cap.handle(4, 'Network.loadingFailed', { requestId, errorText: 'interrupted' }),
+    };
+  }
+
+  it('caps the prefix in wire order when data precedes the command reply', async () => {
+    let resolve!: (r: { bufferedData: string }) => void;
+    const f = streamFixture(() => new Promise(r => { resolve = r; }), { ...SETTINGS, inlineBodyCapBytes: 5, redactionEnabled: false });
+    f.append('cdefgh');
+    f.finish();
+    resolve({ bufferedData: btoa('ab') });
+    await vi.waitFor(() => expect(f.emitted).toHaveLength(1));
+    expect(payloadOf(f.emitted[0]!).responseBody).toMatchObject({ partial: true, truncated: true, text: btoa('abcde') });
+    expect(f.storeBodyAsset).not.toHaveBeenCalled();
+  });
+
+  it('explains filtering even if nothing can be retained within the cap', async () => {
+    const f = streamFixture(async () => ({ bufferedData: btoa('bad\n{"token":"secret') }), { ...SETTINGS, inlineBodyCapBytes: 12 });
+    f.finish();
+    await vi.waitFor(() => expect(f.emitted).toHaveLength(1));
+    expect(payloadOf(f.emitted[0]!).responseBody).toEqual({ mime: 'application/x-ndjson', present: false,
+      partial: true, truncated: true, streamOmissions: { invalidRecords: 1, incompleteRecords: 1, metadataLines: 0 } });
+    expect(f.storeBodyAsset).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original failure if the browser refuses the experimental command', async () => {
+    const f = streamFixture(async () => { throw Error('unsupported'); });
+    f.append('123\n');
+    f.finish();
+    await vi.waitFor(() => expect(f.emitted).toHaveLength(1));
+    expect(payloadOf(f.emitted[0]!)).toMatchObject({ failed: true, failureReason: 'interrupted',
+      responseBody: { partial: true, present: false } });
+  });
+
+  it('discards a delayed reply after the recording is reset', async () => {
+    let resolve!: (r: { bufferedData: string }) => void;
+    const f = streamFixture(() => new Promise(r => { resolve = r; }));
+    f.finish();
+    f.cap.reset();
+    resolve({ bufferedData: btoa('123\n') });
+    await new Promise(r => setTimeout(r, 0));
+    expect(f.emitted).toHaveLength(0);
+    expect(f.storeBodyAsset).not.toHaveBeenCalled();
+  });
+});

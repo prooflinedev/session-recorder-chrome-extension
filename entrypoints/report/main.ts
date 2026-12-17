@@ -12,6 +12,7 @@
  */
 import { getSession, getEvents, getAssets } from '@/lib/storage';
 import { formatClock } from '@/lib/export/markdown';
+import { partialBodyNote } from '@/lib/export/partial-body';
 import {
   applyLevel,
   collapseRepeatedRequests,
@@ -357,6 +358,7 @@ function netRow(p: NetRequestPayload, e: SessionEvent): HTMLElement {
   } else {
     if (p.requestBody?.text) row.appendChild(bodyPre('request', p.requestBody.text));
     if (p.responseBody?.text) row.appendChild(bodyPre('response', p.responseBody.text));
+    if (p.responseBody?.partial) row.appendChild(el('div', 'r-net__note', partialBodyNote(p.responseBody)));
   }
   return row;
 }
