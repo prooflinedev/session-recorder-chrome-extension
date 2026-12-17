@@ -65,7 +65,7 @@ export async function buildIntegrityManifest(
     });
   }
 
-  entries.sort((a, b) => a.path.localeCompare(b.path));
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return {
     format: 'proofline.session-integrity',
     version: INTEGRITY_MANIFEST_VERSION,
