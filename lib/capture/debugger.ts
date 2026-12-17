@@ -14,6 +14,7 @@ export type CdpEventHandler = (
   tabId: number,
   method: string,
   params: Record<string, unknown>,
+  sessionId?: string,
 ) => void;
 
 /** Fired when the debugger detaches from a tab (DevTools opened, tab closed, …). */
@@ -34,6 +35,26 @@ const ENABLE_SEQUENCE: ReadonlyArray<{ method: string; params?: object }> = [
     },
   },
   { method: 'Page.enable' },
+  { method: 'Runtime.enable' },
+  { method: 'Log.enable' },
+  {
+    method: 'Target.setAutoAttach',
+    params: {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: true,
+    },
+  },
+];
+
+const CHILD_ENABLE_SEQUENCE: ReadonlyArray<{ method: string; params?: object }> = [
+  {
+    method: 'Network.enable',
+    params: {
+      maxTotalBufferSize: 100_000_000,
+      maxResourceBufferSize: 50_000_000,
+    },
+  },
   { method: 'Runtime.enable' },
   { method: 'Log.enable' },
 ];
@@ -70,6 +91,7 @@ function toReadableError(rawMessage: string | undefined, tabId: number): Error {
 
 export class DebuggerManager {
   private readonly attached = new Set<number>();
+  private readonly childSessions = new Map<string, number>();
   private readonly eventHandlers: CdpEventHandler[] = [];
   private readonly detachHandlers: DetachHandler[] = [];
   private disposed = false;
@@ -80,11 +102,28 @@ export class DebuggerManager {
     method: string,
     params?: object,
   ): void => {
-    if (source.tabId === undefined) return;
-    const tabId = source.tabId;
+    const sessionId = (source as chrome.debugger.Debuggee & { sessionId?: string }).sessionId;
+    const tabId =
+      source.tabId ?? (sessionId !== undefined ? this.childSessions.get(sessionId) : undefined);
+    if (tabId === undefined) return;
     const p = (params ?? {}) as Record<string, unknown>;
+
+    if (method === 'Target.attachedToTarget') {
+      const childSessionId = typeof p['sessionId'] === 'string' ? p['sessionId'] : undefined;
+      const targetInfo = p['targetInfo'] as Record<string, unknown> | undefined;
+      if (childSessionId && targetInfo?.['type'] === 'iframe') {
+        this.childSessions.set(childSessionId, tabId);
+        void this.enableChildTarget(tabId, childSessionId);
+      }
+    } else if (method === 'Target.detachedFromTarget') {
+      const childSessionId = typeof p['sessionId'] === 'string' ? p['sessionId'] : undefined;
+      if (childSessionId) {
+        this.childSessions.delete(childSessionId);
+      }
+    }
+
     for (const h of this.eventHandlers) {
-      h(tabId, method, p);
+      h(tabId, method, p, sessionId);
     }
   };
 
@@ -95,10 +134,28 @@ export class DebuggerManager {
     if (source.tabId === undefined) return;
     const tabId = source.tabId;
     this.attached.delete(tabId);
+    this.clearChildSessionsForTab(tabId);
     for (const h of this.detachHandlers) {
       h(tabId, reason);
     }
   };
+
+  private clearChildSessionsForTab(tabId: number): void {
+    for (const [sid, ownerTabId] of this.childSessions) {
+      if (ownerTabId === tabId) this.childSessions.delete(sid);
+    }
+  }
+
+  private async enableChildTarget(tabId: number, sessionId: string): Promise<void> {
+    try {
+      for (const { method, params } of CHILD_ENABLE_SEQUENCE) {
+        if (!this.attached.has(tabId) || !this.childSessions.has(sessionId)) return;
+        await this.send(tabId, method, params, sessionId);
+      }
+    } catch {
+      this.childSessions.delete(sessionId);
+    }
+  }
 
   constructor() {
     chrome.debugger.onEvent.addListener(this.onEventListener);
@@ -146,6 +203,7 @@ export class DebuggerManager {
    */
   async detach(tabId: number): Promise<void> {
     this.attached.delete(tabId);
+    this.clearChildSessionsForTab(tabId);
     await new Promise<void>((resolve) => {
       chrome.debugger.detach({ tabId }, () => {
         // Read lastError to consume it; "not attached" is expected and ignored.
@@ -164,16 +222,20 @@ export class DebuggerManager {
   }
 
   /**
-   * Send a CDP command to a tab and resolve with its result. Rejects with a
-   * readable `Error` on `chrome.runtime.lastError`.
+   * Send a CDP command to a tab (or flattened child target) and resolve with
+   * its result. Rejects with a readable `Error` on `chrome.runtime.lastError`.
    */
   send<T = Record<string, unknown>>(
     tabId: number,
     method: string,
     params?: object,
+    sessionId?: string,
   ): Promise<T> {
+    const target = (
+      sessionId !== undefined ? { tabId, sessionId } : { tabId }
+    ) as chrome.debugger.Debuggee;
     return new Promise<T>((resolve, reject) => {
-      chrome.debugger.sendCommand({ tabId }, method, params, (result) => {
+      chrome.debugger.sendCommand(target, method, params, (result) => {
         const err = chrome.runtime.lastError;
         if (err) {
           reject(toReadableError(err.message, tabId));
@@ -217,6 +279,7 @@ export class DebuggerManager {
 
     const tabs = [...this.attached];
     this.attached.clear();
+    this.childSessions.clear();
     this.eventHandlers.length = 0;
     this.detachHandlers.length = 0;
 
