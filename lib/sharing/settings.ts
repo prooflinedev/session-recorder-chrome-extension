@@ -1,5 +1,6 @@
 import { loadProoflineSettings, type ProoflineSettings } from '@/lib/proofline/settings';
 import { repositoryPath } from './github';
+import { restrictStorageToTrustedContexts } from '@/lib/platform';
 
 export type SummaryProvider = 'openai' | 'compatible' | 'anthropic' | 'google';
 export interface ModelConfig {
@@ -104,7 +105,7 @@ export async function loadSharingSettings(): Promise<SharingSettings> {
 
 export async function saveSharingSettings(settings: SharingSettings): Promise<void> {
   // Content scripts have no reason to access provider credentials.
-  await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  await restrictStorageToTrustedContexts();
   const { lastRepository: _last, proofline: _proofline, ...rest } = settings;
   await chrome.storage.local.set({
     [SHARING_KEY]: { ...rest, repository: '', githubToken: '' },

@@ -1,4 +1,10 @@
-import { delay, prooflineRequest } from './client';
+import {
+  delay,
+  isProoflineUnavailable,
+  prooflineFetch,
+  prooflineRequest,
+  prooflineUnavailableError,
+} from './client';
 import {
   PROOFLINE_ORIGIN,
   type ProoflineAccount,
@@ -17,20 +23,27 @@ export async function beginProoflineSignIn(
   signal: AbortSignal,
   organizationId?: string,
 ): Promise<DeviceCode> {
-  const response = await fetch(`${PROOFLINE_ORIGIN}/auth/device/code`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      scopes: SCOPES,
-      ...(organizationId ? { organization_id: organizationId } : {}),
-    }),
-    credentials: 'omit',
-    redirect: 'error',
-    signal,
-  });
+  // The user asked to connect: try even if Proofline failed a moment ago.
+  const response = await prooflineFetch(
+    `${PROOFLINE_ORIGIN}/auth/device/code`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scopes: SCOPES,
+        ...(organizationId ? { organization_id: organizationId } : {}),
+      }),
+      credentials: 'omit',
+      redirect: 'error',
+      signal,
+    },
+    { timeoutMs: 20_000, force: true },
+  );
   if (!response.ok)
     throw new Error(`Proofline sign-in could not start (${response.status}).`);
-  const code = (await response.json()) as DeviceCode;
+  const code = (await response.json().catch(() => {
+    throw prooflineUnavailableError();
+  })) as DeviceCode;
   if (new URL(code.verification_uri_complete).origin !== PROOFLINE_ORIGIN)
     throw new Error('Proofline returned an invalid sign-in address.');
   return code;
@@ -42,20 +55,37 @@ export async function finishProoflineSignIn(
 ): Promise<ProoflineConnection> {
   const expires = Date.now() + code.expires_in * 1000;
   let interval = Math.max(5, code.interval);
+  let unreachable = false;
   while (Date.now() < expires) {
     await delay(interval * 1000, signal);
-    const response = await fetch(`${PROOFLINE_ORIGIN}/auth/device/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-        device_code: code.device_code,
-      }),
-      credentials: 'omit',
-      redirect: 'error',
-      signal,
-    });
-    const result = await response.json();
+    let response: Response;
+    let result: { error?: string; access_token?: string; organization_id?: string; expires_in?: number };
+    try {
+      response = await prooflineFetch(
+        `${PROOFLINE_ORIGIN}/auth/device/token`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+            device_code: code.device_code,
+          }),
+          credentials: 'omit',
+          redirect: 'error',
+          signal,
+        },
+        // Keep polling through a brief outage until the code expires.
+        { timeoutMs: Math.max(1000, Math.min(20_000, expires - Date.now())), force: true },
+      );
+      result = await response.json().catch(() => {
+        throw prooflineUnavailableError();
+      });
+    } catch (error) {
+      if (!isProoflineUnavailable(error)) throw error;
+      unreachable = true;
+      continue;
+    }
+    unreachable = false;
     if (response.ok) {
       if (
         !result.access_token ||
@@ -66,7 +96,7 @@ export async function finishProoflineSignIn(
       const connection = {
         accessToken: result.access_token,
         organizationId: result.organization_id,
-        expiresAt: Date.now() + result.expires_in * 1000,
+        expiresAt: Date.now() + result.expires_in! * 1000,
       } as ProoflineConnection;
       connection.account = await prooflineRequest<ProoflineAccount>(
         { ...settings, connection },
@@ -83,5 +113,6 @@ export async function finishProoflineSignIn(
           : 'Proofline sign-in expired. Connect again.',
       );
   }
+  if (unreachable) throw prooflineUnavailableError();
   throw new Error('Proofline sign-in expired. Connect again.');
 }

@@ -21,6 +21,7 @@ import type {
   VerbosityLevel,
 } from './session/types';
 import type { TranscriptionConfig } from './transcription/provider';
+import type { PageRecord } from './capture/page-protocol';
 
 /** Transcription config handed to the offscreen doc for live streaming. */
 export type StreamTranscriptionConfig = TranscriptionConfig;
@@ -43,6 +44,10 @@ export type RequestMessage =
   // --- capture (content -> bg) ---
   | { kind: 'capture/event'; event: RawEvent }
   | { kind: 'capture/fileBlob'; event: RawEvent; dataUrl: string }
+  // Main-world page hook records, relayed by the content script (Safari only).
+  | { kind: 'page/records'; records: PageRecord[] }
+  // Real-Safari check, development builds only (lib/dev/safari-check).
+  | { kind: 'dev/check'; op: 'start' | 'stop' | 'summary' | 'count' }
   // --- content handshake / annotation results (content -> bg) ---
   | { kind: 'content/hello' }
   | { kind: 'dictation/focus'; id: string; context: string }
@@ -100,6 +105,8 @@ export type RequestMessage =
   | { kind: 'transcript/final'; sessionId: string; tStart: number; tEnd: number; text: string; words?: { word: string; t: number }[]; provider: string }
   | { kind: 'transcript/interim'; sessionId: string; text: string; tStart?: number }
   | { kind: 'transcript/error'; sessionId: string; error: string }
+  // Live transcription ended mid-take; later audio segments are batch ones.
+  | { kind: 'audio/streamEnded'; sessionId: string }
   // --- storage ---
   | { kind: 'storage/estimate' };
 
@@ -140,6 +147,9 @@ export type ResponseFor = {
   'session/rename': { ok: boolean };
   'capture/event': { ok: boolean };
   'capture/fileBlob': { ok: boolean };
+  'audio/streamEnded': { ok: boolean };
+  'page/records': { ok: boolean };
+  'dev/check': { ok: boolean; error?: string; events?: unknown[]; sessions?: number };
   'content/hello': { active: boolean; annotating: boolean; pointing: boolean; micOn: boolean };
   'dictation/focus': { ok: boolean; micOn: boolean };
   'dictation/blur': { ok: boolean };
@@ -208,7 +218,15 @@ export type ContentMessage =
   /** Speech for this composer is awaiting transcription, or transcription failed. */
   | { kind: 'content/dictation-status'; id: string; pending: boolean; error?: string }
   | {kind: 'content/point-annotate'; on: boolean}
-  | { kind: 'content/setActive'; active: boolean; hoverDwellMs?: number }
+  | {
+      kind: 'content/setActive';
+      active: boolean;
+      hoverDwellMs?: number;
+      /** Safari page hook: whether it reports (false while paused). Defaults to `active`. */
+      pageCapture?: boolean;
+    }
+  /** Safari page hook: report (recording) or stay quiet (paused). */
+  | { kind: 'content/pageCapture'; on: boolean }
   | {
       kind: 'content/annotate';
       on: boolean;

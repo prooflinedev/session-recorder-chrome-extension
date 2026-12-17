@@ -274,12 +274,12 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     });
   }
   function unpublish() {
-    return run('delete', async () => {
+    return run('delete', async (signal) => {
       if (!state.publication) return;
       if (isProoflinePublication(state.publication)) {
         const settings = await loadSharingSettings();
         if (settings.proofline?.connection?.organizationId !== state.publication.organizationId) throw new Error('Reconnect the original Proofline workspace to delete this report.');
-        await prooflineRequest(settings.proofline, `/reports/${state.publication.id}`, { method: 'DELETE' });
+        await prooflineRequest(settings.proofline, `/reports/${state.publication.id}`, { method: 'DELETE', signal });
         await remember();
         progress('Report deleted. Local recording kept.');
         return;

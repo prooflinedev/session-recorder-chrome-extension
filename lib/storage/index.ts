@@ -1,182 +1,87 @@
 /**
- * IndexedDB persistence layer for recorded sessions.
+ * Persistence for recorded sessions: typed CRUD for sessions, events and
+ * assets, plus the batched `EventWriter` used by the background capture funnel.
  *
- * Owns the `session-recorder` database (via the `idb` wrapper) and exposes typed
- * CRUD for sessions, events, and assets plus the batched `EventWriter` used by
- * the background capture funnel. The DB handle is opened lazily and memoized.
+ * Chrome keeps recordings in IndexedDB (./idb). Safari keeps them in the
+ * extension's own storage (./extension): Safari gives extension pages a new
+ * origin every time it loads the extension, so IndexedDB there would start
+ * empty after every install or update. The build picks one (both are small
+ * and ship in each bundle).
  */
 
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type {
-  Asset,
-  AssetMeta,
-  Session,
-  SessionEvent,
-} from '@/lib/session/types';
+import type { Asset, AssetMeta, Session, SessionEvent } from '@/lib/session/types';
+import * as idb from './idb';
+import * as extension from './extension';
+import { migrateIndexedDbToExtensionStorage } from './migrate';
 
-// ----------------------------------------------------------------------------
-// Schema
-// ----------------------------------------------------------------------------
+const store = import.meta.env.BROWSER === 'safari' ? extension : idb;
 
-const DB_NAME = 'session-recorder';
-const DB_VERSION = 1;
-
-interface RecorderDB extends DBSchema {
-  sessions: {
-    key: string;
-    value: Session;
-  };
-  events: {
-    key: string;
-    value: SessionEvent;
-    indexes: { 'by-session': [string, number] };
-  };
-  assets: {
-    key: string;
-    value: Asset;
-    indexes: { 'by-session': string };
-  };
+export function createSession(s: Session): Promise<void> {
+  return store.createSession(s);
+}
+export function updateSession(s: Session): Promise<void> {
+  return store.updateSession(s);
+}
+export function getSession(id: string): Promise<Session | undefined> {
+  return store.getSession(id);
+}
+export function renameSessionIfUnchanged(id: string, previousName: string, name: string): Promise<Session | undefined> {
+  return store.renameSessionIfUnchanged(id, previousName, name);
+}
+export function listSessions(): Promise<Session[]> {
+  return store.listSessions();
+}
+export function deleteSession(id: string): Promise<void> {
+  return store.deleteSession(id);
+}
+export function appendEvents(events: SessionEvent[]): Promise<void> {
+  return store.appendEvents(events);
+}
+export function getEvents(sessionId: string): Promise<SessionEvent[]> {
+  return store.getEvents(sessionId);
+}
+export function putAsset(a: Asset): Promise<void> {
+  return store.putAsset(a);
+}
+export function getAsset(id: string): Promise<Asset | undefined> {
+  return store.getAsset(id);
+}
+export function getAssets(sessionId: string): Promise<Asset[]> {
+  return store.getAssets(sessionId);
+}
+export function getAssetsMeta(sessionId: string): Promise<AssetMeta[]> {
+  return store.getAssetsMeta(sessionId);
 }
 
-let dbPromise: Promise<IDBPDatabase<RecorderDB>> | undefined;
-
-/** Open (and memoize) the database, creating the object stores on first use. */
-function db(): Promise<IDBPDatabase<RecorderDB>> {
-  if (!dbPromise) {
-    dbPromise = openDB<RecorderDB>(DB_NAME, DB_VERSION, {
-      upgrade(database) {
-        database.createObjectStore('sessions', { keyPath: 'id' });
-
-        const events = database.createObjectStore('events', { keyPath: 'id' });
-        events.createIndex('by-session', ['sessionId', 't']);
-
-        const assets = database.createObjectStore('assets', { keyPath: 'id' });
-        assets.createIndex('by-session', 'sessionId');
-      },
-    });
-  }
-  return dbPromise;
-}
-
-// ----------------------------------------------------------------------------
-// Sessions
-// ----------------------------------------------------------------------------
-
-export async function createSession(s: Session): Promise<void> {
-  await (await db()).put('sessions', s);
-}
-
-export async function updateSession(s: Session): Promise<void> {
-  await (await db()).put('sessions', s);
-}
-
-export async function getSession(id: string): Promise<Session | undefined> {
-  return (await db()).get('sessions', id);
-}
-
-/** Apply an asynchronous suggestion without reviving deleted sessions or replacing a manual rename. */
-export async function renameSessionIfUnchanged(id: string, previousName: string, name: string): Promise<Session | undefined> {
-  const tx = (await db()).transaction('sessions', 'readwrite');
-  const session = await tx.store.get(id);
-  if (!session || session.name !== previousName || session.status !== 'stopped') {
-    await tx.done;
-    return undefined;
-  }
-  const renamed = { ...session, name };
-  await tx.store.put(renamed);
-  await tx.done;
-  return renamed;
-}
-
-/** All sessions, newest first (by `startedAt` descending). */
-export async function listSessions(): Promise<Session[]> {
-  const all = await (await db()).getAll('sessions');
-  return all.sort((a, b) => b.startedAt - a.startedAt);
-}
-
-/** Delete a session and cascade-delete all of its events and assets. */
-export async function deleteSession(id: string): Promise<void> {
-  const database = await db();
-  const tx = database.transaction(['sessions', 'events', 'assets'], 'readwrite');
-
-  await tx.objectStore('sessions').delete(id);
-
-  const eventIndex = tx.objectStore('events').index('by-session');
-  const eventRange = IDBKeyRange.bound([id, -Infinity], [id, Infinity]);
-  for await (const cursor of eventIndex.iterate(eventRange)) {
-    await cursor.delete();
-  }
-
-  const assetIndex = tx.objectStore('assets').index('by-session');
-  for await (const cursor of assetIndex.iterate(id)) {
-    await cursor.delete();
-  }
-
-  await tx.done;
-}
-
-// ----------------------------------------------------------------------------
-// Events
-// ----------------------------------------------------------------------------
-
-/** Persist events. Uses `put`, so it doubles as an update-by-id. */
-export async function appendEvents(events: SessionEvent[]): Promise<void> {
-  if (events.length === 0) return;
-  const database = await db();
-  const tx = database.transaction('events', 'readwrite');
-  const store = tx.objectStore('events');
-  for (const e of events) {
-    await store.put(e);
-  }
-  await tx.done;
-}
-
-/** Events for a session, ordered by `t` ascending. */
-export async function getEvents(sessionId: string): Promise<SessionEvent[]> {
-  const range = IDBKeyRange.bound(
-    [sessionId, -Infinity],
-    [sessionId, Infinity],
-  );
-  return (await db()).getAllFromIndex('events', 'by-session', range);
-}
-
-// ----------------------------------------------------------------------------
-// Assets
-// ----------------------------------------------------------------------------
-
-export async function putAsset(a: Asset): Promise<void> {
-  await (await db()).put('assets', a);
-}
-
-export async function getAsset(id: string): Promise<Asset | undefined> {
-  return (await db()).get('assets', id);
-}
-
-export async function getAssets(sessionId: string): Promise<Asset[]> {
-  return (await db()).getAllFromIndex('assets', 'by-session', sessionId);
-}
-
-/** Asset metadata for a session, with the heavy `.blob` stripped off. */
-export async function getAssetsMeta(sessionId: string): Promise<AssetMeta[]> {
-  const assets = await getAssets(sessionId);
-  return assets.map(({ blob: _blob, ...meta }) => meta);
+/**
+ * Safari: move recordings an earlier build left in this origin's IndexedDB
+ * into the extension's storage. Run once at background startup; a no-op in
+ * Chrome and once the database is gone.
+ */
+export function migrateLegacyStorage(): Promise<number> {
+  return import.meta.env.BROWSER === 'safari' ? migrateIndexedDbToExtensionStorage() : Promise.resolve(0);
 }
 
 // ----------------------------------------------------------------------------
 // Storage estimate
 // ----------------------------------------------------------------------------
 
-/** Wrap `navigator.storage.estimate()` with a `{usage:0,quota:0}` fallback. */
+/** Usage and quota: the browser's estimate, or the extension storage's own count. */
 export async function storageEstimate(): Promise<{
   usage: number;
   quota: number;
 }> {
+  let usage = 0;
+  let quota = 0;
   try {
     const est = await navigator.storage?.estimate?.();
-    return { usage: est?.usage ?? 0, quota: est?.quota ?? 0 };
+    usage = est?.usage ?? 0;
+    quota = est?.quota ?? 0;
   } catch {
-    return { usage: 0, quota: 0 };
+    /* not available */
   }
+  if (store === extension) usage = (await extension.bytesInUse()) ?? usage;
+  return { usage, quota };
 }
 
 // ----------------------------------------------------------------------------
@@ -184,7 +89,7 @@ export async function storageEstimate(): Promise<{
 // ----------------------------------------------------------------------------
 
 /**
- * In-memory buffer for events, flushed to IndexedDB in batches. Auto-flushes
+ * In-memory buffer for events, flushed to storage in batches. Auto-flushes
  * when `maxBatch` events are buffered or after `flushMs` of inactivity, so the
  * background funnel never blocks on a write per event.
  */

@@ -406,6 +406,8 @@ export interface VoiceSegmentPayload {
   /** Managed request identity survives network failures without charging again. */
   transcriptionGeneration?: number;
   transcriptionTerminalFailure?: boolean;
+  /** Proofline was unreachable; the background retries this automatically. */
+  transcriptionWaiting?: boolean;
   transcriptionRequest?: {
     id: string;
     organizationId: string;

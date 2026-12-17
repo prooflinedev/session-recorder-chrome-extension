@@ -13,7 +13,7 @@ export async function buildHostedReport(
   const report = files.find((f) => f.path === 'report.md')!.text!;
   const links = files.map((f) => `- [${f.path}](${f.path})`).join('\n');
   const media = files
-    .filter((f) => /^(video|audio)\/.+\.webm$/.test(f.path))
+    .filter((f) => /^(video|audio)\/.+\.(webm|m4a|mp4|ogg)$/.test(f.path))
     .map((f) => {
       const tag = f.path.startsWith('video/') ? 'video' : 'audio';
       return `<p>${f.path}</p><${tag} controls preload="none" src="${f.path}" style="max-width:100%"></${tag}>`;

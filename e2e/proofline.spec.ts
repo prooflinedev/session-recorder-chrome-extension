@@ -509,6 +509,8 @@ for (const failure of [
     status: 409,
     message: 'This organization requires zero-retention model routing.',
   },
+  // proofline.sh not answering at all (the request times out).
+  { name: 'Proofline outage', status: -1, message: 'Proofline is unreachable right now' },
 ] as const) {
   test(`filing stops on ${failure.name} without spending personal keys or publishing`, async ({
     context,
@@ -542,6 +544,10 @@ for (const failure of [
       expect(request.url()).toBe(`https://proofline.sh/api/v1/organizations/${org}/recorder/ai`);
       expect(request.headers().authorization).toBe('Bearer test-proofline-token');
       expect(request.postData()).not.toContain('personal-key-must-not-be-used');
+      if (failure.status === -1) {
+        await route.abort('timedout');
+        return;
+      }
       await route.fulfill({
         status: failure.status || 500,
         json: {

@@ -4,7 +4,8 @@
  * Dormant by default. On activation it attaches capture-phase DOM listeners and
  * forwards user interactions (click / input / scroll / key) to the background as
  * `capture/event` messages. Navigation and SPA routing are captured in the
- * background via chrome.webNavigation, NOT here. All posts are fire-and-forget;
+ * background via chrome.webNavigation (or, in Safari, the page hook whose
+ * records this script relays), NOT here. All posts are fire-and-forget;
  * this script never throws into page code.
  */
 
@@ -13,6 +14,8 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descriptor';
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
+import { startPageRelay } from '@/lib/capture/page-relay';
+import { CHECK_HASH, SAFARI_CHECK, isCheckPage, runSafariCheck } from '@/lib/dev/safari-check';
 import type {
   EventPayloadMap,
   EventType,
@@ -56,6 +59,18 @@ export default defineContentScript({
     w.__srInteractions = true;
 
     let active = false;
+    // Safari: forwards the main-world page hook's network/console records.
+    // Inert in Chrome, where no hook runs.
+    // Only the Safari build ships the hook; elsewhere there is nothing to relay.
+    const pageRelay =
+      import.meta.env.BROWSER === 'safari'
+        ? startPageRelay(document, (records) => {
+            void sendMessage({ kind: 'page/records', records }).catch(() => {});
+          })
+        : undefined;
+    if (SAFARI_CHECK && window === window.top && location.hash === CHECK_HASH && isCheckPage(location.href)) {
+      void runSafariCheck((op) => sendMessage({ kind: 'dev/check', op }));
+    }
     // Annotation owns input while the markup editor (`annotating`) or the
     // comment overlay (`pointing`) is open: no page event is captured and no
     // capture timer starts, so nothing fires after the annotation closes.
@@ -398,12 +413,14 @@ export default defineContentScript({
       pointing = nextPointing;
     }
 
-    function setActive(next: boolean, dwell?: number): void {
+    function setActive(next: boolean, dwell?: number, pageCapture = next): void {
       if (typeof dwell === 'number') hoverDwellMs = dwell;
       // Resuming active capture also lifts any annotation pause. The background
       // sends setActive(true) after an annotation exits (rather than
       // content/annotate{on:false}, which would race the next editor).
       if (next) setSuspended(false, pointing);
+      // Always tell the page hook, including the first "not recorded" answer.
+      pageRelay?.setOn(next && pageCapture);
       if (next === active) return;
       active = next;
       if (active) attach();
@@ -417,9 +434,11 @@ export default defineContentScript({
         setSuspended(annotating, msg.on);
       } else if (msg.kind === 'content/setActive') {
         if (!msg.active) setSuspended(annotating, false);
-        setActive(msg.active, msg.hoverDwellMs);
+        setActive(msg.active, msg.hoverDwellMs, msg.pageCapture ?? msg.active);
       } else if (msg.kind === 'content/annotate') {
         setSuspended(msg.on, pointing);
+      } else if (msg.kind === 'content/pageCapture') {
+        pageRelay?.setOn(msg.on);
       }
     });
 

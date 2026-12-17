@@ -1,8 +1,8 @@
 # Privacy Policy — Session Recorder by Proofline
 
-_Last updated: 2026-10-30_
+_Last updated: 2026-12-07_
 
-Session Recorder is a Chrome extension that records a session of you using a web
+Session Recorder is a Chrome extension, also available for Safari on macOS, that records a session of you using a web
 app — interactions, network traffic, console logs, screenshots, voice narration,
 annotations, and files — and exports it as a local zip report intended for an LLM
 coding agent.
@@ -12,7 +12,7 @@ coding agent.
 ## Summary
 
 - **Recordings stay on your machine by default.** Sessions are stored locally in
-  your browser (IndexedDB) and exported as a zip file you save yourself. Connecting Proofline is optional. Recording and local export do not require an account.
+  your browser (IndexedDB in Chrome, the extension's own storage in Safari) and exported as a zip file you save yourself. Connecting Proofline is optional. Recording and local export do not require an account.
 - **Voice transcription is optional.** If — and only if — you
   configure personal transcription credentials or connect Proofline, recorded audio is sent to the selected service to produce a text transcript.
 - **Publishing and AI summaries are optional.** Publishing sends the selected
@@ -25,8 +25,8 @@ coding agent.
 To record a session, the extension captures, on the tabs you are actively
 recording:
 
-- Network requests and responses (via `chrome.debugger` / CDP), including bodies
-  and headers
+- Network requests and responses (via `chrome.debugger` / CDP in Chrome, from
+  inside the page in Safari), including bodies and headers
 - Console logs, exceptions, and failed requests
 - Clicks, inputs, scrolls, keystrokes, and page navigations
 - Screenshots of the recorded tab
@@ -105,6 +105,24 @@ Connecting Proofline uses browser approval to store an expiring, workspace-scope
 In Proofline AI mode, bounded text for summaries, session titles and page vocabulary is sent through the Proofline server to configured model providers. Recorded speech is decoded to mono audio and sent through Proofline to Deepgram or ElevenLabs. Provider credentials stay on the server. Paid usage is attributed to the workspace you select and recorded in Proofline’s credit ledger. AI pauses when credits are unavailable; the extension never silently switches to your personal keys or another workspace.
 
 Publishing to Proofline sends the selected report Markdown and included attachments. Reports are private to their creator and explicitly permitted readers. Outside readers need a free Proofline account and an invitation. Reports remain until deleted, subject to the workspace storage limit; deleting a local session does not delete a hosted report. Use the report’s delete action to remove the hosted copy.
+
+## Safari
+
+The Safari version works as described above, with these differences:
+
+- Recordings are kept in the extension's own storage (`storage.local`) rather
+  than IndexedDB, because Safari gives the extension a fresh IndexedDB each
+  time it is installed or updated.
+- Safari can't restrict extension storage to trusted extension pages. The
+  Proofline token, provider keys and recordings are therefore stored where the
+  extension's content scripts could technically read them. Those scripts never
+  do, and web pages can't read extension storage either way.
+- While recording, a small script runs inside each page the extension may
+  access, to see that page's requests and console. Only tabs being recorded
+  report anything.
+- The Session Recorder Mac app, which installs the extension, asks GitHub for
+  the latest release number each time it opens, to tell you when an update is
+  available. The request carries no recording data.
 
 ## Data sharing and sale
 

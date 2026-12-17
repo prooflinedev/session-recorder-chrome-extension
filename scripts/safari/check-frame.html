@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<p>frame</p>
+<script>
+  addEventListener('message', (e) => {
+    if (e.data === 'go') fetch('/api/frame').then((r) => r.text());
+  });
+</script>

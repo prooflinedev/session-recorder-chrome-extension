@@ -57,7 +57,7 @@ export class DeepgramProvider implements TranscriptionProvider {
       method: 'POST',
       headers: {
         Authorization: `Token ${config.apiKey}`,
-        'Content-Type': 'audio/webm',
+        'Content-Type': audio.type || 'audio/webm',
       },
       body: audio,
     });

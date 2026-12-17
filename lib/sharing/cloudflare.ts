@@ -194,6 +194,8 @@ export function pagesAsset(file: ExportFile): {
         jpeg: 'image/jpeg',
         png: 'image/png',
         webm: file.path.startsWith('audio/') ? 'audio/webm' : 'video/webm',
+        m4a: 'audio/mp4',
+        mp4: 'video/mp4',
       } as Record<string, string>
     )[extension] ?? 'application/octet-stream';
   return { key, value, metadata: { contentType }, base64: true };

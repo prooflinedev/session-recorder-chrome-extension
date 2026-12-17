@@ -30,6 +30,7 @@ import type {
   SessionEvent,
   VerbosityLevel,
 } from '@/lib/session/types';
+import { saveBlob } from '@/lib/platform';
 
 const params = new URLSearchParams(location.search);
 const sessionId = params.get('session');
@@ -539,9 +540,7 @@ downloadBtn.addEventListener('click', async () => {
     const files = await buildBundle({ session, events, assets, level });
     const folder = sessionFolderName(session);
     const bytes = await zipFiles(files, folder);
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
-    await chrome.downloads.download({ url, filename: `${folder}.zip` });
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    await saveBlob(new Blob([bytes], { type: 'application/zip' }), `${folder}.zip`);
   } finally {
     downloadBtn.disabled = false;
     downloadBtn.textContent = label;

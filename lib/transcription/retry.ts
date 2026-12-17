@@ -1,5 +1,9 @@
 import type { VoiceSegmentPayload } from '@/lib/session/types';
 import { ProoflineAiCancelledError, ProoflineAiFailedError } from '@/lib/proofline/ai';
+import { isProoflineUnavailable } from '@/lib/proofline/client';
+
+/** Shown on a segment while Proofline can't be reached (Timeline shows 40 chars). */
+export const WAITING_FOR_PROOFLINE = 'Proofline unreachable; retrying later';
 
 /** Only an explicit retry of a confirmed terminal operation can spend again. */
 export function prepareTranscriptionRetry(
@@ -18,6 +22,11 @@ export function transcriptionFailure(
   payload: VoiceSegmentPayload,
   error: unknown,
 ): VoiceSegmentPayload {
+  if (isProoflineUnavailable(error)) {
+    // Not a failure of this segment: it is retried once Proofline answers,
+    // with the same request id, so it is never charged twice.
+    return { ...payload, transcriptionError: WAITING_FOR_PROOFLINE, transcriptionTerminalFailure: false, transcriptionWaiting: true };
+  }
   return {
     ...payload,
     transcriptionError:
@@ -25,6 +34,7 @@ export function transcriptionFailure(
     transcriptionTerminalFailure:
       error instanceof ProoflineAiFailedError ||
       error instanceof ProoflineAiCancelledError,
+    transcriptionWaiting: undefined,
   };
 }
 export async function transcriptionRequestId(

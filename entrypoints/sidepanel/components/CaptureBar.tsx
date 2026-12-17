@@ -11,6 +11,7 @@ import React, { useRef, useState } from 'react';
 import { Mic, PenLine, Camera, Paperclip, Video, MousePointer2 } from 'lucide-react';
 import { useSidepanel } from '../store';
 import { isTranscriptionConfigured, VoiceSetupModal } from './VoiceSetupModal';
+import { capabilities } from '@/lib/platform';
 
 /** A small waveform whose bars scale with the live mic level. */
 function Waveform({ level, on }: { level: number; on: boolean }): React.JSX.Element {
@@ -156,17 +157,19 @@ export function CaptureBar(): React.JSX.Element {
           <span className="capture__label">{micOn ? 'Mic on' : 'Mic'}</span>
           {micOn && <Waveform level={level} on={micOn} />}
         </button>
-        <button
-          type="button"
-          className={`capture__action ${videoOn ? 'capture__action--on' : ''}`}
-          onClick={() => void toggleVideo()}
-          aria-label={videoOn ? 'Video on' : 'Video'}
-          aria-pressed={videoOn}
-          title={videoOn ? 'Stop video recording' : 'Record the tab as video'}
-        >
-          <Video size={15} />
-          <span className="capture__label">{videoOn ? 'Video on' : 'Video'}</span>
-        </button>
+        {capabilities.tabCapture() && (
+          <button
+            type="button"
+            className={`capture__action ${videoOn ? 'capture__action--on' : ''}`}
+            onClick={() => void toggleVideo()}
+            aria-label={videoOn ? 'Video on' : 'Video'}
+            aria-pressed={videoOn}
+            title={videoOn ? 'Stop video recording' : 'Record the tab as video'}
+          >
+            <Video size={15} />
+            <span className="capture__label">{videoOn ? 'Video on' : 'Video'}</span>
+          </button>
+        )}
         <button
           type="button"
           className={`capture__action ${annotating ? 'capture__action--on' : ''}`}

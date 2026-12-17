@@ -25,6 +25,7 @@ import { renderManifest, renderReport } from './markdown';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
 import { estimateTokens } from './tokens';
+import { mediaExtension } from '@/lib/util/media';
 
 export interface ExportFile {
   path: string;
@@ -146,6 +147,8 @@ interface AssetPlan {
  */
 function planAssetPaths(events: SessionEvent[], assets: Asset[]): AssetPlan {
   const known = new Set(assets.map((a) => a.id));
+  const mimeById = new Map(assets.map((a) => [a.id, a.mime]));
+  const ext = (id: string | undefined): string => mediaExtension(id ? mimeById.get(id) : undefined);
   const pathById = new Map<string, string>();
   const used = new Set<string>();
 
@@ -177,13 +180,13 @@ function planAssetPaths(events: SessionEvent[], assets: Asset[]): AssetPlan {
       case 'voice-segment':
         assign(e.payload.assetId, () => {
           audioSeq += 1;
-          return `audio/${seq(audioSeq)}-${mmss(e.t)}.webm`;
+          return `audio/${seq(audioSeq)}-${mmss(e.t)}.${ext(e.payload.assetId)}`;
         });
         break;
       case 'video-segment':
         assign(e.payload.assetId, () => {
           videoSeq += 1;
-          return `video/${seq(videoSeq)}-${mmss(e.t)}.webm`;
+          return `video/${seq(videoSeq)}-${mmss(e.t)}.${ext(e.payload.assetId)}`;
         });
         break;
       case 'file-captured':
@@ -475,9 +478,9 @@ export function estimateForLevels(
       case 'screenshot':
         return `screenshots/${id}.jpg`;
       case 'audio':
-        return `audio/${id}.webm`;
+        return `audio/${id}.${mediaExtension(a.mime)}`;
       case 'video':
-        return `video/${id}.webm`;
+        return `video/${id}.${mediaExtension(a.mime)}`;
       case 'file':
         return `files/${id}`;
       case 'net-body':

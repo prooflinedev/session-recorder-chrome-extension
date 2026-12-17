@@ -4,7 +4,7 @@ Record a browser bug, point out what went wrong, and file a GitHub issue with th
 
 Session Recorder is a **free, open-source Chrome extension** for QA and product teams. It captures browser activity while you reproduce a problem, keeps your annotations and narration with the recording, and turns the session into a report a developer or coding agent can use.
 
-[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/session-recorder/dboiheheijgmfpfhbmjggiijpgondghh) · [Sharing setup](docs/sharing.md) · [Privacy](docs/PRIVACY.md) · [Report a problem](https://github.com/prooflinedev/session-recorder-chrome-extension/issues)
+[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/session-recorder/dboiheheijgmfpfhbmjggiijpgondghh) · [Safari for Mac](docs/safari.md) · [Sharing setup](docs/sharing.md) · [Privacy](docs/PRIVACY.md) · [Report a problem](https://github.com/prooflinedev/session-recorder-chrome-extension/issues)
 
 ## Record → annotate → file
 
@@ -54,6 +54,8 @@ Connecting Proofline uses workspace credits for all AI, including transcription,
 **Settings → Proofline** connects your account and selects the paying workspace. Connected services use Proofline automatically. Manual provider settings and overrides stay hidden until you disconnect. Existing personal credentials remain stored locally. The existing 10,000-credit grant requires Proofline onboarding and GitHub App installation. AI pauses when credits run out and never silently switches to your keys.
 
 Hosted reports are private to their creator and selected readers. Outside readers need a free Proofline account. Local recording and personal-key integrations remain available independently.
+
+If Proofline can't be reached, recording, Stop and local export keep working. Requests give up after 30 seconds with a clear message, transcription waits and retries every minute until Proofline answers (without charging twice), and **Disconnect** works even while a connection attempt is stuck.
 
 ## Use a report with a coding agent
 

@@ -11,6 +11,7 @@ import type {
   TranscriptionProvider,
   TranscriptionResult,
 } from './provider';
+import { mediaExtension } from '@/lib/util/media';
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_MODEL = 'whisper-1';
@@ -40,7 +41,7 @@ export class OpenAiCompatibleProvider implements TranscriptionProvider {
     const url = `${baseUrl}/audio/transcriptions`;
 
     const form = new FormData();
-    form.append('file', audio, 'audio.webm');
+    form.append('file', audio, `audio.${mediaExtension(audio.type)}`);
     form.append('model', config.model || DEFAULT_MODEL);
     form.append('response_format', 'verbose_json');
     if (config.language) form.append('language', config.language);

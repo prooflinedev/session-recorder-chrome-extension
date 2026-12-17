@@ -1,3 +1,4 @@
+import { restrictStorageToTrustedContexts } from '@/lib/platform';
 export const PROOFLINE_ORIGIN = 'https://proofline.sh';
 export const PROOFLINE_SETTINGS_KEY = 'prooflineSettings';
 export const PRODUCT_WEBSITE = `${PROOFLINE_ORIGIN}/session-recorder-chrome-extension/`;
@@ -53,7 +54,7 @@ export async function saveProoflineSettings(
   settings: ProoflineSettings,
 ): Promise<ProoflineSettings> {
   const next = connectedSettings(settings);
-  await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  await restrictStorageToTrustedContexts();
   await chrome.storage.local.set({ [PROOFLINE_SETTINGS_KEY]: next });
   return next;
 }

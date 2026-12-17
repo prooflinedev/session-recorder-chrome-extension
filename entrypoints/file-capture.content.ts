@@ -15,8 +15,12 @@ import { nearestHeading } from '@/lib/dom/descriptor';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import type { FilePayload } from '@/lib/session/types';
 
-/** Client-side hard cap (background enforces the real per-session cap). */
-const MAX_INLINE_FILE_BYTES = 25 * 1024 * 1024;
+/**
+ * Client-side hard cap (background enforces the real per-session cap). Safari
+ * refuses extension messages over 32 MB, and a data URL is a third larger than
+ * the file, so files there stay under 22 MB.
+ */
+const MAX_INLINE_FILE_BYTES = (import.meta.env.BROWSER === 'safari' ? 22 : 25) * 1024 * 1024;
 
 export default defineContentScript({
   matches: ['<all_urls>'],
@@ -69,21 +73,29 @@ export default defineContentScript({
           contextText,
         };
 
-        if (file.size <= MAX_INLINE_FILE_BYTES) {
-          const dataUrl = await readDataUrl(file);
-          await sendMessage({
-            kind: 'capture/fileBlob',
-            event: { type: 'file-captured', payload: base },
-            dataUrl,
-          });
-        } else {
-          await sendMessage({
+        const metadataOnly = () =>
+          sendMessage({
             kind: 'capture/event',
             event: {
               type: 'file-captured',
               payload: { ...base, metadataOnly: true },
             },
           });
+        if (file.size <= MAX_INLINE_FILE_BYTES) {
+          try {
+            const dataUrl = await readDataUrl(file);
+            await sendMessage({
+              kind: 'capture/fileBlob',
+              event: { type: 'file-captured', payload: base },
+              dataUrl,
+            });
+          } catch {
+            // Unreadable, or a message the browser refused: still record that
+            // a file was provided.
+            await metadataOnly();
+          }
+        } else {
+          await metadataOnly();
         }
       } catch {
         /* never disrupt the page's own upload */
