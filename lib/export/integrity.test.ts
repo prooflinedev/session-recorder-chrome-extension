@@ -27,6 +27,24 @@ describe('export integrity manifest', () => {
     );
   });
 
+  it('sorts manifest paths by locale-independent code point order', async () => {
+    const files: ExportFile[] = [
+      { path: 'b.txt', text: 'lower b' },
+      { path: 'A.txt', text: 'upper a' },
+      { path: 'a.txt', text: 'lower a' },
+      { path: 'B.txt', text: 'upper b' },
+    ];
+
+    const manifest = await buildIntegrityManifest(files);
+
+    expect(manifest.files.map((entry) => entry.path)).toEqual([
+      'A.txt',
+      'B.txt',
+      'a.txt',
+      'b.txt',
+    ]);
+  });
+
   it('verifies unchanged files and reports tampering or removal', async () => {
     const files: ExportFile[] = [
       { path: 'report.md', text: '# Original\n' },
