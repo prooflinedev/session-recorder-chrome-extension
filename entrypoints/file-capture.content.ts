@@ -12,6 +12,7 @@
 
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { nearestHeading } from '@/lib/dom/descriptor';
+import { onDocumentResumed } from '@/lib/dom/lifecycle';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import type { FilePayload } from '@/lib/session/types';
 
@@ -136,13 +137,18 @@ export default defineContentScript({
       }
     });
 
-    // Handshake: ask the background whether this tab is already recording.
-    sendMessage({ kind: 'content/hello' })
-      .then((res) => {
-        active = res.active;
-      })
-      .catch(() => {
-        /* background not ready / not recording — stay dormant */
-      });
+    // Handshake: ask the background whether this tab is already recording, and
+    // again whenever a cached or prerendered document becomes visible.
+    const syncWithRecorder = (): void => {
+      sendMessage({ kind: 'content/hello' })
+        .then((res) => {
+          active = res.active;
+        })
+        .catch(() => {
+          /* background not ready / not recording — stay dormant */
+        });
+    };
+    syncWithRecorder();
+    onDocumentResumed(syncWithRecorder);
   },
 });

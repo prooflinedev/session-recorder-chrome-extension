@@ -77,13 +77,19 @@ async function startOfflineHttpsFixture(): Promise<{
 }
 
 type Fixtures = {
+  /**
+   * Keep Chrome's back/forward cache on, as in a user's browser. Playwright
+   * disables it by default, so Back reloads the page instead of restoring it.
+   */
+  backForwardCache: boolean;
   context: BrowserContext;
   background: Worker;
   extensionId: string;
 };
 
 export const test = base.extend<Fixtures>({
-  context: async ({}, use) => {
+  backForwardCache: [false, { option: true }],
+  context: async ({ backForwardCache }, use) => {
     const headed = !!process.env.HEADED;
     const offline = await startOfflineHttpsFixture();
     try {
@@ -91,6 +97,7 @@ export const test = base.extend<Fixtures>({
         channel: 'chromium',
         headless: !headed,
         ignoreHTTPSErrors: true,
+        ignoreDefaultArgs: backForwardCache ? ['--disable-back-forward-cache'] : undefined,
         args: [
           `--disable-extensions-except=${EXT_PATH}`,
           `--load-extension=${EXT_PATH}`,
