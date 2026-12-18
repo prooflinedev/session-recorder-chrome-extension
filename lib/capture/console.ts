@@ -20,7 +20,7 @@ import type {
   ErrorPayload,
   RawEvent,
 } from '@/lib/session/types';
-import { redactUrl, redactUrlsInText } from './redaction';
+import { redactSecretsInText, redactUrl, redactUrlsInText } from './redaction';
 
 /** Max size (bytes/chars) of a joined console message before truncation. */
 const TEXT_CAP = 2048;
@@ -252,9 +252,9 @@ export class ConsoleCapturer {
 
   private redactText(text: string): string {
     const settings = this.getSettings();
-    return settings.redactionEnabled
-      ? redactUrlsInText(text, settings.customRedaction)
-      : text;
+    if (!settings.redactionEnabled) return text;
+    const rules = settings.customRedaction;
+    return redactSecretsInText(redactUrlsInText(text, rules), rules);
   }
 
   private redactUrl(url: string): string {
