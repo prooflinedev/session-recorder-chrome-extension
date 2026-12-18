@@ -59,6 +59,14 @@ function safeDecode(s: string): string {
 }
 
 /**
+ * Split a query/form string on either separator. The capturing group keeps every
+ * `&`/`;` in the result so callers can `join('')` and restore the exact bytes.
+ */
+function splitParamParts(text: string): string[] {
+  return text.split(/([;&])/);
+}
+
+/**
  * Build a predicate that matches a body key against the default key pattern plus
  * any custom `bodyKeyPatterns` from the rules.
  */
@@ -126,10 +134,26 @@ function redactJsonValue(
   return { value, redacted: false };
 }
 
-/** True if `text` plausibly looks like a `k=v&k=v` form-urlencoded body. */
+/**
+ * True if `text` plausibly looks like a `k=v&k=v` or `k=v;k=v` form body.
+ *
+ * Structural rather than a single regex: a value class that accepts `;`
+ * alongside a repetition anchored on `[&;]` backtracks exponentially on
+ * failed matches such as `a=;a=;a= ... `. Splitting keeps this linear.
+ */
 function looksLikeForm(text: string): boolean {
   if (text.length === 0) return false;
-  return /^[^=&#\s]+=[^&#\s]*(?:&[^=&#\s]+=[^&#\s]*)*$/.test(text);
+  let hasPair = false;
+  for (const part of splitParamParts(text)) {
+    if (part === '&' || part === ';') continue;
+    const eq = part.indexOf('=');
+    const key = eq === -1 ? part : part.slice(0, eq);
+    // Keys cannot contain `#` or whitespace; values may still contain `#`
+    // (e.g. `color=#fff`) and any other non-separator, non-whitespace byte.
+    if (key.length === 0 || key.includes('#') || /\s/.test(part)) return false;
+    if (eq !== -1) hasPair = true;
+  }
+  return hasPair;
 }
 
 /** The `)]}'` anti-hijacking prefix some servers put before a JSON reply. */
@@ -179,17 +203,32 @@ function redactForm(
   matcher: (key: string) => boolean,
 ): { text: string; redacted: boolean } {
   let redacted = false;
-  const parts = text.split('&').map((part) => {
+  let tainted = false;
+  let precedingSeparator = '';
+  const parts = splitParamParts(text).map((part) => {
+    if (part === '&' || part === ';') {
+      precedingSeparator = part;
+      return part;
+    }
+    // A bare sensitive name only taints the value after `;` (which used to be
+    // part of the key before it became a separator). `&` is an ordinary
+    // boundary and must not leak that taint into an unrelated parameter.
+    if (precedingSeparator === '&') tainted = false;
+    const carriedTaint = tainted;
+    tainted = false; // taint is spent on exactly one following part
     const eq = part.indexOf('=');
-    if (eq === -1) return part;
+    if (eq === -1) {
+      if (matcher(safeDecode(part))) tainted = true;
+      return part;
+    }
     const rawKey = part.slice(0, eq);
-    if (matcher(safeDecode(rawKey))) {
+    if (carriedTaint || matcher(safeDecode(rawKey))) {
       redacted = true;
       return `${rawKey}=${REDACTED}`;
     }
     return part;
   });
-  return redacted ? { text: parts.join('&'), redacted: true } : { text, redacted: false };
+  return redacted ? { text: parts.join(''), redacted: true } : { text, redacted: false };
 }
 
 /**
@@ -252,18 +291,31 @@ export function redactUrl(url: string, rules: RedactionRules): string {
   if (query.length === 0) return url;
 
   let changed = false;
-  const parts = query.split('&').map((part) => {
+  let tainted = false;
+  let precedingSeparator = '';
+  const parts = splitParamParts(query).map((part) => {
+    if (part === '&' || part === ';') {
+      precedingSeparator = part;
+      return part;
+    }
+    // Only `;` carries a bare name's taint forward; `&` is a normal boundary.
+    if (precedingSeparator === '&') tainted = false;
+    const carriedTaint = tainted;
+    tainted = false; // taint is spent on exactly one following part
     const eq = part.indexOf('=');
-    if (eq === -1) return part; // flag param, no value to redact
+    if (eq === -1) {
+      if (matcher(safeDecode(part))) tainted = true;
+      return part; // flag param, no value to redact
+    }
     const rawKey = part.slice(0, eq);
-    if (matcher(safeDecode(rawKey))) {
+    if (carriedTaint || matcher(safeDecode(rawKey))) {
       changed = true;
       return `${rawKey}=${REDACTED}`;
     }
     return part;
   });
 
-  return changed ? `${head}?${parts.join('&')}${hash}` : url;
+  return changed ? `${head}?${parts.join('')}${hash}` : url;
 }
 
 /** Apply the same URL rules to web/socket URLs embedded in browser diagnostics. */
