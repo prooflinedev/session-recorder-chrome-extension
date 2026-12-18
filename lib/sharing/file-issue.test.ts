@@ -74,6 +74,15 @@ beforeEach(() => {
   vi.mocked(createGitHubIssue).mockResolvedValue(issue);
 });
 describe('one-click issue filing', () => {
+  it('does not retry a selected summary in a different workspace or provider', async () => {
+    const input = fixture();
+    input.saved.summaryRequestId = 'previous-request';
+    input.saved.summaryOrganizationId = 'original-workspace';
+    await expect(fileIssue({ ...input, scoped: true })).rejects.toThrow('Reconnect the original Proofline workspace');
+    expect(generateSummary).not.toHaveBeenCalled();
+    expect(publishReport).not.toHaveBeenCalled();
+    expect(input.snapshots).toEqual([]);
+  });
   it('uses only the selected repository credential', async () => {
     const input = fixture();
     input.settings.repositories = [

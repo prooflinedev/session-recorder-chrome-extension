@@ -1,9 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { initialShareState, shareReducer } from '@/entrypoints/share/reducer';
 import { SessionBuilder } from '@/lib/fixtures/session-builder';
+import { editSavedDraft, type SavedDraft } from './draft';
 import { defaultSharingSettings } from './settings';
 
 describe('share workflow state', () => {
+  it('applies queued draft edits without overwriting fresh sibling fields or checkpoints', () => {
+    const stored: SavedDraft = {
+      draft: { title: 'Generated title', body: 'Fresh generated body' },
+      draftSource: 'generated',
+      repository: 'owner/original',
+      summaryRequestId: 'pending',
+    };
+    expect(editSavedDraft(stored, { repository: 'owner/next' })).toEqual({
+      ...stored, repository: 'owner/next',
+    });
+    expect(editSavedDraft(stored, { draft: { title: 'Manual title' } })).toEqual({
+      ...stored, draft: { ...stored.draft, title: 'Manual title' },
+    });
+  });
   it('preserves a recoverable deployment and edited draft after an operation fails', () => {
     const publication = {
       level: 'L1' as const,

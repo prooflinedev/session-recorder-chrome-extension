@@ -148,11 +148,13 @@ export class ScreenshotScheduler {
   ): Promise<void> {
     try {
       const settings = this.deps.getSettings();
+      const startedAt = Date.now();
       const { data } = await this.deps.captureScreenshot(
         tabId,
         settings.screenshotQuality,
       );
 
+      const endedAt = Date.now();
       const originalBlob = base64ToBlob(data, 'image/jpeg');
       const bitmap = await createImageBitmap(originalBlob);
       const srcW = bitmap.width;
@@ -211,6 +213,7 @@ export class ScreenshotScheduler {
         tabId,
         payload: {
           assetId,
+          capture: { startedAt, endedAt },
           width,
           height,
           trigger,

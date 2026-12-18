@@ -11,7 +11,10 @@ import { marked } from 'marked';
 import { renderReport } from './markdown';
 import type { AssetMeta, Session, SessionEvent, VerbosityLevel } from '@/lib/session/types';
 
+import type { SelectionMetadata } from './report-data';
+
 export interface ReportHtmlInput {
+  selection?: SelectionMetadata;
   session: Session;
   events: SessionEvent[];
   assets: AssetMeta[];
@@ -53,6 +56,7 @@ code{font-family:var(--mono);font-size:.88em;background:var(--surface-2);border:
 export function buildReportHtml(input: ReportHtmlInput): string {
   const md = renderReport({
     session: input.session,
+    selection: input.selection,
     events: input.events,
     assets: input.assets,
     level: input.level,

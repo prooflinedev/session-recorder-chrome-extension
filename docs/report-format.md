@@ -111,3 +111,36 @@ Follow these steps in order:
 ## Local and hosted reports
 
 ZIP export and hosted report publication share the evidence bundle but have separate storage lifecycles. Internal managed-transcription request IDs and dictionaries are stripped from exported events. The local HTML viewer and hosted page render evidence from this bundle; neither includes API credentials. Deleting the local session does not delete a published report. See [sharing setup](sharing.md).
+
+### Export a selected range
+
+Open a completed recording and expand **Choose range or download**. Choose
+**Selected range**, then enter the elapsed start and end in milliseconds. The
+start is included and the end is excluded. Use **Preview timeline** to inspect
+the selected events, **Download selected range .zip** to save them, or **Share
+selected range** to open an issue draft scoped to those same bounds.
+
+Network requests and transcripts need a recorded interval wholly within the
+range. Audio and video files are omitted. Starting page context comes from
+recorded navigation and shows unknown for tabs with no history at the start.
+Full recording is the default. Each range has its own saved share draft.
+
+### Selected range JSON
+
+A selected export sets `session.scope.kind` to `range` in `session.json`.
+The scope carries `startMs` and `endMs` relative to `session.startedAt`, with
+an inclusive start and exclusive end. The scoped session envelope also lists
+`startingPages` and `omissions`. The `events` array keeps the original elapsed
+timestamps. A request or transcript can be written after its recorded span
+ends, so the event timestamp itself can fall after the selected end. Legacy
+full-recording exports use the full session envelope without a scope.
+
+Selected exports use unrounded request timing when the browser supplies it.
+Legacy requests without a timing provenance marker and requests with an
+estimated start are omitted from selected evidence.
+An image is included only when its capture interval is known and inside the
+range. Annotation text remains available when its image is omitted.
+
+If the recording has been deleted, a scoped share link can still look up an
+already-filed issue or reconcile a saved issue request. It cannot prepare or
+publish new evidence.

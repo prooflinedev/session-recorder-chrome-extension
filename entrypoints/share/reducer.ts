@@ -7,6 +7,7 @@ import type { IssueDraft } from '@/lib/sharing/summary';
 
 export interface ShareState {
   summaryRequestId?: string;
+  summaryOrganizationId?: string;
   session?: Session;
   settings: SharingSettings;
   level: VerbosityLevel;
@@ -29,6 +30,7 @@ export interface ShareState {
 }
 export type ShareAction =
   | { type: 'loaded'; session: Session; settings: SharingSettings; saved?: SavedDraft }
+  | { type: 'recovery'; settings: SharingSettings; saved: SavedDraft }
   | { type: 'settings'; settings: SharingSettings }
   | { type: 'prepare'; level: VerbosityLevel }
   | { type: 'prepared'; files: ExportFile[]; evidence: string }
@@ -77,10 +79,22 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         repository: action.saved?.issue?.repository ?? action.saved?.attempt?.repository ?? (action.saved?.repository || preferredRepository(action.settings)),
         publication: action.saved?.publication,
         summaryRequestId: action.saved?.summaryRequestId,
+        summaryOrganizationId: action.saved?.summaryOrganizationId,
         issue: action.saved?.issue,
         attempt: action.saved?.attempt,
         draftSource: action.saved?.draftSource ?? (action.saved ? 'edited' : 'initial'),
         level: action.saved?.publication?.level ?? state.level,
+      };
+    case 'recovery':
+      return {
+        ...initialShareState(state.level),
+        settings: action.settings,
+        loading: false,
+        draft: action.saved.draft,
+        repository: action.saved.repository,
+        attempt: action.saved.attempt,
+        issue: action.saved.issue,
+        error: 'The recording was deleted. You can check the saved issue, but cannot create a new report.',
       };
     case 'settings':
       return { ...state, settings: action.settings, repository: state.repository || preferredRepository(action.settings) };
@@ -89,6 +103,7 @@ export function shareReducer(state: ShareState, action: ShareAction): ShareState
         ...state,
         level: action.level,
         files: [],
+        evidence: '',
         preparing: true,
         error: '',
       };

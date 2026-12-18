@@ -59,7 +59,7 @@ interface PartialRequest {
   resourceType?: string;
   initiator?: string;
   fromCache?: boolean;
-  timing?: { startedAt: number; durationMs?: number };
+  timing?: NetRequestPayload['timing'];
   /** CDP monotonic timestamp (seconds) of request start, for duration calc. */
   startMonotonic?: number;
   websocket?: boolean;
@@ -192,7 +192,7 @@ export class NetworkCapturer {
     if (redirect && prev) {
       applyResponse(prev, redirect);
       if (prev.timing && prev.startMonotonic !== undefined && typeof params.timestamp === 'number') {
-        prev.timing.durationMs = Math.max(0, Math.round((params.timestamp - prev.startMonotonic) * 1000));
+        this.setDuration(prev, params.timestamp);
       }
       this.pending.delete(requestId);
       prev.hasExtraInfo = params.redirectHasExtraInfo === true;
@@ -219,12 +219,10 @@ export class NetworkCapturer {
     const type = asString(params.type);
     if (type) p.resourceType = type;
 
-    const wallTime =
-      typeof params.wallTime === 'number' && params.wallTime > 0
-        ? params.wallTime * 1000
-        : Date.now();
+    const hasWallTime = typeof params.wallTime === 'number' && Number.isFinite(params.wallTime) && params.wallTime > 0;
+    const wallTime = hasWallTime ? (params.wallTime as number) * 1000 : Date.now();
     if (typeof params.timestamp === 'number') p.startMonotonic = params.timestamp;
-    p.timing = { startedAt: Math.round(wallTime) };
+    p.timing = { startedAt: wallTime, precision: hasWallTime ? 'unrounded' : 'estimated-start' };
     this.drainHttp(requestId);
   }
 
@@ -269,16 +267,7 @@ export class NetworkCapturer {
       if (!p) return;
       this.pending.delete(requestId);
 
-      if (
-        p.timing &&
-        p.startMonotonic !== undefined &&
-        typeof params.timestamp === 'number'
-      ) {
-        p.timing.durationMs = Math.max(
-          0,
-          Math.round((params.timestamp - p.startMonotonic) * 1000),
-        );
-      }
+      this.setDuration(p, params.timestamp);
 
       const settings = this.deps.getSettings();
       let responseBody: NetBody;
@@ -319,8 +308,16 @@ export class NetworkCapturer {
     const p = this.pending.get(requestId);
     if (!p) return;
     this.pending.delete(requestId);
+    this.setDuration(p, params.timestamp);
     const failureReason = asString(params.errorText);
     this.completeHttp(tabId, p, { failed: true, failureReason });
+  }
+
+  private setDuration(request: PartialRequest, timestamp: unknown): void {
+    if (request.timing && request.startMonotonic !== undefined && typeof timestamp === 'number') {
+      const durationMs = (timestamp - request.startMonotonic) * 1000;
+      if (Number.isFinite(durationMs) && durationMs >= 0) request.timing.durationMs = durationMs;
+    }
   }
 
   private httpChain(requestId: string): HttpChain {

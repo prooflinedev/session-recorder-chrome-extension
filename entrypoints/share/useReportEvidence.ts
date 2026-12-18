@@ -1,6 +1,9 @@
-import { useEffect, useReducer } from 'react';
-import { getAssets, getEvents } from '@/lib/storage';
-import type { SessionEvent } from '@/lib/session/types';
+import { useEffect, useMemo, useState } from 'react';
+import type { BuildBundleInput } from '@/lib/export/bundle';
+import { applyLevel } from '@/lib/export/trimmer';
+import type { SessionEvent, VerbosityLevel } from '@/lib/session/types';
+
+type Recording = Omit<BuildBundleInput, 'level'>;
 
 export interface EvidenceItem {
   id: string;
@@ -9,85 +12,77 @@ export interface EvidenceItem {
   image?: string;
   comments: string[];
 }
-interface State {
-  items: EvidenceItem[];
-  diagnostics: SessionEvent[];
-  error: string;
+
+interface ImageState {
+  recording: Recording;
+  urls: Map<string, string>;
+  error?: string;
 }
-type Action =
-  | { type: 'loaded'; items: EvidenceItem[]; diagnostics: SessionEvent[] }
-  | { type: 'error'; message: string };
-const initial: State = { items: [], diagnostics: [], error: '' };
-function reducer(state: State, action: Action): State {
-  return action.type === 'loaded'
-    ? { ...initial, items: action.items, diagnostics: action.diagnostics }
-    : { ...state, error: action.message };
-}
-/** Owns the lifetime of local attachment URLs; no image leaves this browser. */
-export function useReportEvidence(sessionId: string) {
-  const [state, dispatch] = useReducer(reducer, initial);
+
+/** Keep image URLs for the life of a recording preview, across detail changes. */
+export function useReportEvidence(recording: Recording | undefined, level: VerbosityLevel) {
+  const [images, setImages] = useState<ImageState>();
+  const selectedLevel = recording?.selection ? level : undefined;
+
   useEffect(() => {
-    let active = true;
-    const urls: string[] = [];
-    void Promise.all([getEvents(sessionId), getAssets(sessionId)])
-      .then(([events, assets]) => {
-        if (!active) return;
-        const images = new Map(
-          assets
-            .filter((a) => a.mime.startsWith('image/'))
-            .map((a) => {
-              const url = URL.createObjectURL(a.blob);
-              urls.push(url);
-              return [a.id, url];
-            }),
-        );
-        const items: EvidenceItem[] = [];
-        for (const event of events) {
-          if (event.type === 'annotation') {
-            items.push({
-              id: event.id,
-              time: event.t,
-              label: 'Annotation',
-              image: images.get(event.payload.screenshotAssetId ?? ''),
-              comments: event.payload.shapes.flatMap((s) => (s.text ? [s.text] : [])),
-            });
-          } else if (event.type === 'screenshot') {
-            items.push({
-              id: event.id,
-              time: event.t,
-              label: 'Screenshot',
-              image: images.get(event.payload.assetId),
-              comments: [],
-            });
-          } else if (event.type === 'note') {
-            items.push({
-              id: event.id,
-              time: event.t,
-              label: 'Note',
-              comments: [event.payload.text],
-            });
-          }
-        }
-        dispatch({
-          type: 'loaded',
-          items,
-          diagnostics: events.filter((e) =>
-            ['error', 'console', 'net-request'].includes(e.type),
-          ),
-        });
-      })
-      .catch((error) => {
-        if (active)
-          dispatch({
-            type: 'error',
-            message:
-              error instanceof Error ? error.message : 'Could not load evidence.',
+    if (!recording) return;
+    const urls = new Map<string, string>();
+    try {
+      for (const asset of recording.assets) {
+        if (asset.mime.startsWith('image/')) urls.set(asset.id, URL.createObjectURL(asset.blob));
+      }
+      setImages({ recording, urls });
+    } catch (error) {
+      setImages({ recording, urls, error: error instanceof Error ? error.message : 'Could not load evidence.' });
+    }
+    return () => { for (const url of urls.values()) URL.revokeObjectURL(url); };
+  }, [recording]);
+
+  const events = useMemo(() => {
+    if (!recording) return [];
+    if (!selectedLevel) return recording.events;
+    return applyLevel(recording.events, selectedLevel, {
+      assetsById: new Map(recording.assets.map(({ blob: _blob, ...meta }) => [meta.id, meta])),
+      settings: recording.session.settings,
+    });
+  }, [recording, selectedLevel]);
+
+  return useMemo(() => {
+    const currentImages = images?.recording === recording ? images : undefined;
+    const items: EvidenceItem[] = [];
+    const diagnostics: SessionEvent[] = [];
+    for (const event of events) {
+      const entry = { id: event.id, time: event.t };
+      switch (event.type) {
+        case 'annotation':
+          items.push({
+            ...entry,
+            label: 'Annotation',
+            image: currentImages?.urls.get(event.payload.screenshotAssetId ?? ''),
+            comments: event.payload.shapes.flatMap((shape) => shape.text ? [shape.text] : []),
           });
-      });
-    return () => {
-      active = false;
-      urls.forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, [sessionId]);
-  return state;
+          break;
+        case 'screenshot':
+          items.push({
+            ...entry,
+            label: 'Screenshot',
+            image: currentImages?.urls.get(event.payload.assetId),
+            comments: [],
+          });
+          break;
+        case 'marker':
+          if (selectedLevel) items.push({ ...entry, label: 'Marker', comments: [event.payload.name] });
+          break;
+        case 'note':
+          items.push({ ...entry, label: 'Note', comments: [event.payload.text] });
+          break;
+        case 'error':
+        case 'console':
+        case 'net-request':
+          diagnostics.push(event);
+          break;
+      }
+    }
+    return { items, diagnostics, error: currentImages?.error ?? '' };
+  }, [events, images, recording, selectedLevel]);
 }

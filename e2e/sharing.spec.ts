@@ -90,12 +90,22 @@ test('files an issue in one click with an automatic summary and protected report
     tabId: await tabIdForUrl(background, 'http://localhost:5319'),
   });
   expect(started.ok).toBe(true);
+  await dispatch(background, { kind: 'marker/add', name: 'PRIVATE OUTSIDE RANGE' });
+  await new Promise((resolve) => setTimeout(resolve, 25));
   await dispatch(background, {
     kind: 'marker/add',
     name: 'Checkout unexpectedly returns an error',
   });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await dispatch(background, { kind: 'marker/add', name: 'EXCLUDED END MARKER' });
   await dispatch(background, { kind: 'session/stop' });
   const sessionId = started.session.id;
+  const recorded = await dispatch<{ events: { t: number; payload: { name?: string } }[] }>(background, {
+    kind: 'events/get', sessionId: sessionId,
+  });
+  const startMs = recorded.events.find((event) => event.payload.name === 'Checkout unexpectedly returns an error')!.t;
+  const endMs = recorded.events.find((event) => event.payload.name === 'EXCLUDED END MARKER')!.t;
+  const scopeQuery = `&scope=range&startMs=${startMs}&endMs=${endMs}`;
   const accountId = 'a'.repeat(32);
   const appId = '12345678-1234-1234-1234-123456789abc';
   const reportUrl = 'https://abc.reports.pages.dev';
@@ -173,6 +183,7 @@ test('files an issue in one click with an automatic summary and protected report
   await context.route('https://api.openai.com/v1/chat/completions', async (route) => {
     expect(route.request().headers().authorization).toBe('Bearer model-private-key');
     expect(route.request().postData()).toContain('Checkout unexpectedly');
+    expect(route.request().postData()).not.toMatch(/PRIVATE OUTSIDE RANGE|EXCLUDED END MARKER/);
     await route.fulfill({
       json: {
         choices: [
@@ -232,7 +243,7 @@ test('files an issue in one click with an automatic summary and protected report
       });
     } else await route.fulfill({ json: { has_issues: true } });
   });
-  await page.goto(extUrl(extensionId, `share.html?session=${sessionId}&level=L2`));
+  await page.goto(extUrl(extensionId, `share.html?session=${sessionId}&level=L2${scopeQuery}`));
   await expect(page.getByRole('checkbox')).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({
@@ -269,6 +280,12 @@ test('files an issue in one click with an automatic summary and protected report
   await expect(page.getByRole('link', { name: 'View issue #42' })).toBeVisible();
   expect(issues).toBe(1);
   expect(deployments).toBe(1);
+  expect(uploaded.join('\n')).toContain('Selected range');
+  expect(uploaded.join('\n')).not.toMatch(/PRIVATE OUTSIDE RANGE|EXCLUDED END MARKER/);
+  const fullWorkspace = await context.newPage();
+  await fullWorkspace.goto(extUrl(extensionId, `share.html?session=${sessionId}`));
+  await expect(fullWorkspace.getByLabel('Issue title')).not.toHaveValue('Checkout shows an error');
+  await expect(fullWorkspace.getByRole('link', { name: 'View issue #42' })).toHaveCount(0);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({
     path: '.impeccable/review/desktop.png',

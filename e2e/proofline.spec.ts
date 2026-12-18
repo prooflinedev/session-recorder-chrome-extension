@@ -265,17 +265,29 @@ test('files through Proofline with managed AI and private attachment uploads', a
     kind: 'session/start',
     tabId: await tabIdForUrl(background, 'http://localhost:5319'),
   });
+  await dispatch(background, { kind: 'marker/add', name: 'PRIVATE OUTSIDE RANGE' });
+  await new Promise((resolve) => setTimeout(resolve, 25));
   await dispatch(background, {
     kind: 'marker/add',
     name: 'Explain the empty recipes screen',
   });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await dispatch(background, { kind: 'marker/add', name: 'EXCLUDED END MARKER' });
   await dispatch(background, { kind: 'session/stop' });
+  const recorded = await dispatch<{ events: { id: string; t: number; payload: { name?: string } }[] }>(background, {
+    kind: 'events/get', sessionId: started.session.id,
+  });
+  const marker = recorded.events.find((event) => event.payload.name === 'Explain the empty recipes screen')!;
+  const startMs = marker.t;
+  const endMs = recorded.events.find((event) => event.payload.name === 'EXCLUDED END MARKER')!.t;
+  const scopeQuery = `&scope=range&startMs=${startMs}&endMs=${endMs}`;
   await background.evaluate(
     (settings) => chrome.storage.local.set({ prooflineSettings: settings }),
     connected(),
   );
   const paths: string[] = [];
   let attachmentFailed = false;
+  let checkedSessionAttachment = false;
   await context.route('https://proofline.sh/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -284,6 +296,8 @@ test('files through Proofline with managed AI and private attachment uploads', a
     let json: unknown;
     if (path.endsWith('/ai')) {
       const input = request.postDataJSON();
+      expect(JSON.stringify(input.input)).toContain('Explain the empty recipes screen');
+      expect(JSON.stringify(input.input)).not.toMatch(/PRIVATE OUTSIDE RANGE|EXCLUDED END MARKER/);
       expect(input.input.annotations.join('')).not.toContain('test-proofline-token');
       json = {
         id: input.request_id,
@@ -293,12 +307,16 @@ test('files through Proofline with managed AI and private attachment uploads', a
           markdown: 'Explain how to create the first recipe.',
         },
       };
-    } else if (path.endsWith('/reports'))
+    } else if (path.endsWith('/reports')) {
+      const { markdown } = request.postDataJSON() as { markdown: string };
+      expect(markdown).toContain('Selected range');
+      expect(markdown).toContain('Explain the empty recipes screen');
+      expect(markdown).not.toMatch(/PRIVATE OUTSIDE RANGE|EXCLUDED END MARKER/);
       json = {
         id: reportId,
         url: `https://proofline.sh/recorder/reports/${org}/${reportId}`,
       };
-    else if (path.endsWith('/attachments')) {
+    } else if (path.endsWith('/attachments')) {
       if (!attachmentFailed) {
         attachmentFailed = true;
         await route.fulfill({
@@ -309,7 +327,17 @@ test('files through Proofline with managed AI and private attachment uploads', a
       }
       const body = request.postDataJSON();
       expect(body.name).not.toMatch(/\.html$/);
+      if (body.name === 'session.json') {
+        const contents = Buffer.from(body.data_base64, 'base64').toString('utf8');
+        expect(contents).toContain('Explain the empty recipes screen');
+        expect(contents).not.toMatch(/PRIVATE OUTSIDE RANGE|EXCLUDED END MARKER/);
+        expect(JSON.parse(contents).session.scope).toMatchObject({ kind: 'range', startMs, endMs });
+        checkedSessionAttachment = true;
+      }
       json = { id: 'asset' };
+    } else if (request.method() === 'DELETE' && path.endsWith(`/reports/${reportId}`)) {
+      await route.fulfill({ status: 204 });
+      return;
     } else if (path.endsWith('/issue'))
       json = {
         request_id: request.postDataJSON().request_id,
@@ -324,7 +352,7 @@ test('files through Proofline with managed AI and private attachment uploads', a
     route.fulfill({ body: 'Issue fixture' }),
   );
   const page = await context.newPage();
-  await page.goto(extUrl(extensionId, `share.html?session=${started.session.id}`));
+  await page.goto(extUrl(extensionId, `share.html?session=${started.session.id}${scopeQuery}`));
   await expect(page.getByLabel('Issue repository')).toHaveValue('alice/product');
   await page.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
   await expect(page.getByText('Upload incomplete', { exact: true })).toHaveCount(2);
@@ -341,7 +369,38 @@ test('files through Proofline with managed AI and private attachment uploads', a
     path: 'test-results/recorder-upload-incomplete-dark.png',
     fullPage: true,
   });
-  // Reopening must resume the durable checkpoint through File issue itself.
+  // Edit the actual recorded marker while leaving the durable revision untouched.
+  const draftKey = `shareDraft:${started.session.id}:range:${startMs}:${endMs}`;
+  const revision = await background.evaluate(async (key) =>
+    (await chrome.storage.local.get(key))[key].selectedRevision, draftKey);
+  expect(revision).toMatch(/^[a-f0-9]{64}$/);
+  const renameRecordedMarker = (name: string) => background.evaluate(({ id, name }) =>
+    new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open('session-recorder');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('events', 'readwrite');
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+        const events = tx.objectStore('events');
+        const get = events.get(id);
+        get.onsuccess = () => {
+          if (!get.result) { tx.abort(); return; }
+          events.put({ ...get.result, payload: { ...get.result.payload, name } });
+        };
+      };
+    }), { id: marker.id, name });
+
+  await renameRecordedMarker('Changed content inside the same selection');
+  const requestsBeforeStaleReload = paths.length;
+  await page.reload();
+  await expect(page.getByText('This selection has changed since publication began.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'File GitHub issue', exact: true })).toBeDisabled();
+  expect(paths.length).toBe(requestsBeforeStaleReload);
+  await renameRecordedMarker(marker.payload.name!);
+
+  // Reopening the same revision resumes the durable checkpoint.
   await page.reload();
   await expect(page.getByText('Upload incomplete', { exact: true })).toHaveCount(2);
   const expired = connected();
@@ -356,9 +415,27 @@ test('files through Proofline with managed AI and private attachment uploads', a
   });
   expect(paths.filter((path) => path.endsWith('/issue'))).toHaveLength(1);
   expect(paths.some((path) => path.endsWith('/attachments'))).toBe(true);
+  expect(checkedSessionAttachment).toBe(true);
+  expect(paths.filter((path) => path.endsWith('/reports'))).toHaveLength(1);
   await expect(page.getByLabel('Issue title')).toHaveValue(
     'Clarify the recipes empty state',
   );
+  // Simulate a second tab saving a newer draft before this tab unpublishes.
+  await background.evaluate(async (key) => {
+    const stored = (await chrome.storage.local.get(key))[key];
+    await chrome.storage.local.set({
+      [key]: { ...stored, draft: { ...stored.draft, title: 'Newer title from another tab' } },
+    });
+  }, draftKey);
+  await page.getByText('Report options', { exact: true }).click();
+  await page.getByRole('button', { name: 'Unpublish report…' }).click();
+  await page.getByRole('button', { name: 'Delete deployment' }).click();
+  await expect(page.getByRole('button', { name: 'Publish report only' })).toBeVisible();
+  const savedAfterUnpublish = await background.evaluate(async (key) => (await chrome.storage.local.get(key))[key], draftKey);
+  expect(savedAfterUnpublish.draft.title).toBe('Newer title from another tab');
+  expect(savedAfterUnpublish.issue.number).toBe(42);
+  expect(savedAfterUnpublish.publication).toBeUndefined();
+
   const panel = await context.newPage();
   await panel.goto(extUrl(extensionId, 'sidepanel.html'));
   await panel.setViewportSize({ width: 380, height: 740 });
@@ -370,6 +447,40 @@ test('files through Proofline with managed AI and private attachment uploads', a
     path: 'test-results/recorder-proofline-panel-dark.png',
     animations: 'disabled',
   });
+});
+
+test('checks a saved selected issue after its recording has been deleted', async ({
+  context, background, extensionId,
+}) => {
+  const key = 'shareDraft:deleted-recording:range:10:20';
+  const attempt = {
+    id: '40000000-0000-4000-8000-000000000001',
+    startedAt: new Date().toISOString(),
+    repository: 'alice/product',
+    proofline: { organizationId: org, reportId, repositoryId: account.repositories[0]!.id },
+  };
+  await background.evaluate(({ key, settings, attempt }) => chrome.storage.local.set({
+    prooflineSettings: settings,
+    [key]: { repository: 'alice/product', draft: { title: 'Saved issue', body: 'Recorded evidence' }, attempt },
+  }), { key, settings: connected(), attempt });
+
+  const methods: string[] = [];
+  await context.route('https://proofline.sh/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    expect(path).toBe(`/api/v1/organizations/${org}/recorder/reports/${reportId}/issues/${attempt.id}`);
+    methods.push(request.method());
+    await route.fulfill({ json: { request_id: attempt.id, status: 'complete', number: 42, url: 'https://github.com/alice/product/issues/42' } });
+  });
+  await context.route('https://github.com/alice/product/issues/42', (route) => route.fulfill({ body: 'Issue fixture' }));
+
+  const page = await context.newPage();
+  await page.goto(extUrl(extensionId, 'share.html?session=deleted-recording&scope=range&startMs=10&endMs=20'));
+  await expect(page.getByText('The recording was deleted.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Publish report only' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Check GitHub issue' }).click();
+  await expect(page.getByRole('link', { name: 'View issue #42' })).toBeVisible();
+  expect(methods).toEqual(['GET']);
 });
 
 test('changes the paying workspace only after matching browser approval', async ({
