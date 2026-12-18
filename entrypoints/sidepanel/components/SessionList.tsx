@@ -1,7 +1,6 @@
 /**
  * Past-sessions list for the idle view: name, date, duration and asset size for
- * each recorded session. Clicking a row opens the export/review panel; the
- * delete button removes the session (cascading its events + assets).
+ * each recorded session. Clicking a row opens the export/review panel.
  */
 
 import React from 'react';
@@ -14,18 +13,27 @@ interface SessionListProps {
 }
 
 export function SessionList({ onOpen }: SessionListProps): React.JSX.Element {
-  const { sessions, loading, remove, now } = useSessionList();
+  const { sessions, loading, remove, now, pending, undo } = useSessionList();
 
   if (loading && sessions.length === 0) {
     return <p className="sessions__empty">Loading…</p>;
   }
 
-  if (sessions.length === 0) {
+  if (sessions.length === 0 && !pending) {
     return <p className="sessions__empty">No recordings yet.</p>;
   }
 
   return (
     <div className="sessions">
+      {pending && (
+        <div className="sessions__undo" role="status">
+          <span>Recording deleted</span>
+          <button type="button" onClick={undo}>
+            Undo
+          </button>
+        </div>
+      )}
+
       <ul className="sessions__list" aria-label="Recorded sessions">
         {sessions.map((s) => (
           <li key={s.id} className="session-row">
@@ -36,15 +44,23 @@ export function SessionList({ onOpen }: SessionListProps): React.JSX.Element {
             >
               <span className="session-row__name">{s.name}</span>
               <span className="session-row__meta">
-                <time dateTime={new Date(s.startedAt).toISOString()} title={new Date(s.startedAt).toLocaleString()}>{relativeTime(s.startedAt, now)}</time> · {formatClock(durationOf(s))}
+                <time
+                  dateTime={new Date(s.startedAt).toISOString()}
+                  title={new Date(s.startedAt).toLocaleString()}
+                >
+                  {relativeTime(s.startedAt, now)}
+                </time>
+                {' · '}
+                {formatClock(durationOf(s))}
               </span>
             </button>
+
             <button
               type="button"
               className="session-row__delete"
               aria-label={`Delete ${s.name}`}
               title="Delete"
-              onClick={() => void remove(s.id)}
+              onClick={() => remove(s.id)}
             >
               ✕
             </button>
@@ -60,10 +76,19 @@ function durationOf(s: Session): number {
 }
 
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+
 function relativeTime(startedAt: number, now: number): string {
   const seconds = Math.max(0, (now - startedAt) / 1000);
   if (seconds < 60) return 'Just now';
-  const units: [Intl.RelativeTimeFormatUnit, number][] = [['year', 31_536_000], ['month', 2_592_000], ['day', 86_400], ['hour', 3600], ['minute', 60]];
+
+  const units: [Intl.RelativeTimeFormatUnit, number][] = [
+    ['year', 31_536_000],
+    ['month', 2_592_000],
+    ['day', 86_400],
+    ['hour', 3600],
+    ['minute', 60],
+  ];
+
   const [unit, scale] = units.find(([, scale]) => seconds >= scale)!;
   return relative.format(-Math.floor(seconds / scale), unit);
 }
