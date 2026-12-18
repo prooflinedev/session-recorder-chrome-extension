@@ -23,6 +23,7 @@ import type {
   VerbosityLevel,
 } from '@/lib/session/types';
 import { buildAnchorMap } from './anchor';
+import { assignEventRefs } from './event-ref';
 
 export interface RenderInput {
   session: Session;
@@ -33,6 +34,13 @@ export interface RenderInput {
   assetPath: (assetId: string) => string | undefined;
   /** Set when the bundle includes a compiled OpenAPI spec (captureApiSpec). */
   openapi?: { path: string; endpointCount: number };
+  /**
+   * Append a stable ` ^ref` event anchor to each timeline entry (see
+   * `event-ref.ts`). Pass every event id in the recording, before trimming,
+   * so refs are unique across the whole recording and identical at every
+   * level. Omit it to render the plain report.
+   */
+  eventRefs?: { recordingEventIds: readonly string[] };
 }
 
 // ----------------------------------------------------------------------------
@@ -63,6 +71,19 @@ export function renderReport(input: RenderInput): string {
   lines.push('');
   lines.push('## Timeline');
   lines.push('');
+  const refs = input.eventRefs
+    ? assignEventRefs([
+        ...input.eventRefs.recordingEventIds,
+        ...events.map((e) => e.id),
+      ])
+    : undefined;
+  // Render one timeline entry, then tag its first line with the refs of the
+  // events it stands for.
+  const entry = (covered: SessionEvent[], render: () => void) => {
+    const start = lines.length;
+    render();
+    if (refs) appendRefs(lines, start, covered.map((e) => refs.get(e.id) as string));
+  };
   // Stitch runs of consecutive voice segments into one narration line; render
   // everything else event-by-event.
   let i = 0;
@@ -75,11 +96,11 @@ export function renderReport(input: RenderInput): string {
         run.push(events[j] as Extract<SessionEvent, { type: 'voice-segment' }>);
         j += 1;
       }
-      if (run.length >= 2) renderVoiceGroup(run, lines);
-      else renderEvent(e, input, lines, anchors);
+      if (run.length >= 2) entry(run, () => renderVoiceGroup(run, lines));
+      else entry([e], () => renderEvent(e, input, lines, anchors));
       i = j;
     } else {
-      renderEvent(e, input, lines, anchors);
+      entry([e], () => renderEvent(e, input, lines, anchors));
       i += 1;
     }
   }
@@ -87,6 +108,19 @@ export function renderReport(input: RenderInput): string {
   renderAppendices(events, input, lines);
 
   return normalize(lines);
+}
+
+/**
+ * Append ` ^ref …` to the first non-empty line written since `start`. Entries
+ * that render nothing (e.g. `annotation-start`) get no anchor.
+ */
+function appendRefs(lines: string[], start: number, refs: string[]): void {
+  for (let k = start; k < lines.length; k += 1) {
+    const line = lines[k] as string;
+    if (line.trim().length === 0) continue;
+    lines[k] = `${line.replace(/\s+$/, '')} ${refs.map((r) => `^${r}`).join(' ')}`;
+    return;
+  }
 }
 
 /** The `MANIFEST.md` index of every asset actually included in the bundle. */

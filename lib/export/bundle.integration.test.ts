@@ -12,6 +12,9 @@ import { makeDefaultSettings } from '@/lib/session/settings';
 import { summaryEvidence } from '@/lib/sharing/summary';
 import { buildBundle, estimateForLevels } from './bundle';
 import { zipFiles } from './zip';
+import { refsInLine, resolveEventRef } from './event-ref';
+import { formatClock, renderReport } from './markdown';
+import { newId } from '@/lib/util/ids';
 import type { RawEvent, SessionEvent, VerbosityLevel } from '@/lib/session/types';
 
 function richSession() {
@@ -222,5 +225,117 @@ describe('export pipeline OpenAPI compilation (captureApiSpec)', () => {
       .build();
     const quietFiles = await buildBundle({ ...quiet, level: 'L0' });
     expect(quietFiles.find((f) => f.path === 'openapi.json')).toBeUndefined();
+  });
+});
+
+describe('report.md event refs (stable citation anchors)', () => {
+  // Real-looking ids (`evt_<nanoid>`), as recorded by the extension.
+  function recordedSession() {
+    const s = richSession();
+    return { ...s, events: s.events.map((e) => ({ ...e, id: newId('evt') })) };
+  }
+
+  async function exportAt(input: ReturnType<typeof recordedSession>, level: VerbosityLevel) {
+    const files = await buildBundle({ ...input, level });
+    const md = files.find((f) => f.path === 'report.md')!.text!;
+    const exported = (JSON.parse(files.find((f) => f.path === 'session.json')!.text!) as {
+      events: SessionEvent[];
+    }).events;
+    const cited = md.split('\n').flatMap((line) => refsInLine(line).map((ref) => ({ ref, line })));
+    return { md, exported, cited };
+  }
+
+  it('every ref in a trimmed export resolves to exactly the event on its line', async () => {
+    const input = recordedSession();
+    const recordingIds = input.events.map((e) => e.id);
+
+    for (const level of ['L0', 'L1', 'L2', 'L3'] as VerbosityLevel[]) {
+      const { exported, cited } = await exportAt(input, level);
+      const exportedIds = exported.map((e) => e.id);
+      const byId = new Map(exported.map((e) => [e.id, e]));
+      expect(cited.length, `${level} has refs`).toBeGreaterThan(0);
+
+      const seen = new Set<string>();
+      for (const { ref, line } of cited) {
+        const hit = resolveEventRef(ref, exportedIds, recordingIds);
+        expect(hit.status, `${level} ^${ref}`).toBe('resolved');
+        expect(hit.candidates).toHaveLength(1);
+        const id = hit.candidates[0]!;
+        // No event is cited from two places.
+        expect(seen.has(id), `${level} ^${ref} cited once`).toBe(false);
+        seen.add(id);
+        // The ref sits on the line that renders that event.
+        const e = byId.get(id)!;
+        const t = e.type === 'voice-segment' ? (e.payload.tStart ?? e.t) : e.t;
+        expect(line, `${level} ^${ref} line`).toContain(`[${formatClock(t)}]`);
+      }
+      // Every exported event with a timeline line carries a ref.
+      const silent = exported.filter((e) => !seen.has(e.id)).map((e) => e.type);
+      expect(silent.every((type) => type === 'annotation-start'), `${level}: ${silent}`).toBe(true);
+    }
+  });
+
+  it('keeps an event\'s ref across levels and reports trimmed-out citations', async () => {
+    const input = recordedSession();
+    const recordingIds = input.events.map((e) => e.id);
+    const full = await exportAt(input, 'L0');
+    const minimal = await exportAt(input, 'L3');
+    const minimalIds = minimal.exported.map((e) => e.id);
+
+    const refOf = (x: typeof full) =>
+      new Map(x.cited.map(({ ref }) => [resolveEventRef(ref, x.exported.map((e) => e.id)).candidates[0]!, ref]));
+    const fullRefs = refOf(full);
+    for (const [id, ref] of refOf(minimal)) expect(fullRefs.get(id)).toBe(ref);
+
+    // A citation copied from the L0 report, for an event that L3 dropped.
+    const dropped = full.cited.find(({ ref }) =>
+      !minimalIds.includes(resolveEventRef(ref, full.exported.map((e) => e.id)).candidates[0]!),
+    );
+    expect(dropped, 'L3 trims something L0 keeps').toBeTruthy();
+    expect(resolveEventRef(dropped!.ref, minimalIds, recordingIds).status).toBe('trimmed-away');
+    // The export alone cannot tell a trimmed event from an invented one.
+    expect(resolveEventRef(dropped!.ref, minimalIds).status).toBe('missing');
+  });
+
+  it('makes refs unique across the recording, not just the export', async () => {
+    const input = recordedSession();
+    // A kept event and a dropped event whose ids share a long prefix.
+    const kept = input.events.find((e) => e.type === 'error')!;
+    const dropped = input.events.find(
+      (e) => e.type === 'net-request' && e.payload.url.endsWith('/logo.png'),
+    )!;
+    kept.id = 'evt_Collide00Akeptxxxxxx';
+    dropped.id = 'evt_Collide00Bdroppedxxx';
+
+    const { exported, cited } = await exportAt(input, 'L3');
+    expect(exported.some((e) => e.id === dropped.id), 'L3 drops the static asset').toBe(false);
+    // Unique within this export, "Collid" would do; the ref is longer because
+    // the recording also holds the dropped id.
+    const ref = cited.map((c) => c.ref).find((r) => kept.id.includes(r));
+    expect(ref).toBe('Collide00A');
+    expect(resolveEventRef('Collid', exported.map((e) => e.id), input.events.map((e) => e.id)))
+      .toMatchObject({ status: 'ambiguous', candidates: [kept.id, dropped.id] });
+  });
+
+  it('turns second-granularity collisions into unique citations', async () => {
+    const { md, exported, cited } = await exportAt(recordedSession(), 'L0');
+    // The human clock is still there and still collides (events are 500 ms apart)...
+    const byClock = new Map<string, number>();
+    for (const e of exported) {
+      const clock = formatClock(e.t);
+      byClock.set(clock, (byClock.get(clock) ?? 0) + 1);
+    }
+    expect([...byClock.values()].some((n) => n > 1)).toBe(true);
+    expect(md).toMatch(/\[\d\d:\d\d\]/);
+    // ...but no ref is shared or ambiguous.
+    const ids = exported.map((e) => e.id);
+    expect(new Set(cited.map((c) => c.ref)).size).toBe(cited.length);
+    for (const { ref } of cited) expect(resolveEventRef(ref, ids).status).toBe('resolved');
+  });
+
+  it('leaves report.md without refs when rendered outside the bundle', () => {
+    const { session, events } = recordedSession();
+    const md = renderReport({ session, events, assets: [], level: 'L0', assetPath: () => undefined });
+    expect(md.split('\n').flatMap(refsInLine)).toEqual([]);
   });
 });
