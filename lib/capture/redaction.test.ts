@@ -297,6 +297,35 @@ describe('redactBody — form-urlencoded', () => {
 });
 
 describe('redactBody — other', () => {
+  it('redacts JSON payloads inside text/event-stream chunks preserving framing', () => {
+    const input = [
+      'event: update',
+      'data: {"id":1,"token":"secret-token-123","user":"alice"}',
+      '',
+      ': keepalive ping',
+      'data: {"content":"safe response"}',
+      '',
+      'data: [DONE]',
+      '',
+    ].join('\n');
+
+    const { text, redacted } = redactBody(input, 'text/event-stream', EMPTY_RULES);
+    expect(redacted).toBe(true);
+    expect(text).toContain(`"token":"${REDACTED}"`);
+    expect(text).toContain('"user":"alice"');
+    expect(text).toContain(': keepalive ping');
+    expect(text).toContain('data: [DONE]');
+  });
+
+  it('detects event-stream bodies without explicit mime via prefix sniffing', () => {
+    const input = 'data: {"api_key":"sk-test-secret","model":"gpt-4"}\n\ndata: [DONE]\n';
+    const { text, redacted } = redactBody(input, undefined, EMPTY_RULES);
+    expect(redacted).toBe(true);
+    expect(text).toContain(`"api_key":"${REDACTED}"`);
+    expect(text).toContain('"model":"gpt-4"');
+    expect(text).toContain('data: [DONE]');
+  });
+
   it('returns plain text unchanged', () => {
     const input = 'just some plain text with a password in it';
     const { text, redacted } = redactBody(input, 'text/plain', EMPTY_RULES);

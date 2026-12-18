@@ -735,8 +735,8 @@ function getHeader(
 
 /** Content-encodings that mean the body bytes are compressed (binary). */
 const BINARY_CONTENT_ENCODINGS = /\b(?:gzip|br|deflate|zstd)\b/i;
-/** Content-types that are inherently binary/streaming, not readable text. */
-const BINARY_CONTENT_TYPES = /octet-stream|protobuf|grpc|event-stream/i;
+/** Content-types that are inherently binary, not readable text. */
+const BINARY_CONTENT_TYPES = /octet-stream|protobuf|grpc/i;
 
 /**
  * Heuristic: is this textual body actually binary/compressed and thus useless
