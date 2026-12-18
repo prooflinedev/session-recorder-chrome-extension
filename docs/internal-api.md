@@ -24,7 +24,7 @@ Use [`lib/util/ids.ts`](../lib/util/ids.ts) for IDs and [`lib/util/hash.ts`](../
 | [`lib/capture/redaction.ts`](../lib/capture/redaction.ts) | Header, body and URL masking |
 | [`lib/dom/descriptor.ts`](../lib/dom/descriptor.ts) | Element descriptions and sensitive-input detection |
 
-Content scripts capture interactions, uploaded files and annotations. They send typed messages to the background, which validates the sender and active recording. Redaction is enabled by default, but screenshots, media, files and arbitrary text are not comprehensively scrubbed. Do not promise that no sensitive information can reach storage.
+Content scripts capture interactions, uploaded files and annotations. They send typed messages to the background, which validates the sender and active recording. Content scripts run in every page, so the background accepts only the requests listed in `CONTENT_SCRIPT_REQUESTS` from them; reading, deleting or exporting recordings and starting capture are for extension pages. Captured events from a page must come from a recorded tab, are attributed to that tab, and are limited to `CONTENT_SCRIPT_EVENTS`. Redaction is enabled by default, but screenshots, media, files and arbitrary text are not comprehensively scrubbed. Do not promise that no sensitive information can reach storage.
 
 ## Annotations and speech
 
