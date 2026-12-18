@@ -180,6 +180,23 @@ describe('redactBody — JSON', () => {
     expect(parsed['safe']).toBe('kept');
   });
 
+  it('preserves nested __proto__ properties inside arrays', () => {
+    const input =
+      '{"items":[null,{"__proto__":{"token":"abc","nested":{"password":"xyz","id":7}}},false]}';
+    const { text, redacted } = redactBody(input, 'application/json', EMPTY_RULES);
+    expect(redacted).toBe(true);
+
+    const parsed = JSON.parse(text);
+    expect(Object.prototype.hasOwnProperty.call(parsed.items[1], '__proto__')).toBe(true);
+    expect(parsed).toEqual({
+      items: [
+        null,
+        { ['__proto__']: { token: REDACTED, nested: { password: REDACTED, id: 7 } } },
+        false,
+      ],
+    });
+  });
+
   it('recurses into nested objects and arrays', () => {
     const input = JSON.stringify({
       user: { name: 'joe', apiKey: 'k1' },
