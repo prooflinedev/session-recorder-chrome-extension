@@ -14,7 +14,7 @@ Session Recorder is a **free, open-source Chrome extension** for QA and product 
 
 The arrow beside **File issue** selects a repository and remembers your last choice for new reports. Annotations and spoken notes lead the AI summary; console and network details support it. Filing shows progress and can be canceled.
 
-Recording, annotation and ZIP export work without an account or API key. Configure publishing and GitHub access once to use one-click filing. AI is optional: you can edit the issue draft yourself.
+Recording, annotation and ZIP export work without an account or API key. Configure publishing and GitHub access once to use one-click filing. AI is optional: without it, the issue draft lists your comments, the recorded steps and up to three errors, and you can edit it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/recording-dark.png" />

@@ -1,6 +1,7 @@
 import { ProoflineBrand } from '@/lib/ui/ProoflineBrand';
 import { FilingProgress } from './FilingProgress';
 import { configuredRepositories } from '@/lib/sharing/settings';
+import { isSummaryConfigured } from '@/lib/sharing/summary';
 import { GitHubIcon } from '@/lib/ui/GitHubIcon';
 import React, { useReducer } from 'react';
 import {
@@ -194,12 +195,8 @@ function ShareStatus({ share }: { share: ShareModel }) {
 function IssueDraft({ share }: { share: ShareModel }) {
   const { state, busy, actions } = share;
   const [editing, toggleEditing] = useReducer((value: boolean) => !value, false);
-  const hasModel =
-    !!state.settings.models[state.settings.provider].model.trim() &&
-    !!(
-      state.settings.models[state.settings.provider].apiKey.trim() ||
-      state.settings.provider === 'compatible'
-    );
+  // The same check filing uses before it replaces an initial draft with a summary.
+  const hasModel = isSummaryConfigured(state.settings);
   const initial =
     state.draftSource === 'initial' || state.draftSource === 'title-edited';
   const html = DOMPurify.sanitize(
@@ -221,7 +218,7 @@ function IssueDraft({ share }: { share: ShareModel }) {
           {initial
             ? hasModel
               ? 'Summary generated when you file'
-              : 'Recorded session'
+              : 'Drafted from the recording'
             : state.draftSource === 'generated'
               ? 'Generated summary'
               : 'Your summary'}
@@ -245,11 +242,9 @@ function IssueDraft({ share }: { share: ShareModel }) {
           disabled={busy}
           onChange={(e) => actions.editDraft({ body: e.target.value })}
         />
-      ) : initial ? (
+      ) : initial && hasModel ? (
         <p className="draft-placeholder">
-          {hasModel
-            ? 'Your recording, annotations, and captured errors will become the issue summary.'
-            : 'Add a summary, or configure AI summaries in settings. Your recording will be linked in the issue.'}
+          Your recording, annotations, and captured errors will become the issue summary.
         </p>
       ) : (
         <div className="issue-prose" dangerouslySetInnerHTML={{ __html: html }} />
