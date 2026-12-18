@@ -2033,3 +2033,121 @@ a {
   color: var(--ink);
   text-decoration: underline;
 }
+
+/* ---- Comparison bar ---- */
+
+/* Screen-reader-only utility: visually hidden but accessible to AT. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+/* Entry point (default state): compact ghost button, left-aligned. */
+.cmp-bar__enter {
+  align-self: flex-start;
+  color: var(--muted);
+}
+
+.cmp-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 6px 0 2px;
+}
+
+.cmp-bar__label {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: normal;
+}
+
+.cmp-bar__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cmp-bar__swap {
+  width: 26px;
+  height: 26px;
+}
+
+/* ---- Session row: compare mode ---- */
+
+/* Title row wrapping badge + name (always rendered; badge is conditional). */
+.session-row__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* "Baseline" / "Comparison" text label. */
+.session-row__slot-label {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Baseline row: accent tint background. */
+.session-row--baseline {
+  background: var(--accent-tint);
+  border-bottom-color: var(--accent-line);
+}
+
+.session-row--baseline:hover {
+  background: var(--accent-tint);
+  filter: brightness(0.97);
+}
+
+.session-row--baseline .session-row__slot-label {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  border: 1px solid var(--accent-line);
+}
+
+/* Comparison row: surface-2 background with a subtly stronger border. */
+.session-row--comparison {
+  background: var(--surface-2);
+  border-bottom-color: color-mix(in srgb, var(--ink) 15%, var(--line));
+}
+
+.session-row--comparison .session-row__slot-label {
+  background: var(--surface-2);
+  color: var(--ink-2);
+  border: 1px solid var(--line);
+}
+
+/* Selectable (stopped, slot open): interactive cursor, accent hover. */
+.session-row--selectable .session-row__main {
+  cursor: pointer;
+}
+
+.session-row--selectable:hover {
+  background: color-mix(in srgb, var(--accent-tint) 55%, var(--surface));
+}
+
+/* Inert rows in compare mode: not stopped, or both slots already filled. */
+.session-row--compare-inert .session-row__main {
+  opacity: 0.45;
+  cursor: default;
+}
