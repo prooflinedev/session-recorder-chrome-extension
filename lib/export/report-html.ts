@@ -16,6 +16,8 @@ export interface ReportHtmlInput {
   events: SessionEvent[];
   assets: AssetMeta[];
   level: VerbosityLevel;
+  /** Metadata-only requests among all stored events (see `RenderInput`). */
+  metadataOnlyRequests?: number;
   /** Data URL for an image asset id, or undefined to omit the image. */
   imageUrl: (assetId: string) => string | undefined;
   /**
@@ -57,6 +59,9 @@ export function buildReportHtml(input: ReportHtmlInput): string {
     assets: input.assets,
     level: input.level,
     assetPath: (id) => input.imageUrl(id),
+    ...(input.metadataOnlyRequests !== undefined
+      ? { metadataOnlyRequests: input.metadataOnlyRequests }
+      : {}),
   });
   return buildMarkdownHtml(input.session.name, md, input.sanitize);
 }

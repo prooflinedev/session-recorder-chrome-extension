@@ -145,6 +145,8 @@ export interface CaptureSettings {
    * raised (see `API_SPEC_BODY_CAP_BYTES`).
    */
   captureApiSpec: boolean;
+  /** Hosts whose requests are recorded as metadata only; `*.` prefix matches subdomains. */
+  metadataOnlyHosts: string[];
 }
 
 export interface TabInfo {
@@ -313,6 +315,8 @@ export interface NetRequestPayload {
   // websocket
   websocket?: boolean;
   wsFrames?: WsFrame[];
+  /** The host is metadata-only: headers, bodies, statusText, mime, frames and the URL query/fragment were never kept. */
+  metadataOnly?: boolean;
   /** Set by the trimmer when repeated calls are collapsed into this one. */
   collapsed?: { count: number; statuses: number[]; note?: string };
   /** Set by the trimmer when the body was reduced to a JSON shape summary. */

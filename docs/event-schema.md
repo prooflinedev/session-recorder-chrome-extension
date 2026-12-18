@@ -124,6 +124,7 @@ L1+, and drops all `text-select` events at L3.
 ## Navigation and tab events
 
 These events segment the story. The renderer turns them into `##` section breaks.
+URLs of metadata-only hosts are stored without query and fragment.
 
 ### `nav`
 `NavPayload` records a full-page navigation. The background captures it through
@@ -202,8 +203,11 @@ bodies before emit.
 | `mime`           | `string` (optional)     | Response MIME type. |
 | `websocket`      | `boolean` (optional)    | True for WebSocket connections. |
 | `wsFrames`       | `WsFrame[]` (optional)  | WebSocket frames, capped at about 100, each text capped at about 2 KB. |
+| `metadataOnly`   | `boolean` (optional)    | True when the URL's host is in the `metadataOnlyHosts` setting. |
 | `collapsed`      | `{ count: number; statuses: number[]; note?: string }` (optional) | The trimmer sets this when it folds repeated calls to the same endpoint into this representative request. |
 | `bodyShape`      | `{ request?: string; response?: string }` (optional) | The trimmer sets this when it reduces a body to a JSON shape summary. |
+
+A `metadataOnly` payload keeps only `requestId`, `method`, `url` without query or fragment, `status`, `timing`, `resourceType`, `initiator`, `failed`, `failureReason`, `fromCache` and `websocket`; its `requestHeaders` and `responseHeaders` are empty. A WebSocket opened before recording started has an empty `url`; its host cannot be checked, so it is recorded as usual and the report marks it `[URL unknown: metadata-only rule not applied]`.
 
 `NetBody` is `{ present, mime?, text?, truncated?, originalSize?, assetId?, base64? }`:
 - `present` is whether a body exists. It is false when the CDP body was evicted.

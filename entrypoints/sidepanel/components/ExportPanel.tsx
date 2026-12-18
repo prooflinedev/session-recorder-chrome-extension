@@ -20,6 +20,7 @@ import { zipFiles } from '@/lib/export/zip';
 import DOMPurify from 'dompurify';
 import { applyLevel } from '@/lib/export/trimmer';
 import { buildReportHtml } from '@/lib/export/report-html';
+import { countMetadataOnly } from '@/lib/export/markdown';
 import { broadcast, onBroadcast, type TokenEstimate } from '@/lib/messaging';
 import type { VerbosityLevel } from '@/lib/session/types';
 import { fileToDataUrl, sessionFolderName } from '../store';
@@ -131,6 +132,7 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
           events: trimmed,
           assets: meta,
           level,
+          metadataOnlyRequests: countMetadataOnly(events),
           imageUrl: (id) => urls.get(id),
           sanitize: (h) =>
             DOMPurify.sanitize(h, {

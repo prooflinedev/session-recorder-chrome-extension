@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: CaptureSettings = {
   screenshotDedupThreshold: 5,
   hoverDwellMs: 700,
   captureApiSpec: false,
+  metadataOnlyHosts: [],
 };
 
 /**

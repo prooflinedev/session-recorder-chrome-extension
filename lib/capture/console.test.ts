@@ -184,4 +184,31 @@ describe('ConsoleCapturer', () => {
     expect((emitted[0]!.payload as import('@/lib/session/types').ConsolePayload).source)
       .toBe('https://api.example.test/data?token=«redacted»:12');
   });
+
+  it.each([true, false])(
+    'strips listed URLs in console text, args, source and exception stacks (redaction %s)',
+    (redactionEnabled) => {
+      settings = { ...settings, redactionEnabled, metadataOnlyHosts: ['sso.example.com'] };
+      consoleApi(1, 'log', [{ type: 'string', value: 'go https://sso.example.com/cb?code=ZQX' }], 'https://sso.example.com/w.js?v=ZQX', 7);
+      cap.handle(1, 'Runtime.exceptionThrown', {
+        exceptionDetails: {
+          exception: {
+            description:
+              'Error: https://sso.example.com/x?code=ZQX\n    at f (https://sso.example.com/w.js?v=ZQX:3:9)',
+          },
+        },
+      });
+      cap.handle(1, 'Log.entryAdded', {
+        entry: { level: 'info', text: 'x', url: 'https://sso.example.com/r?code=ZQX', lineNumber: 4 },
+      });
+      vi.advanceTimersByTime(1000);
+      expect(JSON.stringify(emitted)).not.toContain('ZQX');
+      const sources = emitted
+        .map((e) => (e.payload as { source?: string }).source)
+        .filter(Boolean);
+      expect(sources).toContain('https://sso.example.com/w.js:7');
+      const err = emitted.find((e) => e.type === 'error')!.payload as { stack?: string };
+      expect(err.stack).toContain(':3:9)');
+    },
+  );
 });

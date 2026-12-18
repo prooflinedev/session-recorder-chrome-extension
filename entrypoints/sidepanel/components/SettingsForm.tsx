@@ -274,6 +274,21 @@ export function SettingsForm(): React.JSX.Element {
                 <code className="settings__ref">/{DEFAULT_KEY_PATTERN.source}/i</code>
               </label>
 
+              <label className="settings__field">
+                <span className="settings__label">Metadata-only hosts</span>
+                <textarea
+                  rows={3}
+                  spellCheck={false}
+                  value={redaction.hosts}
+                  placeholder="one host per line, e.g. sso.example.com or *.stripe.com"
+                  onChange={(e) => patchRedaction({ hosts: e.target.value })}
+                />
+                <span className="settings__ref-label">
+                  Applies even with redaction off. Not covered: URL paths, screenshots,
+                  video, page content and typed values.
+                </span>
+              </label>
+
               <div className="settings__actions">
                 <button
                   type="button"

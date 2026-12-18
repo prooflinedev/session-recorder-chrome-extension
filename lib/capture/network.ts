@@ -21,6 +21,7 @@ import type {
 import { API_SPEC_BODY_CAP_BYTES } from '@/lib/session/settings';
 import { isApiIsh } from '@/lib/export/openapi';
 import { redactBody, redactHeaders, redactUrl } from './redaction';
+import { hostMatcher, stripQueryAndFragment } from './metadata-only-hosts';
 
 /** Injected collaborators; see docs/internal-api.md §lib/capture/network.ts. */
 export interface NetworkDeps {
@@ -242,7 +243,10 @@ export class NetworkCapturer {
     p.hasExtraInfo = params.hasExtraInfo === true;
 
     const response = asRecord(params.response);
-    if (response) applyResponse(p, response);
+    if (response) {
+      applyResponse(p, response);
+      p.url ??= asString(response.url);
+    }
     const type = asString(params.type);
     if (type) p.resourceType = type;
     this.drainHttp(requestId);
@@ -281,6 +285,10 @@ export class NetworkCapturer {
       }
 
       const settings = this.deps.getSettings();
+      if (this.isListed(p, hostMatcher(settings.metadataOnlyHosts ?? []))) {
+        this.completeHttp(tabId, p, {});
+        return;
+      }
       let responseBody: NetBody;
       try {
         const res = await this.deps.send(tabId, 'Network.getResponseBody', {
@@ -428,6 +436,8 @@ export class NetworkCapturer {
     const p = this.ensure(requestId);
     p.tabId = tabId;
     p.websocket = true;
+    const settings = this.deps.getSettings();
+    if (this.isListed(p, hostMatcher(settings.metadataOnlyHosts ?? []))) return;
     const frames = (p.wsFrames ??= []);
     if (frames.length >= WS_FRAME_CAP) return;
 
@@ -435,7 +445,6 @@ export class NetworkCapturer {
     const opcode =
       response && typeof response.opcode === 'number' ? response.opcode : 0;
     const payload = (response && asString(response.payloadData)) ?? '';
-    const settings = this.deps.getSettings();
     // Text frames only (opcode 1); binary frames are base64 and have no keys.
     let text =
       settings.redactionEnabled && opcode === 1
@@ -468,6 +477,11 @@ export class NetworkCapturer {
   // --------------------------------------------------------------------------
   // Assembly + redaction
   // --------------------------------------------------------------------------
+
+  /** Judged per hop, as redirect hops share one requestId. */
+  private isListed(p: PartialRequest, matches: (url: string) => boolean): boolean {
+    return matches(p.url ?? '');
+  }
 
   /**
    * Should this request's FULL bodies be preserved for the OpenAPI compiler?
@@ -580,6 +594,11 @@ export class NetworkCapturer {
     extra: RequestCompletion,
   ): void {
     const settings = this.deps.getSettings();
+    const matches = hostMatcher(settings.metadataOnlyHosts ?? []);
+    if (this.isListed(p, matches)) {
+      this.queueEmit(tabId, p.requestId, metadataOnlyPayload(p, extra));
+      return;
+    }
     const rules = settings.customRedaction;
     const redact = settings.redactionEnabled;
 
@@ -588,8 +607,8 @@ export class NetworkCapturer {
 
     const reqContentType = getHeader(p.reqHeaders, 'content-type');
 
-    let requestHeaders = headersToArray(p.reqHeaders);
-    let responseHeaders = headersToArray(p.respHeaders);
+    let requestHeaders = stripListedHeader(headersToArray(p.reqHeaders), 'referer', matches, p.url);
+    let responseHeaders = stripListedHeader(headersToArray(p.respHeaders), 'location', matches, p.url);
     if (redact) {
       requestHeaders = redactHeaders(requestHeaders, rules);
       responseHeaders = redactHeaders(responseHeaders, rules);
@@ -641,10 +660,20 @@ export class NetworkCapturer {
       payload.wsFrames = p.wsFrames ?? [];
     }
 
-    // Emission stays synchronous unless a full request body must be persisted
-    // first (API-spec capture), or an earlier redirect hop with the same
-    // requestId is still waiting on that store — then this hop queues behind it.
-    const id = p.requestId;
+    this.queueEmit(tabId, p.requestId, payload, storeRequestBody);
+  }
+
+  /**
+   * Emission stays synchronous unless a full request body must be persisted
+   * first (API-spec capture), or an earlier redirect hop with the same
+   * requestId is still waiting on that store — then this hop queues behind it.
+   */
+  private queueEmit(
+    tabId: number,
+    id: string,
+    payload: NetRequestPayload,
+    storeRequestBody?: { text: string; mime: string },
+  ): void {
     const prior = this.emitQueue.get(id);
     if (!storeRequestBody && !prior) {
       this.finishEmit(tabId, payload);
@@ -719,6 +748,50 @@ function mergeHeaders(
 
 function headersToArray(map: Record<string, string>): NetHeader[] {
   return Object.entries(map).map(([name, value]) => ({ name, value }));
+}
+
+/** `base` resolves relative and protocol-relative values (`//host/path`) before matching. */
+function stripListedHeader(
+  headers: NetHeader[],
+  name: string,
+  matches: (url: string) => boolean,
+  base: string | undefined,
+): NetHeader[] {
+  return headers.map((h) =>
+    h.name.toLowerCase() === name && matches(resolveUrl(h.value, base))
+      ? { name: h.name, value: stripQueryAndFragment(h.value) }
+      : h,
+  );
+}
+
+function resolveUrl(value: string, base: string | undefined): string {
+  try {
+    return new URL(value, base).href;
+  } catch {
+    return value;
+  }
+}
+
+function metadataOnlyPayload(p: PartialRequest, extra: RequestCompletion): NetRequestPayload {
+  const payload: NetRequestPayload = {
+    requestId: p.requestId,
+    method: p.method ?? 'GET',
+    url: stripQueryAndFragment(p.url ?? ''),
+    requestHeaders: [],
+    responseHeaders: [],
+    metadataOnly: true,
+  };
+  if (p.resourceType) payload.resourceType = p.resourceType;
+  if (p.status !== undefined) payload.status = p.status;
+  if (p.timing) payload.timing = p.timing;
+  if (p.initiator) payload.initiator = p.initiator;
+  if (extra.failed) {
+    payload.failed = true;
+    if (extra.failureReason) payload.failureReason = extra.failureReason;
+  }
+  if (p.fromCache) payload.fromCache = true;
+  if (p.websocket) payload.websocket = true;
+  return payload;
 }
 
 /** Case-insensitive header lookup over a name→value map. */

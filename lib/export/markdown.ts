@@ -33,6 +33,13 @@ export interface RenderInput {
   assetPath: (assetId: string) => string | undefined;
   /** Set when the bundle includes a compiled OpenAPI spec (captureApiSpec). */
   openapi?: { path: string; endpointCount: number };
+  /** Metadata-only requests among all stored events; defaults to counting `events`. */
+  metadataOnlyRequests?: number;
+}
+
+export function countMetadataOnly(events: SessionEvent[]): number {
+  return events.filter((e) => e.type === 'net-request' && e.payload.metadataOnly)
+    .length;
 }
 
 // ----------------------------------------------------------------------------
@@ -148,6 +155,13 @@ function renderHeader(
   lines.push(`- **Duration:** ${formatClock(durationMs)}`);
   lines.push(`- **Verbosity level:** ${input.level}`);
   lines.push(`- **Events:** ${events.length}`);
+  const metadataOnlyHosts = session.settings.metadataOnlyHosts ?? [];
+  if (metadataOnlyHosts.length > 0) {
+    const count = input.metadataOnlyRequests ?? countMetadataOnly(events);
+    lines.push(
+      `- **Metadata-only hosts:** ${metadataOnlyHosts.map((h) => `\`${h}\``).join(', ')} (${count} stored ${count === 1 ? 'request' : 'requests'} recorded as metadata only)`,
+    );
+  }
   if (input.openapi) {
     lines.push(
       `- **API spec:** \`${input.openapi.path}\` (${input.openapi.endpointCount} endpoint(s) compiled from captured requests)`,
@@ -467,8 +481,14 @@ function renderNetRequest(
       : '—';
   const path = urlPath(p.url);
   const ws = p.websocket ? ' [ws]' : '';
+  const ruleActive = (input.session.settings.metadataOnlyHosts ?? []).length > 0;
+  const marker = p.metadataOnly
+    ? ' [metadata only]'
+    : ruleActive && p.websocket && !p.url
+      ? ' [URL unknown: metadata-only rule not applied]'
+      : '';
   lines.push('');
-  lines.push(`${clock} 🌐 ${status} ${p.method} ${escapeInline(path)}${ws}`);
+  lines.push(`${clock} 🌐 ${status} ${p.method} ${escapeInline(path)}${ws}${marker}`);
 
   // Collapsed repeated requests take precedence — the body was thrown away.
   if (p.collapsed) {

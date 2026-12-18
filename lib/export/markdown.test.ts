@@ -281,6 +281,58 @@ describe('renderReport', () => {
     expect(md).not.toContain('openapi.json');
   });
 
+  describe('metadata-only hosts', () => {
+    function withMetadataOnly(): RenderInput {
+      const input = buildSession();
+      input.session.settings = {
+        ...input.session.settings,
+        metadataOnlyHosts: ['sso.example.com', '*.stripe.com'],
+      };
+      input.events = input.events.map((e) =>
+        e.type === 'net-request'
+          ? ({ ...e, payload: { ...e.payload, metadataOnly: true } } as SessionEvent)
+          : e,
+      );
+      return input;
+    }
+
+    it('lists metadata-only hosts and the stored count in the header', () => {
+      const md = renderReport({ ...withMetadataOnly(), metadataOnlyRequests: 3 });
+      expect(md).toContain(
+        '- **Metadata-only hosts:** `sso.example.com`, `*.stripe.com` (3 stored requests recorded as metadata only)',
+      );
+      expect(md).toMatch(/🌐 500 POST \/v1\/orders \[metadata only\]/);
+    });
+
+    it('counts its own events when no count is given', () => {
+      const md = renderReport(withMetadataOnly());
+      expect(md).toContain('(1 stored request recorded as metadata only)');
+    });
+
+    it('notes a socket whose URL was never seen, only while the list is active', () => {
+      const unknownSocket = (input: RenderInput): RenderInput => {
+        const net = input.events.find((e) => e.type === 'net-request')!;
+        const socket = {
+          ...net,
+          id: 'evt-ws-unknown',
+          payload: { requestId: 'ws-old', method: 'GET', url: '', websocket: true,
+            requestHeaders: [], responseHeaders: [], wsFrames: [] },
+        } as SessionEvent;
+        return { ...input, events: [...input.events, socket] };
+      };
+      const note = '[ws] [URL unknown: metadata-only rule not applied]';
+      expect(renderReport(unknownSocket(withMetadataOnly()))).toContain(note);
+      expect(renderReport(unknownSocket(buildSession()))).not.toContain(note);
+    });
+
+    it('adds no header line without a list', () => {
+      const input = buildSession();
+      const { metadataOnlyHosts: _omit, ...older } = input.session.settings;
+      input.session.settings = older as typeof input.session.settings;
+      expect(renderReport(input)).not.toContain('Metadata-only hosts');
+    });
+  });
+
   it("contains a known click's text", () => {
     const md = renderReport(buildSession());
     expect(md).toContain('CLICK "Submit order" (button#checkout, tab 1)');

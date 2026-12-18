@@ -18,6 +18,7 @@ const SETTINGS: CaptureSettings = {
   screenshotQuality: 70,
   screenshotDedupThreshold: 4,
   captureApiSpec: false,
+  metadataOnlyHosts: [],
 };
 
 function makeCapturer(overrides: Partial<NetworkDeps> = {}): {
@@ -649,5 +650,189 @@ describe('NetworkCapturer redirects', () => {
     finishStore('asset-old');
     await new Promise((r) => setTimeout(r, 0));
     expect(emitted).toHaveLength(0);
+  });
+});
+
+describe.each([true, false])('metadata-only hosts (redactionEnabled: %s)', (redactionEnabled) => {
+  const settings: CaptureSettings = {
+    ...SETTINGS,
+    redactionEnabled,
+    metadataOnlyHosts: ['pay.example.com'],
+    captureApiSpec: true,
+    inlineBodyCapBytes: 8,
+  };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const header = (headers: { name: string; value: string }[], name: string) =>
+    headers.find((h) => h.name.toLowerCase() === name)?.value;
+
+  function setup(overrides: Partial<CaptureSettings> = {}) {
+    const send = vi.fn(async () => ({ body: 'ZQXRESPBODY-long-enough', base64Encoded: false }));
+    const storeBodyAsset = vi.fn(async () => 'asset-1');
+    const { cap, emitted } = makeCapturer({
+      send,
+      storeBodyAsset,
+      getSettings: () => ({ ...settings, ...overrides }),
+    });
+    return { cap, emitted, send, storeBodyAsset };
+  }
+
+  it('keeps only metadata for a listed POST', async () => {
+    const { cap, emitted, send, storeBodyAsset } = setup();
+    const requestId = 'pay-1';
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId,
+      request: {
+        method: 'POST',
+        url: 'https://pay.example.com/v1/charge?card=ZQXCARD#f',
+        headers: { 'X-Zebra': 'ZQXHDR' },
+        postData: 'ZQXBODY-long-enough',
+      },
+      type: 'Fetch',
+      timestamp: 1,
+    });
+    cap.handle(1, 'Network.requestWillBeSentExtraInfo', {
+      requestId,
+      headers: { 'X-Zebra': 'ZQXHDR' },
+    });
+    cap.handle(1, 'Network.responseReceived', {
+      requestId,
+      hasExtraInfo: true,
+      response: {
+        status: 402,
+        statusText: 'Payment Required',
+        mimeType: 'application/json',
+        headers: { 'X-Zebra': 'ZQXRESP' },
+      },
+    });
+    cap.handle(1, 'Network.responseReceivedExtraInfo', {
+      requestId,
+      statusCode: 402,
+      headers: { 'X-Zebra': 'ZQXRESP' },
+    });
+    cap.handle(1, 'Network.loadingFinished', { requestId, timestamp: 2 });
+    await flush();
+
+    expect(send).not.toHaveBeenCalledWith(1, 'Network.getResponseBody', expect.anything());
+    expect(storeBodyAsset).not.toHaveBeenCalled();
+    expect(emitted).toHaveLength(1);
+    const payload = payloadOf(emitted[0]!);
+    expect(payload).toEqual({
+      requestId,
+      method: 'POST',
+      url: 'https://pay.example.com/v1/charge',
+      status: 402,
+      resourceType: 'Fetch',
+      requestHeaders: [],
+      responseHeaders: [],
+      metadataOnly: true,
+      timing: expect.any(Object),
+    });
+    expect(JSON.stringify(payload)).not.toContain('ZQX');
+  });
+
+  it('judges each redirect hop by its own host', async () => {
+    const { cap, emitted, send } = setup();
+    const requestId = 'nav-pay';
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId,
+      request: { method: 'GET', url: 'https://app.example.com/start?x=ZQX1', headers: {} },
+      type: 'Document',
+    });
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId,
+      request: { method: 'GET', url: 'https://pay.example.com/cb?code=ZQX2', headers: {} },
+      redirectResponse: { status: 302, headers: { Location: 'https://pay.example.com/cb?code=ZQX2' } },
+      type: 'Document',
+    });
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId,
+      request: { method: 'GET', url: 'https://app.example.com/done?y=3', headers: {} },
+      redirectResponse: { status: 302, headers: { Location: 'https://app.example.com/done?y=3' } },
+      type: 'Document',
+    });
+    cap.handle(1, 'Network.responseReceived', {
+      requestId,
+      response: { status: 200, headers: {}, mimeType: 'text/html' },
+      type: 'Document',
+    });
+    cap.handle(1, 'Network.loadingFinished', { requestId });
+    await vi.waitFor(() => expect(emitted).toHaveLength(3));
+
+    const [hop1, hop2, hop3] = emitted.map(payloadOf);
+    expect(hop1!.metadataOnly).toBeUndefined();
+    expect(header(hop1!.responseHeaders, 'location')).toBe('https://pay.example.com/cb');
+    expect(hop2).toMatchObject({ metadataOnly: true, requestHeaders: [], responseHeaders: [] });
+    expect(JSON.stringify(hop2)).not.toContain('ZQX');
+    expect(hop3!.metadataOnly).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(1, 'Network.getResponseBody', { requestId });
+    expect(hop3!.responseBody?.present).toBe(true);
+  });
+
+  it('strips the Referer of an unlisted request pointing at a listed page', () => {
+    const { cap, emitted } = setup();
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'ref-1',
+      request: {
+        method: 'GET',
+        url: 'https://app.example.com/next',
+        headers: { Referer: 'https://pay.example.com/checkout?s=ZQX' },
+      },
+    });
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: 'ref-1',
+      response: { status: 302, headers: { Location: '//pay.example.com/cb?code=ZQX' } },
+    });
+    cap.handle(1, 'Network.loadingFailed', { requestId: 'ref-1', errorText: 'net::ERR_ABORTED' });
+    expect(emitted).toHaveLength(1);
+    expect(header(payloadOf(emitted[0]!).requestHeaders, 'referer')).toBe(
+      'https://pay.example.com/checkout',
+    );
+    expect(header(payloadOf(emitted[0]!).responseHeaders, 'location')).toBe('//pay.example.com/cb');
+  });
+
+  it('uses the response URL when the request started before attach', async () => {
+    const { cap, emitted, send } = setup();
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: 'early-1',
+      response: { url: 'https://pay.example.com/poll?t=ZQX', status: 200, headers: {}, mimeType: 'application/json' },
+    });
+    cap.handle(1, 'Network.loadingFinished', { requestId: 'early-1' });
+    await flush();
+
+    expect(send).not.toHaveBeenCalledWith(1, 'Network.getResponseBody', expect.anything());
+    expect(emitted).toHaveLength(1);
+    expect(payloadOf(emitted[0]!)).toMatchObject({
+      metadataOnly: true,
+      url: 'https://pay.example.com/poll',
+    });
+  });
+
+  it('drops frames of a listed socket but records a socket with an unknown URL as usual', () => {
+    const frame = (cap: NetworkCapturer, requestId: string) =>
+      cap.handle(1, 'Network.webSocketFrameReceived', {
+        requestId,
+        response: { opcode: 1, payloadData: 'ZQXFRAME' },
+      });
+
+    const listed = setup();
+    listed.cap.handle(1, 'Network.webSocketCreated', {
+      requestId: 'ws-pay',
+      url: 'wss://pay.example.com/ws?k=ZQX',
+    });
+    frame(listed.cap, 'ws-pay');
+    listed.cap.handle(1, 'Network.webSocketClosed', { requestId: 'ws-pay' });
+    const a = payloadOf(listed.emitted[0]!);
+    expect(a).toMatchObject({ metadataOnly: true, websocket: true, url: 'wss://pay.example.com/ws' });
+    expect(a.wsFrames).toBeUndefined();
+    expect(JSON.stringify(a)).not.toContain('ZQX');
+
+    const unknown = setup();
+    frame(unknown.cap, 'ws-old');
+    unknown.cap.flushOpen();
+    const b = payloadOf(unknown.emitted[0]!);
+    expect(b).toMatchObject({ websocket: true, url: '' });
+    expect(b.metadataOnly).toBeUndefined();
+    expect(b.wsFrames).toHaveLength(1);
   });
 });
