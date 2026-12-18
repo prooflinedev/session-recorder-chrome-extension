@@ -153,6 +153,8 @@ test('records interactions and exports a readable, valid zip', async ({
   const report = new TextDecoder().decode(files[reportKey!]);
 
   expect(report).toContain('# Session Report');
+  expect(report).toContain('## Steps to reproduce');
+  expect(report.indexOf('## Steps to reproduce')).toBeLessThan(report.indexOf('## Timeline'));
   expect(report).toContain('GET fetch'); // a click we performed
   expect(report).toContain('BUG HERE'); // our marker
   expect(report).toContain('SELECT'); // the text selection made it to L0

@@ -14,10 +14,13 @@
       </div>
       <div class="bar__meta" id="bar-meta"></div>
       <div class="bar__levels" id="bar-levels"></div>
-      <button type="button" class="btn btn--primary" id="download">
-        Download .zip
-      </button>
-      <button type="button" class="btn" id="share">Share & create issue</button>
+      <div class="bar__actions">
+        <button type="button" class="btn btn--primary" id="copy-agent" disabled>
+          Copy for the agent
+        </button>
+        <button type="button" class="btn" id="download">Download .zip</button>
+        <button type="button" class="btn" id="share">Share & create issue</button>
+      </div>
     </header>
     <main class="doc" id="report">
       <p class="loading">Loading report…</p>

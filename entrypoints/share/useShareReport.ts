@@ -3,8 +3,11 @@ import { publishProoflineReport } from '@/lib/proofline/reports';
 import { prooflineRequest } from '@/lib/proofline/client';
 import { isProoflinePublication, publicationUrl, publicationReady } from '@/lib/sharing/draft';
 import { useEffect, useReducer, useRef } from 'react';
-import { getAssets, getEvents, getSession } from '@/lib/storage';
-import type { BuildBundleInput } from '@/lib/export/bundle';
+import { getAssets, getEvents, getSession, setSessionExpected } from '@/lib/storage';
+import { normalizeExpected, renderAgentPacket, renderHandoff } from '@/lib/export/claim';
+import { applyLevel } from '@/lib/export/trimmer';
+import { isDictatedSpeech } from '@/lib/session/events';
+import type { BuildBundleInput, ExportFile } from '@/lib/export/bundle';
 import type { VerbosityLevel } from '@/lib/session/types';
 import { buildHostedReport } from '@/lib/sharing/report';
 import {
@@ -22,6 +25,7 @@ import {
 } from '@/lib/sharing/settings';
 import {
   errorMessage,
+  initialDraft,
   REPORT_LEVELS,
   type Publication,
   type SavedDraft,
@@ -43,6 +47,14 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
   const operation = useRef<AbortController>();
   const preparation = useRef(0);
   const writes = useRef<Promise<void>>(Promise.resolve());
+  const pendingExpected = useRef<string | null>(null);
+  const expectedTimer = useRef<ReturnType<typeof setTimeout>>();
+  const expectedChain = useRef<Promise<unknown>>(Promise.resolve());
+  const latest = useRef<{ files: ExportFile[]; evidence: string; level: VerbosityLevel }>({
+    files: [],
+    evidence: '',
+    level: initialLevel,
+  });
   const draftKey = `shareDraft:${sessionId}`;
   const progress = (message: string) => dispatch({ type: 'progress', message });
 
@@ -57,6 +69,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
         data.events,
         data.assets.map(({ blob: _blob, ...meta }) => meta),
       );
+      latest.current = { files, evidence, level };
       dispatch({ type: 'prepared', files, evidence });
     } catch (error) {
       if (revision === preparation.current)
@@ -84,7 +97,13 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       if (!active) return;
       const draft = saved[draftKey] as SavedDraft | undefined;
       recording.current = { session, events, assets };
-      dispatch({ type: 'loaded', session, settings, saved: draft });
+      dispatch({
+        type: 'loaded',
+        session,
+        settings,
+        saved: draft,
+        draft: initialDraft(session.name, renderHandoff(session.expected, events)),
+      });
       await prepare(recording.current, draft?.publication?.level ?? initialLevel);
     })().catch((error) => {
       if (active) dispatch({ type: 'error', message: errorMessage(error) });
@@ -160,6 +179,57 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
         type: 'error',
         message: 'Could not save this draft locally. Keep this tab open.',
       }),
+    );
+  }
+  function editExpected(raw: string) {
+    pendingExpected.current = raw;
+    if (expectedTimer.current) clearTimeout(expectedTimer.current);
+    expectedTimer.current = setTimeout(() => {
+      void commitExpected();
+    }, 400);
+  }
+  function commitExpected(): Promise<boolean> {
+    const run = expectedChain.current.then(() => writeExpected());
+    expectedChain.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+  async function writeExpected(): Promise<boolean> {
+    const raw = pendingExpected.current;
+    const data = recording.current;
+    if (raw == null || !data) return false;
+    pendingExpected.current = null;
+    if (expectedTimer.current) clearTimeout(expectedTimer.current);
+    const expected = normalizeExpected(raw);
+    if ((data.session.expected ?? '') === expected) return false;
+    const saved = await setSessionExpected(data.session.id, expected);
+    if (!saved) return false;
+    recording.current = { ...data, session: saved };
+    const source = state.draftSource;
+    const replace = source === 'initial' || source === 'title-edited';
+    const draft = replace
+      ? {
+          title: source === 'title-edited' ? state.draft.title : saved.name,
+          body: initialDraft(saved.name, renderHandoff(saved.expected, data.events)).body,
+        }
+      : undefined;
+    if (draft) await persist(snapshot({ draft, draftSource: source }));
+    dispatch({ type: 'expected', session: saved, draft });
+    await prepare(recording.current, state.level);
+    return true;
+  }
+  async function copyForAgent(): Promise<void> {
+    await commitExpected();
+    const data = recording.current;
+    if (!data) throw new Error('This recording is still loading.');
+    const events = applyLevel(data.events, state.level, {
+      settings: data.session.settings,
+      assetsById: new Map(data.assets.map((asset) => [asset.id, asset])),
+    }).filter((event) => !isDictatedSpeech(event));
+    await navigator.clipboard.writeText(
+      renderAgentPacket({ expected: data.session.expected, events }),
     );
   }
   function editDraft(patch: Partial<IssueDraft>) {
@@ -297,6 +367,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     : '';
   function submitIssue() {
     return run('github', async (signal) => {
+      await commitExpected();
       await writes.current;
       await navigator.locks.request(
         draftKey,
@@ -309,9 +380,9 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
           const result = await fileIssue({
             saved,
             settings: await loadSharingSettings(),
-            files: state.files,
-            evidence: state.evidence,
-            level: state.level,
+            files: latest.current.files.length ? latest.current.files : state.files,
+            evidence: latest.current.evidence || state.evidence,
+            level: latest.current.level,
             signal,
             progress,
             stage: (stage) => dispatch({ type: 'stage', stage }),
@@ -361,6 +432,9 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       unpublish,
       submitIssue,
       copyIssue,
+      editExpected,
+      commitExpected,
+      copyForAgent,
       changeLevel: (level: VerbosityLevel) => {
         if (recording.current && !state.publication && !operation.current)
           void prepare(recording.current, level);

@@ -59,6 +59,7 @@ body {
   z-index: 5;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 14px;
   padding: 12px clamp(16px, 4vw, 40px);
   border-bottom: 1px solid var(--line);
@@ -85,6 +86,13 @@ body {
   font-family: var(--mono);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+}
+
+.bar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .btn {
@@ -152,7 +160,7 @@ body {
 
 /* Level selector — lives in the sticky header. */
 .bar__levels {
-  margin-left: auto;
+  margin-left: 8px;
 }
 
 .r-levels {
@@ -202,6 +210,86 @@ body {
   .r-level__name {
     display: none;
   }
+}
+
+/* ---- Expected outcome ---- */
+
+.r-claim {
+  margin: 28px 0 8px;
+}
+
+.r-claim label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.r-claim textarea {
+  display: block;
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.r-claim textarea:focus {
+  outline: 2px solid var(--accent);
+  border-color: transparent;
+}
+
+.r-claim__status {
+  min-height: 1.2em;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* ---- Steps ---- */
+
+.r-steps {
+  margin: 28px 0 4px;
+  padding-bottom: 8px;
+}
+
+.r-steps h2 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.r-steps ol {
+  margin: 0;
+  padding-left: 1.4rem;
+}
+
+.r-steps li {
+  padding: 3px 0;
+}
+
+.r-steps li .r-time {
+  display: inline-block;
+  width: auto;
+  margin-right: 8px;
+}
+
+.r-steps__gap {
+  margin: 8px 0;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 /* ---- Timeline ---- */
