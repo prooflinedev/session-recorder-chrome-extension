@@ -15,8 +15,10 @@ import type {
 import {
   applyLevel,
   collapseRepeatedRequests,
+  truncateBodies,
   type TrimContext,
 } from './trimmer';
+import { makeDefaultSettings } from '@/lib/session/settings';
 
 /** Rendered-size proxy: serialized length of the event stream. */
 const sizeOf = (events: SessionEvent[]): number =>
@@ -235,5 +237,53 @@ describe('trimmer', () => {
       expect(marker.payload.collapsed.count).toBeGreaterThan(0);
       expect(Array.isArray(marker.payload.collapsed.statuses)).toBe(true);
     }
+  });
+});
+
+describe('truncateBodies keeps UTF-8 whole', () => {
+  const CAP = 4 * 1024;
+  const ctx: TrimContext = { assetsById: new Map(), settings: makeDefaultSettings() };
+  const bytes = (s: string): number => new TextEncoder().encode(s).length;
+  const trimmedBodies = (reqBody: string | undefined, resBody: string) => {
+    const { events } = new SessionBuilder()
+      .net('POST', 'https://api.example.com/v1/notes', { status: 200, mime: 'text/plain', reqBody, resBody })
+      .build();
+    const out = truncateBodies(CAP)(events, ctx);
+    const net = out.find((e) => e.type === 'net-request');
+    if (net?.type !== 'net-request') throw new Error('no net-request in fixture');
+    return net.payload;
+  };
+
+  it.each([
+    ['a 2-byte character split by the cap', 'a'.repeat(CAP - 1) + 'é', 'a'.repeat(CAP - 1)],
+    ['a 3-byte character split by the cap', 'a'.repeat(CAP - 1) + '✓', 'a'.repeat(CAP - 1)],
+    ['a 3-byte character split after its second byte', 'a'.repeat(CAP - 2) + '✓', 'a'.repeat(CAP - 2)],
+    ['a 4-byte character (emoji) split by the cap', 'a'.repeat(CAP - 2) + '😀', 'a'.repeat(CAP - 2)],
+    ['a character that ends exactly at the cap', 'a'.repeat(CAP - 3) + '✓', 'a'.repeat(CAP - 3) + '✓'],
+  ])('trims a response body to whole characters: %s', (_case, head, expected) => {
+    const original = head + 'b'.repeat(100);
+    const body = trimmedBodies(undefined, original).responseBody!;
+    expect(body.truncated).toBe(true);
+    expect(body.text).toBe(expected);
+    expect(body.text).not.toContain('\uFFFD');
+    expect(bytes(body.text!)).toBeLessThanOrEqual(CAP);
+    expect(body.originalSize).toBe(bytes(original));
+  });
+
+  it('cuts a request body on a character boundary too', () => {
+    const req = 'ü'.repeat(CAP); // 2 bytes each: the cap lands between characters
+    const reqOdd = 'x' + req; // now the cap lands inside a character
+    const body = trimmedBodies(reqOdd, '{}').requestBody!;
+    expect(body.truncated).toBe(true);
+    expect(body.text).toBe('x' + 'ü'.repeat((CAP - 2) / 2));
+    expect(body.text).not.toContain('\uFFFD');
+    expect(bytes(body.text!)).toBeLessThanOrEqual(CAP);
+  });
+
+  it('leaves a body at or under the cap untouched', () => {
+    const exact = 'é'.repeat(CAP / 2);
+    const body = trimmedBodies(undefined, exact).responseBody!;
+    expect(body.text).toBe(exact);
+    expect(body.truncated).not.toBe(true);
   });
 });

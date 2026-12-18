@@ -72,7 +72,7 @@ function cloneEvent(e: SessionEvent): SessionEvent {
   return structuredClone(e);
 }
 
-/** Truncate `text` to at most `maxBytes` UTF-8 bytes (drops partial code units). */
+/** Truncate `text` to at most `maxBytes` UTF-8 bytes without splitting a character. */
 function truncateToBytes(
   text: string,
   maxBytes: number,
@@ -81,9 +81,11 @@ function truncateToBytes(
   if (bytes.length <= maxBytes) {
     return { text, truncated: false, originalSize: bytes.length };
   }
-  const decoded = new TextDecoder('utf-8', { fatal: false }).decode(
-    bytes.slice(0, maxBytes),
-  );
+  // If the cap falls inside a multi-byte character, back up to that character's
+  // first byte. Decoding the partial bytes would put U+FFFD in the exported report.
+  let end = maxBytes;
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  const decoded = new TextDecoder('utf-8').decode(bytes.subarray(0, end));
   return { text: decoded, truncated: true, originalSize: bytes.length };
 }
 
