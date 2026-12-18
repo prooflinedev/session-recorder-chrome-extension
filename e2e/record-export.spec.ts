@@ -10,7 +10,7 @@
  * which is exactly what we assert.
  */
 import { unzipSync } from 'fflate';
-import { test, expect, extUrl, dispatch, tabIdForUrl } from './support';
+import { test, expect, extUrl, dispatch, tabIdForUrl, eventCount } from './support';
 
 type StartRes = { ok: boolean; session?: { id: string; name: string }; error?: string };
 type EventsRes = { events: Array<{ type: string; payload: any }> };
@@ -294,4 +294,106 @@ test('never records secrets typed into key, code, PIN and phrase fields', async 
     expect(ev.payload?.value).toBe('«redacted»');
   }
   expect(JSON.stringify(events)).not.toContain('leak-');
+});
+
+/** Export the stopped session through the full timeline and return its report.md. */
+async function exportReport(
+  context: import('@playwright/test').BrowserContext,
+  extensionId: string,
+  sessionId: string,
+): Promise<string> {
+  const workspace = await context.newPage();
+  await workspace.goto(extUrl(extensionId, `share.html?session=${sessionId}`));
+  const opened = context.waitForEvent('page');
+  await workspace.getByRole('link', { name: 'Full timeline' }).click();
+  const sp = await opened;
+  await sp.evaluate(() => {
+    (window as any).__dl = null;
+    chrome.downloads.download = (async (opts: { url: string; filename: string }) => {
+      const buf = await fetch(opts.url).then((r) => r.arrayBuffer());
+      (window as any).__dl = { bytes: Array.from(new Uint8Array(buf)) };
+      return 1;
+    }) as typeof chrome.downloads.download;
+  });
+  await sp.getByRole('button', { name: 'Full', exact: true }).click();
+  await sp.getByRole('button', { name: /Download .zip/i }).click();
+  await sp.waitForFunction(() => (window as any).__dl !== null, undefined, { timeout: 20_000 });
+  const dl = (await sp.evaluate(() => (window as any).__dl)) as { bytes: number[] };
+  const files = unzipSync(Uint8Array.from(dl.bytes));
+  const key = Object.keys(files).find((k) => k.endsWith('/report.md'));
+  expect(key, 'zip contains report.md').toBeTruthy();
+  return new TextDecoder().decode(files[key!]);
+}
+
+test('reports the app build from a meta tag and its change on redeploy', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/build.html');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+  await expect.poll(() => eventCount(background, sessionId, 'app-build')).toBe(1);
+
+  await page.click('#next');
+  await expect(page).toHaveURL(/build-next\.html$/);
+  await expect.poll(() => eventCount(background, sessionId, 'app-build')).toBe(2);
+  await dispatch(background, { kind: 'session/stop' });
+
+  const report = await exportReport(context, extensionId, sessionId);
+  const header = report.split('\n').find((l) => l.includes('**App build:**'));
+  expect(header, 'report header has an App build line').toBeTruthy();
+  expect(header).toContain('changed during the recording');
+  expect(header).toMatch(/1\.0\.0.*1\.1\.0/);
+  expect(header).toContain('app-version');
+  expect(report).toMatch(/> 🏷️ \[\d\d:\d\d\] App build `1\.1\.0` first seen/);
+});
+
+test('reports the app build from same-origin response headers and ignores third parties', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  // Playwright-fulfilled responses still reach the extension's debugger with their headers.
+  let hits = 0;
+  await context.route('http://localhost:5319/api-build*', (route) =>
+    route.fulfill({ status: 200, headers: { 'x-commit-sha': hits++ < 1 ? 'sha-aaa111' : 'sha-bbb222' }, body: 'ok' }),
+  );
+  await context.route('https://third-party.test/**', (route) =>
+    route.fulfill({ status: 200, headers: { 'x-commit-sha': 'sha-third999' }, body: 'ok' }),
+  );
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  await page.evaluate(() => fetch('/api-build?1').then((r) => r.text()));
+  await page.evaluate(() => fetch('https://third-party.test/x', { mode: 'no-cors' }).catch(() => {}));
+  await page.evaluate(() => fetch('/api-build?2').then((r) => r.text()));
+  // Wait until all three responses were recorded with their status (the debugger reports them last).
+  await expect
+    .poll(async () => {
+      const { events } = await dispatch<EventsRes>(background, { kind: 'events/get', sessionId });
+      return ['/api-build?1', 'third-party.test/x', '/api-build?2'].filter((u) =>
+        events.some((e) => e.type === 'net-request' && e.payload.url.includes(u) && e.payload.status === 200),
+      );
+    })
+    .toHaveLength(3);
+  await dispatch(background, { kind: 'session/stop' });
+
+  const report = await exportReport(context, extensionId, sessionId);
+  const header = report.split('\n').find((l) => l.includes('**App build:**'));
+  expect(header, 'report header has an App build line').toBeTruthy();
+  expect(header).toContain('changed during the recording');
+  expect(header).toMatch(/sha-aaa111.*sha-bbb222/);
+  expect(header).toContain('x-commit-sha');
+  expect(report, 'the third-party request was captured').toContain('third-party.test/x');
+  expect(report).toMatch(/> 🏷️ \[\d\d:\d\d\] App build `sha-bbb222` first seen/);
+  const buildLines = report.split('\n').filter((l) => /App build/.test(l)).join('\n');
+  expect(buildLines).not.toContain('sha-third999');
 });

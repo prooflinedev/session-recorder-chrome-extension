@@ -37,6 +37,7 @@ export const IMPORTANCE_BASE: Record<EventType, number> = {
   console: 25, // adjusted by level below
   hover: 12,
   scroll: 10,
+  'app-build': 5,
 };
 
 /**

@@ -5,6 +5,7 @@ import {
   dispatch,
   tabIdForUrl,
   fromExtension,
+  eventCount,
   fulfillWebsiteRequest,
 } from './support';
 
@@ -84,12 +85,13 @@ test('files an issue in one click with an automatic summary and protected report
   extensionId,
 }) => {
   const page = await context.newPage();
-  await page.goto('/');
+  await page.goto('/build.html');
   const started = await dispatch<{ ok: boolean; session: { id: string } }>(background, {
     kind: 'session/start',
     tabId: await tabIdForUrl(background, 'http://localhost:5319'),
   });
   expect(started.ok).toBe(true);
+  await expect.poll(() => eventCount(background, started.session.id, 'app-build')).toBe(1); // read on start
   await dispatch(background, {
     kind: 'marker/add',
     name: 'Checkout unexpectedly returns an error',
@@ -219,6 +221,7 @@ test('files an issue in one click with an automatic summary and protected report
       expect(payload.title).toBe('Checkout shows an error');
       expect(payload.body).toContain(reportUrl);
       expect(payload.body).toContain('session-recorder:');
+      expect(payload.body).toContain('**App build:** `1.0.0`');
       await route.fulfill({
         status: 201,
         json: { number: 42, html_url: 'https://github.com/owner/repository/issues/42' },
@@ -234,6 +237,7 @@ test('files an issue in one click with an automatic summary and protected report
   });
   await page.goto(extUrl(extensionId, `share.html?session=${sessionId}&level=L2`));
   await expect(page.getByRole('checkbox')).toHaveCount(0);
+  await expect(page.locator('dt', { hasText: 'App build' }).locator('xpath=following-sibling::dd')).toContainText('1.0.0');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({
     path: '/tmp/session-recorder-file-mobile.png',

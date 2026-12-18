@@ -26,6 +26,8 @@ interface FileIssueInput {
   settings: SharingSettings;
   files: ExportFile[];
   evidence: string;
+  /** Detected build, added to the body when the issue is sent. */
+  buildLine?: string;
   level: VerbosityLevel;
   save: (draft: SavedDraft) => Promise<void>;
   progress: (message: string) => void;
@@ -209,6 +211,7 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
           signal,
           false,
           progress,
+          input.buildLine,
         )
       : await createGitHubIssue(
           attempt,
@@ -216,6 +219,7 @@ export async function fileIssue(input: FileIssueInput): Promise<SavedDraft> {
           saved.draft,
           publicationUrl(saved.publication!),
           signal,
+          input.buildLine,
         );
     await checkpoint({ issue, attempt: undefined });
   } catch (error) {

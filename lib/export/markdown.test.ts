@@ -19,6 +19,7 @@ import { makeDefaultSettings } from '@/lib/session/settings';
 import { scoreEvent } from '@/lib/session/events';
 import { formatClock, renderManifest, renderReport } from './markdown';
 import type { RenderInput } from './markdown';
+import type { AppBuildResult } from '@/lib/capture/app-build';
 
 const SESSION_ID = 'sess_test';
 const SHOT_ASSET = 'asset_shot_1';
@@ -482,5 +483,97 @@ describe('renderManifest', () => {
     });
     expect(md).toContain('video/001-0006.webm');
     expect(md).toContain('Video segment (video/webm)');
+  });
+});
+
+describe('renderReport app build', () => {
+  const header = { source: 'header', name: 'x-commit-sha' } as const;
+  const result = (
+    outcome: AppBuildResult['outcome'],
+    values: [string, number][],
+    origin = 'https://app.example.com',
+    signal: AppBuildResult['signal'] = header,
+  ): AppBuildResult => ({
+    origin,
+    signal,
+    outcome,
+    values: values.map(([value, t]) => ({ value, t, url: `${origin}/x` })),
+  });
+  const render = (appBuild?: AppBuildResult[]) =>
+    renderReport({ ...buildSession(), ...(appBuild ? { appBuild } : {}) });
+
+  it('renders no line unless a caller passes appBuild', () => {
+    expect(render()).not.toContain('App build');
+  });
+
+  it('renders a single value with its source', () => {
+    const md = render([result('single', [['a1b2c3d', 0]])]);
+    expect(md).toContain('- **App build:** `a1b2c3d` (`x-commit-sha` response header)');
+    const meta = render([
+      result('single', [['1.4.2', 0]], undefined, { source: 'meta', name: 'version' }),
+    ]);
+    expect(meta).toContain('- **App build:** `1.4.2` (`version` meta tag)');
+  });
+
+  it('renders a change as first seen at, not deployed at', () => {
+    const md = render([result('changed', [['aaa', 500], ['bbb', 2250]])]);
+    expect(md).toContain('changed during the recording');
+    expect(md).toContain('`aaa` first seen at 00:00, `bbb` first seen at 00:02');
+    expect(md).not.toMatch(/deployed/i);
+  });
+
+  it('puts a timeline line at each first-seen time, in order', () => {
+    const md = render([result('changed', [['aaa', 500], ['bbb', 2250]])]);
+    const at = (s: string) => md.indexOf(s);
+    const first = at('[00:00] App build `aaa` first seen');
+    const second = at('[00:02] App build `bbb` first seen');
+    expect(first).toBeGreaterThan(-1);
+    expect(second).toBeGreaterThan(first);
+    // 2250ms falls after the click at 2000 and before the input at 2500.
+    expect(at('CLICK "Submit order"')).toBeLessThan(second);
+    expect(second).toBeLessThan(at('INPUT "SAVE10"'));
+  });
+
+  it('describes several builds as serving the app, with no timeline line', () => {
+    const md = render([result('multiple', [['aaa', 100], ['bbb', 200]])]);
+    expect(md).toContain('several builds serving the app: `aaa`, `bbb`');
+    expect(md).not.toMatch(/first seen/);
+  });
+
+  it('says "not detected" without listing names tried', () => {
+    const md = render([]);
+    expect(md).toContain('- **App build:** not detected');
+    expect(md).not.toContain('x-commit-sha');
+  });
+
+  it('adds one sub-line per origin', () => {
+    const md = render([
+      result('single', [['a', 0]]),
+      result('single', [['b', 0]], 'https://other.example.com'),
+    ]);
+    expect(md).toContain('- **App build:**\n  - `https://app.example.com`: `a`');
+    expect(md).toContain('  - `https://other.example.com`: `b`');
+  });
+
+  it('neutralizes page-supplied values', () => {
+    const md = render([result('single', [['x`\n@evil\u0007 # h', 0]])]);
+    const line = md.split('\n').find((l) => l.startsWith('- **App build:**'))!;
+    expect(line).toBe('- **App build:** `x @evil # h` (`x-commit-sha` response header)');
+  });
+
+  it('renders raw app-build events as nothing', () => {
+    const input = buildSession();
+    const events = [
+      ...input.events,
+      ev({
+        t: 4000,
+        tabId: 1,
+        type: 'app-build',
+        payload: { source: 'meta', name: 'version', value: '9.9.9', url: 'https://app.example.com/' },
+      }),
+    ];
+    const md = renderReport({ ...input, events });
+    expect(md).not.toContain('9.9.9');
+    expect(md).not.toContain('App build');
   });
 });

@@ -9,6 +9,7 @@
  */
 import { marked } from 'marked';
 import { renderReport } from './markdown';
+import type { AppBuildResult } from '@/lib/capture/app-build';
 import type { AssetMeta, Session, SessionEvent, VerbosityLevel } from '@/lib/session/types';
 
 export interface ReportHtmlInput {
@@ -16,6 +17,8 @@ export interface ReportHtmlInput {
   events: SessionEvent[];
   assets: AssetMeta[];
   level: VerbosityLevel;
+  /** Detected from the untrimmed events by the caller, so every level agrees. */
+  appBuild?: AppBuildResult[];
   /** Data URL for an image asset id, or undefined to omit the image. */
   imageUrl: (assetId: string) => string | undefined;
   /**
@@ -57,6 +60,7 @@ export function buildReportHtml(input: ReportHtmlInput): string {
     assets: input.assets,
     level: input.level,
     assetPath: (id) => input.imageUrl(id),
+    ...(input.appBuild ? { appBuild: input.appBuild } : {}),
   });
   return buildMarkdownHtml(input.session.name, md, input.sanitize);
 }

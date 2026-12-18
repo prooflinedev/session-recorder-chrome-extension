@@ -13,6 +13,12 @@
 import { getSession, getEvents, getAssets } from '@/lib/storage';
 import { formatClock } from '@/lib/export/markdown';
 import {
+  appBuildChanges,
+  appBuildLines,
+  detectAppBuild,
+  type AppBuildResult,
+} from '@/lib/capture/app-build';
+import {
   applyLevel,
   collapseRepeatedRequests,
   dropStaticAssets,
@@ -52,6 +58,8 @@ let loaded: {
   events: SessionEvent[];
   assetsMeta: AssetMeta[];
   mediaUrls: Map<string, string>;
+  /** Detected from the untrimmed events, so every level shows the same build. */
+  appBuild: AppBuildResult[];
 } | null = null;
 
 const LEVELS: { id: VerbosityLevel; label: string }[] = [
@@ -125,7 +133,7 @@ async function load(): Promise<void> {
     }
   }
   const assetsMeta: AssetMeta[] = assets.map(({ blob: _b, ...m }) => m);
-  loaded = { session, events, assetsMeta, mediaUrls };
+  loaded = { session, events, assetsMeta, mediaUrls, appBuild: detectAppBuild(session, events) };
   renderLevels();
   render();
 }
@@ -152,7 +160,7 @@ function renderLevels(): void {
 
 function render(): void {
   if (!loaded || !loaded.session) return;
-  const { session, events, assetsMeta, mediaUrls } = loaded;
+  const { session, events, assetsMeta, mediaUrls, appBuild } = loaded;
   const ctx: TrimContext = {
     assetsById: new Map(assetsMeta.map((m) => [m.id, m])),
     settings: session.settings,
@@ -183,13 +191,35 @@ function render(): void {
   meta.appendChild(el('span', 'dot', '·'));
   meta.appendChild(el('span', undefined, new Date(session.startedAt).toLocaleString()));
   h.appendChild(meta);
+  // Plain text (textContent only): no code spans on the page.
+  const fmt = { clock: formatClock, code: (t: string) => t };
+  const buildLines = appBuildLines(appBuild, fmt);
+  const buildEl = el('div', 'r-headmeta');
+  buildEl.appendChild(
+    el('span', undefined, `App build: ${buildLines.length === 1 ? buildLines[0] : ''}`.trim()),
+  );
+  if (buildLines.length > 1)
+    for (const l of buildLines) buildEl.appendChild(el('div', undefined, l));
+  h.appendChild(buildEl);
   root.appendChild(h);
 
   // Timeline (group consecutive net-requests into <details>)
   const tl = el('div', 'r-tl');
+  // Build changes come from detection, not events, so they survive trimming.
+  const changes = appBuildChanges(appBuild, fmt);
+  let nextChange = 0;
+  const flushChanges = (upTo: number) => {
+    while (nextChange < changes.length && changes[nextChange]!.t <= upTo) {
+      const c = changes[nextChange++]!;
+      const row = el('div', 'r-row r-muted');
+      row.append(el('span', 'r-time', formatClock(c.t)), tag('build'), el('span', 'r-txt', c.text));
+      tl.appendChild(row);
+    }
+  };
   let i = 0;
   while (i < trimmed.length) {
     const e = trimmed[i]!;
+    flushChanges(e.t);
     if (e.type === 'net-request') {
       let j = i;
       const run: SessionEvent[] = [];
@@ -218,6 +248,7 @@ function render(): void {
       i += 1;
     }
   }
+  flushChanges(Infinity);
   root.appendChild(tl);
 
   reportEl.replaceChildren(root);
@@ -333,6 +364,10 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
       b.append(clockOf(e), tag('file'), el('span', 'r-signal__text', e.payload.fileName));
       return b;
     }
+    case 'app-build':
+      // Detection input only; it renders nothing.
+      row.hidden = true;
+      return row;
     default:
       row.className = 'r-row r-muted';
       row.append(clockOf(e), el('span', 'r-txt', descOf(e)));

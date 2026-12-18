@@ -32,6 +32,7 @@ recording:
 - Screenshots of the recorded tab
 - Microphone audio, when you start voice narration
 - Files you upload to the app or attach yourself
+- Build identifiers the app publishes, such as an `x-commit-sha` response header or an `app-version` meta tag
 
 All of this is written to local browser storage. You can export a local ZIP or
 explicitly publish the selected report to Proofline or your Cloudflare Pages project.
