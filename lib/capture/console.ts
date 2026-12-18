@@ -7,7 +7,7 @@
  *  - `Runtime.exceptionThrown`  -> `error` event `{origin:'exception'}`.
  *  - `Log.entryAdded`           -> `error` (level 'error') or `console` event.
  *
- * Consecutive identical `console` events (same level+text) within 1s are
+ * Consecutive identical `console` events (same tab, source, level and text) within 1s are
  * coalesced into a single pending event whose `payload.repeat` is bumped, rather
  * than emitting a duplicate. The pending event flushes when a different message
  * arrives or after 1000ms of quiet.
@@ -204,7 +204,8 @@ export class ConsoleCapturer {
 
   /** Buffer a console event, coalescing consecutive duplicates. */
   private pushConsole(tabId: number, payload: ConsolePayload): void {
-    const key = `${payload.level}\u0000${payload.text}`;
+    // Equal text from another tab or call site is separate evidence, not a repeat.
+    const key = JSON.stringify([tabId, payload.source, payload.level, payload.text]);
 
     if (this.pending && this.pending.key === key) {
       // Duplicate within the quiet window: bump repeat, extend the window.

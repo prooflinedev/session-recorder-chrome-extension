@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Console evidence identity</title>
+  <h1>Console evidence identity</h1>
+  <p>Orders and Profile deliberately log the same warning from different files.</p>
+  <button id="both">Warn from Orders and Profile</button>
+  <button id="repeat">Warn twice from Orders</button>
+  <script src="console-orders.js"></script>
+  <script src="console-profile.js"></script>
+  <script>
+    document.querySelector('#both').onclick = () => {
+      window.ordersWarning();
+      window.profileWarning();
+    };
+    document.querySelector('#repeat').onclick = () => {
+      window.ordersWarning();
+      window.ordersWarning();
+    };
+  </script>
+</html>
