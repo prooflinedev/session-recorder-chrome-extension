@@ -9,7 +9,7 @@
  * unavailable — but interaction capture and the whole export pipeline still work,
  * which is exactly what we assert.
  */
-import { unzipSync } from 'fflate';
+import { unzipSync, zipSync, strToU8 } from 'fflate';
 import { test, expect, extUrl, dispatch, tabIdForUrl } from './support';
 
 type StartRes = { ok: boolean; session?: { id: string; name: string }; error?: string };
@@ -161,6 +161,16 @@ test('records interactions and exports a readable, valid zip', async ({
   const jsonKey = Object.keys(files).find((k) => k.endsWith('/session.json'));
   expect(jsonKey).toBeTruthy();
   JSON.parse(new TextDecoder().decode(files[jsonKey!]));
+
+  // Round-trip the actual export from the recorded session.
+  const imported = await context.newPage();
+  await imported.goto(extUrl(extensionId, 'report.html?import=zip'));
+  await imported.getByLabel('Choose report ZIP').setInputFiles({
+    name: dl.name,
+    mimeType: 'application/zip',
+    buffer: Buffer.from(dl.bytes),
+  });
+  await expect(imported.locator('.r-tl').getByText('BUG HERE', { exact: true })).toBeVisible();
 });
 
 test('keeps a value the page clears on Enter, as TodoMVC does', async ({
@@ -294,4 +304,119 @@ test('never records secrets typed into key, code, PIN and phrase fields', async 
     expect(ev.payload?.value).toBe('«redacted»');
   }
   expect(JSON.stringify(events)).not.toContain('leak-');
+});
+
+test('opens exported evidence offline in a fresh profile', async ({ context, extensionId }) => {
+  const imagePath = 'screenshots/001-0001.jpg';
+  const image = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR6kAAAAASUVORK5CYII=',
+    'base64',
+  );
+  const manifest = strToU8(JSON.stringify({
+    session: { name: 'Shipping quote failure', startedAt: 0, endedAt: 2000, tabs: [] },
+    events: [
+      { type: 'note', t: 100, payload: { text: 'Expected a shipping estimate' } },
+      { type: 'net-request', t: 700, payload: { method: 'GET', url: 'https://example.test/shipping-quote', status: 503 } },
+      { type: 'annotation', t: 1000, payload: { shapes: [{ text: 'Shipping button' }], screenshotAssetId: imagePath } },
+    ],
+  }));
+  const archiveWithoutImage = zipSync({ 'shipping-quote/session.json': manifest });
+  const archive = zipSync({
+    'shipping-quote/session.json': manifest,
+    [`shipping-quote/${imagePath}`]: image,
+  });
+
+  const externalRequests: string[] = [];
+  await context.route(/^https?:/, async (route) => {
+    externalRequests.push(route.request().url());
+    await route.abort();
+  });
+  const panel = await context.newPage();
+  await panel.goto(extUrl(extensionId, 'sidepanel.html'));
+  await expect(panel.getByText('No recordings yet.')).toBeVisible();
+  const opened = context.waitForEvent('page');
+  await panel.getByRole('button', { name: 'Open report ZIP' }).click();
+  const report = await opened;
+  const picker = report.getByLabel('Choose report ZIP');
+  const selectZip = (buffer: Buffer) => picker.setInputFiles({
+    name: 'report.zip',
+    mimeType: 'application/zip',
+    buffer,
+  });
+
+  await selectZip(Buffer.from('invalid ZIP'));
+  await expect(report.getByRole('status')).toContainText('ZIP');
+  await selectZip(Buffer.from(archive));
+  await expect(report.getByRole('heading', { name: 'Shipping quote failure' })).toBeVisible();
+  await expect(report.locator('.r-tl').getByText('Expected a shipping estimate')).toBeVisible();
+  await expect(report.getByText('GET /shipping-quote')).toBeVisible();
+  await expect(report.getByText('503', { exact: true })).toBeVisible();
+  await expect.poll(() => report.getByRole('img', { name: 'annotation' })
+    .evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  await expect(report.getByRole('button', { name: 'Download .zip' })).toBeHidden();
+  await expect(report.getByRole('button', { name: 'Share & create issue' })).toBeHidden();
+  await expect(report.locator('.r-level')).toHaveCount(0);
+
+  await selectZip(Buffer.from(archiveWithoutImage));
+  await expect(report.getByRole('img', { name: 'annotation' })).toHaveCount(0);
+  await expect(report.getByText('Annotation', { exact: false }).first()).toBeVisible();
+  await panel.reload();
+  await expect(panel.getByText('No recordings yet.')).toBeVisible();
+  expect(externalRequests).toEqual([]);
+});
+
+test('paginates imported requests, including requests in collapsed groups', async ({ context, extensionId }) => {
+  const manifest = strToU8(JSON.stringify({
+    session: { name: 'Long report', startedAt: 0, endedAt: 5000, tabs: [] },
+    events: Array.from({ length: 252 }, (_, index) => ({
+      type: 'net-request',
+      t: index,
+      payload: { method: 'GET', url: 'https://example.test/quote/' + index },
+    })),
+  }));
+  const report = await context.newPage();
+  await report.setViewportSize({ width: 320, height: 700 });
+  await report.goto(extUrl(extensionId, 'report.html?import=zip'));
+  await report.getByLabel('Choose report ZIP').setInputFiles({
+    name: 'long-report.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from(zipSync({ 'long-report/session.json': manifest })),
+  });
+
+  await expect(report.locator('.r-netgroup__list .r-net')).toHaveCount(250);
+  const picker = report.getByLabel('Choose report ZIP');
+  await expect(picker).toBeInViewport({ ratio: 1 });
+  expect(await report.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  const next = report.getByRole('button', { name: 'Next page' });
+  const previous = report.getByRole('button', { name: 'Previous page' });
+  await expect(previous).toBeDisabled();
+  await next.click();
+  await expect(report.getByText('GET /quote/250', { exact: true })).toBeVisible();
+  await expect(report.getByText('GET /quote/251', { exact: true })).toBeVisible();
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(report.locator('.r-netgroup__list .r-net')).toHaveCount(250);
+});
+
+test('starts each imported timeline page at the top', async ({ context, extensionId }) => {
+  const manifest = strToU8(JSON.stringify({
+    session: { name: 'Long notes', startedAt: 0, endedAt: 5000, tabs: [] },
+    events: Array.from({ length: 500 }, (_, index) => ({
+      type: 'note', t: index, payload: { text: 'Note ' + index },
+    })),
+  }));
+  const report = await context.newPage();
+  await report.goto(extUrl(extensionId, 'report.html?import=zip'));
+  await report.getByLabel('Choose report ZIP').setInputFiles({
+    name: 'notes.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from(zipSync({ 'notes/session.json': manifest })),
+  });
+  const next = report.getByRole('button', { name: 'Next page' });
+  await expect(next).toBeEnabled();
+
+  await report.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect.poll(() => report.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  await next.click();
+  await expect(report.getByText('Note 250', { exact: true })).toBeInViewport();
 });

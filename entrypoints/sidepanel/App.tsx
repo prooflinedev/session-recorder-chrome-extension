@@ -55,6 +55,13 @@ export function App(): React.JSX.Element {
         ) : (
           <div className="view view--idle">
             <RecordButton />
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('report.html?import=zip') })}
+            >
+              Open report ZIP
+            </button>
             <SessionList onOpen={openReport} />
             <IdleFooter />
           </div>

@@ -14,11 +14,16 @@
       </div>
       <div class="bar__meta" id="bar-meta"></div>
       <div class="bar__levels" id="bar-levels"></div>
+      <label id="import-control" hidden>
+        Choose report ZIP
+        <input type="file" id="report-zip" accept=".zip,application/zip" />
+      </label>
       <button type="button" class="btn btn--primary" id="download">
         Download .zip
       </button>
       <button type="button" class="btn" id="share">Share & create issue</button>
     </header>
+    <p class="loading" id="import-status" role="status" hidden></p>
     <main class="doc" id="report">
       <p class="loading">Loading report…</p>
     </main>

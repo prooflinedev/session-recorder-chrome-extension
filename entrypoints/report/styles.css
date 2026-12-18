@@ -66,6 +66,16 @@ body {
   backdrop-filter: saturate(1.4) blur(10px);
 }
 
+.bar--import,
+.bar--import .r-levels {
+  flex-wrap: wrap;
+}
+
+.bar--import > *,
+.bar--import input[type='file'] {
+  max-width: 100%;
+}
+
 .bar__brand {
   display: flex;
   align-items: center;
