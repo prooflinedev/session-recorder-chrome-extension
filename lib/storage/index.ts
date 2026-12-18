@@ -147,6 +147,9 @@ export async function getEvents(sessionId: string): Promise<SessionEvent[]> {
 export async function putAsset(a: Asset): Promise<void> {
   await (await db()).put('assets', a);
 }
+export async function deleteAsset(id: string): Promise<void> {
+  await (await db()).delete('assets', id);
+}
 
 export async function getAsset(id: string): Promise<Asset | undefined> {
   return (await db()).get('assets', id);
