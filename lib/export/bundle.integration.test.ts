@@ -35,7 +35,7 @@ function richSession() {
   // static assets that should be dropped at higher levels
   b.net('GET', 'https://cdn.example.com/logo.png', { status: 200, mime: 'image/png' });
   b.net('GET', 'https://cdn.example.com/app.css', { status: 200, mime: 'text/css' });
-  b.scroll().click('Checkout').screenshot('interaction').file('invoice.pdf', 24000);
+  b.scroll().hover('Proceed to Checkout').click('Checkout').screenshot('interaction').file('invoice.pdf', 24000);
   return b.build();
 }
 
@@ -106,8 +106,17 @@ describe('export pipeline (integration)', () => {
       const files = await buildBundle({ session, events, assets, level });
       const report = files.find((f) => f.path === 'report.md');
       const sessionJson = files.find((f) => f.path === 'session.json');
+      const playwright = files.find((f) => f.path === 'reproduce.spec.ts');
+      const harFile = files.find((f) => f.path === 'network.har');
       expect(report?.text, `report.md exists at ${level}`).toBeTruthy();
       expect(sessionJson?.text, `session.json exists at ${level}`).toBeTruthy();
+      expect(playwright?.text, `reproduce.spec.ts exists at ${level}`).toBeTruthy();
+      expect(harFile?.text, `network.har exists at ${level}`).toBeTruthy();
+      expect(playwright!.text).toContain("import { test, expect } from '@playwright/test';");
+      expect(playwright!.text).toContain('page.routeFromHAR("network.har"');
+      if (level === 'L0') {
+        expect(playwright!.text).toContain('.hover();');
+      }
 
       const md = report!.text!;
       reportSizes[level] = md.length;
@@ -117,6 +126,7 @@ describe('export pipeline (integration)', () => {
       expect(md, `${level} keeps note`).toContain('does not update');
       expect(md, `${level} keeps transcript`).toContain('that is the bug');
       expect(md, `${level} keeps the error`).toContain('TypeError');
+      expect(md, `${level} references playwright test`).toContain('- **Reproduction test:** `reproduce.spec.ts`');
       // session.json must be valid JSON.
       JSON.parse(sessionJson!.text!);
 
@@ -125,6 +135,8 @@ describe('export pipeline (integration)', () => {
       const unzipped = unzipSync(bytes);
       const keys = Object.keys(unzipped);
       expect(keys.some((k) => k === `session-${level}/report.md`), `${level} zip has report.md`).toBe(true);
+      expect(keys.some((k) => k === `session-${level}/reproduce.spec.ts`), `${level} zip has reproduce.spec.ts`).toBe(true);
+      expect(keys.some((k) => k === `session-${level}/network.har`), `${level} zip has network.har`).toBe(true);
     }
 
     // Verbosity should reduce size monotonically (L0 >= L1 >= L2 >= L3).
@@ -138,6 +150,21 @@ describe('export pipeline (integration)', () => {
     const estimates = estimateForLevels(events, meta, session);
     expect(estimates.length).toBe(4);
     expect(estimates[0]!.tokens).toBeGreaterThanOrEqual(estimates[3]!.tokens);
+  });
+
+  it('omits network.har and HAR routing in reproduce.spec.ts when session has no network traffic', async () => {
+    const { session, events, assets } = new SessionBuilder({ name: 'Offline UI session' })
+      .nav('https://app.example.com', 'App')
+      .click('Increment')
+      .build();
+
+    const files = await buildBundle({ session, events, assets, level: 'L1' });
+    const harFile = files.find((f) => f.path === 'network.har');
+    const playwright = files.find((f) => f.path === 'reproduce.spec.ts');
+
+    expect(harFile).toBeUndefined();
+    expect(playwright?.text).toBeTruthy();
+    expect(playwright!.text).not.toContain('routeFromHAR');
   });
 });
 

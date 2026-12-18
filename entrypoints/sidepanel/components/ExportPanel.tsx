@@ -8,7 +8,7 @@
  * can be re-exported at any level after the fact.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   getAssets,
   getAssetsMeta,
@@ -16,6 +16,7 @@ import {
   getSession,
 } from '@/lib/storage';
 import { buildBundle, estimateForLevels } from '@/lib/export/bundle';
+import { buildPlaywrightScript } from '@/lib/export/playwright';
 import { zipFiles } from '@/lib/export/zip';
 import DOMPurify from 'dompurify';
 import { applyLevel } from '@/lib/export/trimmer';
@@ -60,6 +61,69 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
   const [phase, setPhase] = useState('');
   const [buildError, setBuildError] = useState<string | undefined>();
   const [includeHtml, setIncludeHtml] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const [copying, setCopying] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const opTokenRef = useRef(0);
+
+  useEffect(() => {
+    opTokenRef.current++;
+    if (copyTimerRef.current !== undefined) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = undefined;
+    }
+    setCopyStatus('idle');
+    setCopying(false);
+
+    return () => {
+      opTokenRef.current++;
+      if (copyTimerRef.current !== undefined) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = undefined;
+      }
+    };
+  }, [sessionId]);
+
+  const scheduleReset = () => {
+    if (copyTimerRef.current !== undefined) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      setCopyStatus('idle');
+    }, 2000);
+  };
+
+  const onCopyPlaywright = async () => {
+    if (copying || !sessionId) return;
+    const currentOp = ++opTokenRef.current;
+    setCopying(true);
+    const targetSessionId = sessionId;
+    try {
+      const session = await getSession(targetSessionId);
+      if (currentOp !== opTokenRef.current) return;
+      if (!session) {
+        setCopyStatus('error');
+        scheduleReset();
+        return;
+      }
+      const events = await getEvents(targetSessionId);
+      if (currentOp !== opTokenRef.current) return;
+      const script = buildPlaywrightScript(session, events, { useHar: false });
+      await navigator.clipboard.writeText(script);
+      if (currentOp !== opTokenRef.current) return;
+      setCopyStatus('copied');
+      scheduleReset();
+    } catch (err) {
+      if (currentOp !== opTokenRef.current) return;
+      console.error('Failed to copy Playwright script', err);
+      setCopyStatus('error');
+      scheduleReset();
+    } finally {
+      if (currentOp === opTokenRef.current) {
+        setCopying(false);
+      }
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -247,6 +311,19 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
         </div>
       )}
       {buildError && <p className="export__error">{buildError}</p>}
+      <button
+        type="button"
+        className="btn export__copy-test"
+        onClick={() => void onCopyPlaywright()}
+        disabled={copying || !sessionId}
+      >
+        {copyStatus === 'copied'
+          ? 'Copied Playwright test!'
+          : copyStatus === 'error'
+          ? 'Copy failed'
+          : 'Copy Playwright test'}
+      </button>
+
       <button type="button" className="btn export__share" onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL(`/share.html?session=${encodeURIComponent(sessionId)}&level=${level}`) })}>
         Share report & create issue
       </button>

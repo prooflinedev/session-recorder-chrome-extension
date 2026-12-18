@@ -223,6 +223,16 @@ export class SessionBuilder {
     return this;
   }
 
+  key(key: string, modifiers: string[] = [], descriptor?: ElementDescriptor): this {
+    this.push('key', { key, modifiers, descriptor });
+    return this;
+  }
+
+  hover(text: string, dwellMs = 500): this {
+    this.push('hover', { descriptor: descriptorFor(text), dwellMs });
+    return this;
+  }
+
   scroll(): this {
     const from = { x: 0, y: (this.seq % 5) * 200 };
     const payload: ScrollPayload = {
@@ -248,12 +258,17 @@ export class SessionBuilder {
   // Deep capture
   // --------------------------------------------------------------------------
 
+  spaRoute(url: string, method: 'pushState' | 'replaceState' | 'popstate' = 'pushState'): this {
+    this.push('spa-route', { url, method });
+    return this;
+  }
+
   net(
     method: string,
     url: string,
-    opts?: { status?: number; reqBody?: string; resBody?: string; mime?: string },
+    opts?: { status?: number; reqBody?: string; resBody?: string; mime?: string; failed?: boolean; failureReason?: string },
   ): this {
-    const status = opts?.status ?? 200;
+    const status = opts?.status ?? (opts?.failed ? 0 : 200);
     const mime = opts?.mime ?? 'application/json';
     const resourceType = resourceTypeFor(url, mime);
     const payload: NetRequestPayload = {
@@ -262,7 +277,9 @@ export class SessionBuilder {
       url,
       resourceType,
       status,
-      statusText: status >= 400 ? 'Error' : 'OK',
+      statusText: status >= 400 ? 'Error' : opts?.failed ? 'Failed' : 'OK',
+      failed: opts?.failed,
+      failureReason: opts?.failureReason,
       requestHeaders: [
         { name: 'accept', value: 'application/json' },
         { name: 'content-type', value: 'application/json' },
