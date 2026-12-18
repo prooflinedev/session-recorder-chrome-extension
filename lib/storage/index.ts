@@ -88,6 +88,24 @@ export async function renameSessionIfUnchanged(id: string, previousName: string,
   return renamed;
 }
 
+/**
+ * Save the ended form of a session that is still stored as live, together with
+ * new events, in one transaction: both or neither. Writes nothing, and returns
+ * false, if the session was deleted or ended meanwhile.
+ */
+export async function endLiveSession(ended: Session, events: SessionEvent[]): Promise<boolean> {
+  const tx = (await db()).transaction(['sessions', 'events'], 'readwrite');
+  const stored = await tx.objectStore('sessions').get(ended.id);
+  if (!stored || (stored.status !== 'recording' && stored.status !== 'paused')) {
+    await tx.done;
+    return false;
+  }
+  for (const e of events) await tx.objectStore('events').put(e);
+  await tx.objectStore('sessions').put(ended);
+  await tx.done;
+  return true;
+}
+
 /** All sessions, newest first (by `startedAt` descending). */
 export async function listSessions(): Promise<Session[]> {
   const all = await (await db()).getAll('sessions');

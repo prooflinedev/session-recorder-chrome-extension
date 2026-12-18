@@ -151,7 +151,7 @@ on tabs.onRemoved:
 - dedup with an average-hash (8×8 grayscale) of each capture. If the hamming distance to the previous shot on that tab is ≤ the threshold, do not store it; increment a repeat counter on the prior screenshot event instead.
 
 ### 2.7 Service worker resilience
-- rehydration: when the SW starts, check storage for a session in the `recording` state. If you find one, restore the in-memory state, re-attach the debugger to surviving tabs, re-inject content scripts, and emit a `note` event ("recorder restarted, gap of N seconds possible").
+- rehydration: when the SW starts, check storage for a session in the `recording` state. If you find one, restore the in-memory state, re-attach the debugger to surviving tabs, re-inject content scripts, and emit a `note` event ("recorder restarted, gap of N seconds possible"). If none of its tabs survived (tab ids do not survive a browser restart or crash), do not revive it: save it as stopped at its last event with a warning note, without re-attaching, transcribing or opening the report.
 - keep-alive: rely on active debugger sessions plus a low-frequency `chrome.alarms` heartbeat that also flushes the event buffer
 
 Exit criteria: record a session against a real SaaS app. API request and response bodies appear in the stored events with auth headers redacted. Console errors are captured. An OAuth-style popup gets adopted and captured. Killing the SW from `chrome://serviceworker-internals` mid-session recovers without data loss beyond the buffer window.
