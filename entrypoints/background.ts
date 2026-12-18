@@ -25,6 +25,7 @@ import {
   broadcast,
   onMessage,
   OFFSCREEN_MARKER,
+  requestFromTab,
   sendToTab,
   type AppState,
   type RequestMessage,
@@ -66,7 +67,8 @@ import {
 import { DebuggerManager } from '@/lib/capture/debugger';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
-import { ScreenshotScheduler } from '@/lib/capture/screenshots';
+import { blobToBase64, ScreenshotScheduler } from '@/lib/capture/screenshots';
+import { maskJpeg } from '@/lib/capture/screenshot-mask';
 import { MultiTabTracker } from '@/lib/capture/multitab';
 import { newId } from '@/lib/util/ids';
 import { transcribe } from '@/lib/transcription';
@@ -239,6 +241,8 @@ class Orchestrator {
       getSettings: () => this.activeSettings(),
       emit: (raw) => this.recordEvent(raw),
       storeScreenshot: this.storeScreenshot,
+      getMaskRegions: (tabId) =>
+        requestFromTab(tabId, { kind: 'content/maskRegions' }),
     });
 
     this.multitab = new MultiTabTracker({
@@ -1501,19 +1505,36 @@ class Orchestrator {
     return this.annotating;
   }
 
-  /** Grab the current tab view as a JPEG data URL (debugger, else tabs API). */
+  /**
+   * Grab the current tab view as a JPEG data URL (debugger, else tabs API),
+   * with sensitive fields and `[data-sr-redact]` regions blurred while
+   * redaction is enabled.
+   */
   private async captureTabImage(tabId: number): Promise<string | undefined> {
+    const masks = this.activeSettings().redactionEnabled
+      ? await requestFromTab(tabId, { kind: 'content/maskRegions' })
+      : null;
+    let image: string | undefined;
     if (this.dbg.isAttached(tabId)) {
       const { data } = await this.dbg.captureScreenshot(tabId, 90);
-      return `data:image/jpeg;base64,${data}`;
+      image = `data:image/jpeg;base64,${data}`;
+    } else {
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        image = await chrome.tabs.captureVisibleTab(tab.windowId, {
+          format: 'jpeg',
+          quality: 90,
+        });
+      } catch {
+        return undefined;
+      }
     }
+    if (!masks || masks.rects.length === 0) return image;
     try {
-      const tab = await chrome.tabs.get(tabId);
-      return await chrome.tabs.captureVisibleTab(tab.windowId, {
-        format: 'jpeg',
-        quality: 90,
-      });
+      const masked = await maskJpeg(await dataUrlToBlob(image), masks, 0.9);
+      return `data:image/jpeg;base64,${await blobToBase64(masked)}`;
     } catch {
+      // Never hand back an image whose masking failed part-way.
       return undefined;
     }
   }

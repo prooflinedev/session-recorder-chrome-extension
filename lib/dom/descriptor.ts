@@ -88,11 +88,12 @@ export function visibleText(el: Element, cap: number = DEFAULT_TEXT_CAP): string
   // Form controls / images carry no text content but still show something.
   const tag = el.tagName.toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-    // Never surface the value of a sensitive field as "text" — that would leak
-    // a password/token into the descriptor even though the captured value is
-    // redacted elsewhere. Fall through to placeholder / aria-label / name.
+    // Never surface the value of a private field as "text" — that would leak
+    // a password, token, email or username into the descriptor even though the
+    // captured value is redacted elsewhere. Fall through to placeholder /
+    // aria-label / name.
     const val =
-      !isSensitiveInput(el) && typeof html.value === 'string' ? html.value : '';
+      !isPrivateInput(el) && typeof html.value === 'string' ? html.value : '';
     if (val) return capText(val, cap);
     const ph = typeof html.placeholder === 'string' ? html.placeholder : '';
     if (ph) return capText(ph, cap);
@@ -144,6 +145,68 @@ export function isSensitiveInput(el: Element): boolean {
     if (value && isSensitiveHint(value)) return true;
   }
   return labelTexts(el).some(isSensitiveHint);
+}
+
+// ----------------------------------------------------------------------------
+// isPersonalInput / isPrivateInput
+// ----------------------------------------------------------------------------
+
+/** Input types that always carry personal contact data. */
+const PERSONAL_TYPES = new Set(['email', 'tel']);
+
+/**
+ * `autocomplete` tokens (WHATWG autofill field names) for personal data:
+ * identity, contact details, postal address and birthday.
+ */
+const PERSONAL_AUTOCOMPLETE_RE =
+  /^(?:username|email|name|honorific-prefix|given-name|additional-name|family-name|honorific-suffix|nickname|tel(?:-.*)?|street-address|address-line[123]|address-level[1-4]|postal-code|country-name|bday(?:-day|-month|-year)?|sex|photo|impp)$/;
+
+/**
+ * Personal-data hints in a field's name, id, placeholder, aria-label or label,
+ * matched against the field's words (camelCase and snake_case split).
+ */
+const PERSONAL_HINT_RE =
+  /\b(?:e ?mail|phone|mobile|telephone|tel|whats ?app|user ?name|login|first ?name|last ?name|full ?name|given ?name|family ?name|middle ?name|surname|address|street|city|zip|zip ?code|post ?code|postal|birth|birthday|date of birth|dob|bday)\b/i;
+
+/**
+ * True when a form field likely holds personal data: `type=email`/`tel`, a
+ * personal `autocomplete` token, or a name/id/placeholder/aria-label/label that
+ * reads like email, phone, username, a person's name, an address or a birthday.
+ *
+ * Kept apart from `isSensitiveInput` (secrets) so each rule stays readable;
+ * callers that decide what to record use `isPrivateInput`, which is both.
+ */
+export function isPersonalInput(el: Element): boolean {
+  const type = (el.getAttribute('type') ?? '').toLowerCase();
+  if (PERSONAL_TYPES.has(type)) return true;
+
+  const autocomplete = (el.getAttribute('autocomplete') ?? '').toLowerCase();
+  // An autocomplete value may carry section/shipping/billing prefixes.
+  if (autocomplete.split(/\s+/).some((t) => PERSONAL_AUTOCOMPLETE_RE.test(t))) {
+    return true;
+  }
+
+  const hints: string[] = [];
+  for (const attr of ['name', 'id', 'placeholder', 'aria-label'] as const) {
+    const value = el.getAttribute(attr);
+    if (value) hints.push(value);
+  }
+  hints.push(...labelTexts(el));
+  return hints.some((h) => {
+    const words = hintWords(h).toLowerCase().trim();
+    // A bare "name" field is a person's name; "project name" or "file name"
+    // is not, so "name" only counts on its own.
+    return PERSONAL_HINT_RE.test(words) || /^(?:your )?name$/.test(words);
+  });
+}
+
+/**
+ * True when a field's value must not be recorded or shown: a secret
+ * (`isSensitiveInput`) or personal data (`isPersonalInput`). Input events,
+ * descriptors, selections and screenshots all use this one rule.
+ */
+export function isPrivateInput(el: Element): boolean {
+  return isSensitiveInput(el) || isPersonalInput(el);
 }
 
 // ----------------------------------------------------------------------------

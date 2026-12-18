@@ -10,9 +10,10 @@
 
 import { defineContentScript } from 'wxt/utils/define-content-script';
 
-import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descriptor';
+import { buildDescriptor, bestSelector, isPrivateInput } from '@/lib/dom/descriptor';
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
-import { onContentMessage, sendMessage } from '@/lib/messaging';
+import { onContentMessage, onContentRequest, sendMessage } from '@/lib/messaging';
+import { collectMaskRegions } from '@/lib/capture/screenshot-mask';
 import type {
   EventPayloadMap,
   EventType,
@@ -20,7 +21,7 @@ import type {
   RawEvent,
 } from '@/lib/session/types';
 
-/** Redaction marker for sensitive input values (mirrors REDACTED in lib/capture/redaction). */
+/** Redaction marker for private input values (mirrors REDACTED in lib/capture/redaction). */
 const REDACTED = '«redacted»';
 
 /** Per-element input debounce window. */
@@ -144,7 +145,8 @@ export default defineContentScript({
 
     function postInput(el: Element): void {
       inputTimers.delete(el);
-      const sensitive = isSensitiveInput(el);
+      // Secrets and personal data (email, username, phone, address...) alike.
+      const sensitive = isPrivateInput(el);
       post('input', {
         descriptor: buildDescriptor(el),
         value: sensitive ? REDACTED : readValue(el),
@@ -319,9 +321,9 @@ export default defineContentScript({
         if (text === lastSelectionText) return;
         const el = selectionElement(sel as Selection);
         if (!el || isAnnotationOverlay(el)) return;
-        // Never capture selections in sensitive fields or opted-out regions.
+        // Never capture selections in private fields or opted-out regions.
         const field = el.closest('input, textarea');
-        if (field && isSensitiveInput(field)) return;
+        if (field && isPrivateInput(field)) return;
         if (el.closest('[data-sr-redact]')) return;
         lastSelectionText = text;
         const capped = text.slice(0, SELECTION_TEXT_CAP);
@@ -422,6 +424,15 @@ export default defineContentScript({
         setSuspended(msg.on, pointing);
       }
     });
+
+    // Screenshot masking: report sensitive fields and [data-sr-redact] regions
+    // on request. Answered in the top frame only, whether or not capture is
+    // active, because the background asks just before it takes a screenshot.
+    if (window === window.top) {
+      onContentRequest((msg) =>
+        msg.kind === 'content/maskRegions' ? collectMaskRegions() : undefined,
+      );
+    }
 
     void (async () => {
       try {

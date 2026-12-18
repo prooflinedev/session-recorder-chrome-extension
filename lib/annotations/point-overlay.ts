@@ -1,4 +1,4 @@
-import { buildDescriptor, isSensitiveInput } from '@/lib/dom/descriptor';
+import { buildDescriptor, isPrivateInput } from '@/lib/dom/descriptor';
 import { POINT_ANNOTATION_HOST_ID } from '@/lib/dom/overlay';
 import { sendMessage } from '@/lib/messaging';
 import type { Point, Rect } from '@/lib/session/types';
@@ -210,7 +210,7 @@ export class PointAnnotationOverlay {
   }
   private descriptor(element: Element) {
     const d = buildDescriptor(element);
-    if (isSensitiveInput(element)) {
+    if (isPrivateInput(element)) {
       delete d.text;
       delete d.name;
     }

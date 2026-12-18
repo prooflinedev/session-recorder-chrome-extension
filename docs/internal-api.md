@@ -20,11 +20,12 @@ Use [`lib/util/ids.ts`](../lib/util/ids.ts) for IDs and [`lib/util/hash.ts`](../
 | [`lib/capture/network.ts`](../lib/capture/network.ts) | Assemble request/response events, bounded bodies and WebSocket frames |
 | [`lib/capture/console.ts`](../lib/capture/console.ts) | Console output and exceptions |
 | [`lib/capture/screenshots.ts`](../lib/capture/screenshots.ts) | Screenshot scheduling and deduplication |
+| [`lib/capture/screenshot-mask.ts`](../lib/capture/screenshot-mask.ts) | Private-field and `[data-sr-redact]` region boxes (content side) and screenshot blurring (background) |
 | [`lib/capture/multitab.ts`](../lib/capture/multitab.ts) | Recorded tabs and navigation |
 | [`lib/capture/redaction.ts`](../lib/capture/redaction.ts) | Header, body and URL masking |
-| [`lib/dom/descriptor.ts`](../lib/dom/descriptor.ts) | Element descriptions and sensitive-input detection |
+| [`lib/dom/descriptor.ts`](../lib/dom/descriptor.ts) | Element descriptions and private-field detection (secrets and personal data) |
 
-Content scripts capture interactions, uploaded files and annotations. They send typed messages to the background, which validates the sender and active recording. Redaction is enabled by default, but screenshots, media, files and arbitrary text are not comprehensively scrubbed. Do not promise that no sensitive information can reach storage.
+Content scripts capture interactions, uploaded files and annotations. They send typed messages to the background, which validates the sender and active recording. Redaction is enabled by default. Private fields are decided in one place, `isPrivateInput` in `lib/dom/descriptor.ts` (`isSensitiveInput` for secrets or `isPersonalInput` for personal data); input values, element text, selections and screenshots all use it. Before a screenshot, the background asks the tab's top-frame content script for the boxes of private fields and `[data-sr-redact]` regions (`requestFromTab` with `content/maskRegions`) and blurs them before hashing or storing the image; no reply means no masking. Screenshots, media, files and arbitrary text are still not comprehensively scrubbed. Do not promise that no sensitive information can reach storage.
 
 ## Annotations and speech
 

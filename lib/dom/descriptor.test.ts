@@ -5,6 +5,8 @@ import {
   bestSelector,
   visibleText,
   isSensitiveInput,
+  isPersonalInput,
+  isPrivateInput,
   nearestHeading,
 } from './descriptor';
 
@@ -207,7 +209,71 @@ describe('buildDescriptor', () => {
   });
 
   it('does surface a non-sensitive input value as text', () => {
-    frag('<input type="text" id="city" value="London" />');
+    frag('<input type="text" id="search" value="London" />');
     expect(visibleText(document.querySelector('input')!)).toBe('London');
+  });
+});
+
+describe('isPersonalInput', () => {
+  const field = (html: string): Element => {
+    document.body.innerHTML = html;
+    return document.querySelector('input')!;
+  };
+
+  it.each([
+    ['<input type="email">'],
+    ['<input type="tel">'],
+    ['<input autocomplete="username">'],
+    ['<input autocomplete="shipping street-address">'],
+    ['<input autocomplete="given-name">'],
+    ['<input autocomplete="bday">'],
+    ['<input autocomplete="tel-national">'],
+    ['<input name="userName">'],
+    ['<input name="first_name">'],
+    ['<input id="lastName">'],
+    ['<input name="name">'],
+    ['<input placeholder="Your phone number">'],
+    ['<input aria-label="Date of birth">'],
+    ['<input name="zip">'],
+    ['<label>Street <input></label>'],
+    ['<label for="e">E-mail</label><input id="e">'],
+    // GitHub's sign-in field.
+    ['<input name="login" id="login_field" autocomplete="username">'],
+  ])('treats %s as personal', (html) => {
+    expect(isPersonalInput(field(html))).toBe(true);
+  });
+
+  it.each([
+    ['<input>'],
+    ['<input type="search" name="q">'],
+    ['<input name="project_name">'],
+    ['<input name="promo">'],
+    ['<input autocomplete="off" name="quantity">'],
+    ['<label>Notes <input></label>'],
+  ])('leaves %s alone', (html) => {
+    expect(isPersonalInput(field(html))).toBe(false);
+  });
+});
+
+describe('isPrivateInput', () => {
+  it('covers secrets and personal data, and nothing else', () => {
+    frag('<input type="password"><input type="email"><input name="city"><input name="q">');
+    const [pw, email, city, q] = Array.from(document.querySelectorAll('input'));
+    expect(isPrivateInput(pw!)).toBe(true);
+    expect(isPrivateInput(email!)).toBe(true);
+    expect(isPrivateInput(city!)).toBe(true);
+    expect(isPrivateInput(q!)).toBe(false);
+  });
+});
+
+describe('visibleText of private fields', () => {
+  it('never uses the typed value of a personal field', () => {
+    frag('<input name="username" placeholder="ada"><input name="q">');
+    const [user, q] = Array.from(document.querySelectorAll('input'));
+    user!.value = 'sfgdfgfg';
+    q!.value = 'shoes';
+    expect(visibleText(user!)).toBe('ada');
+    expect(visibleText(q!)).toBe('shoes');
+    expect(JSON.stringify(buildDescriptor(user!))).not.toContain('sfgdfgfg');
   });
 });

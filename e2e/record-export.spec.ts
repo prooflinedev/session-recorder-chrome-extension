@@ -225,9 +225,16 @@ test('records a value once, before the Tab that leaves the field', async ({
   const sessionId = started.session!.id;
   await page.waitForTimeout(800);
 
+  // A plain field: the demo's username and email fields are now redacted.
+  await page.evaluate(() => {
+    const field = document.createElement('input');
+    field.id = 'f-note';
+    field.name = 'note';
+    document.body.prepend(field);
+  });
   // Tab flushes the pending input, then blurs the field, which fires `change`.
-  await page.fill('#f-user', 'ada');
-  await page.press('#f-user', 'Tab');
+  await page.fill('#f-note', 'ada');
+  await page.press('#f-note', 'Tab');
   await page.waitForTimeout(1000);
 
   await dispatch(background, { kind: 'session/stop' });
@@ -293,5 +300,60 @@ test('never records secrets typed into key, code, PIN and phrase fields', async 
     expect(ev.payload?.redacted).toBe(true);
     expect(ev.payload?.value).toBe('«redacted»');
   }
+  expect(JSON.stringify(events)).not.toContain('leak-');
+});
+
+test('never records personal details typed into email, username and address fields', async ({
+  context,
+  background,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Demo');
+  // The demo's own username and email fields, plus one field per kind of
+  // personal hint, including GitHub's sign-in field.
+  const fields = [
+    '<input id="p-login" name="login" autocomplete="username">',
+    '<input id="p-tel" type="tel">',
+    '<input id="p-first" name="firstName">',
+    '<label>Street address <input id="p-street"></label>',
+    '<input id="p-zip" autocomplete="postal-code">',
+    '<input id="p-dob" aria-label="Date of birth">',
+  ];
+  await page.evaluate((html) => {
+    const form = document.createElement('div');
+    form.innerHTML = html.join('');
+    document.body.appendChild(form);
+  }, fields);
+  const ids = ['f-user', 'f-email', ...fields.map((html) => /id="([^"]+)"/.exec(html)![1]!)];
+
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, {
+    kind: 'session/start',
+    tabId,
+  });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+  await page.waitForTimeout(800);
+
+  for (const id of ids) {
+    await page.fill(`#${id}`, `leak-${id}`);
+    await page.press(`#${id}`, 'Enter');
+  }
+  await page.waitForTimeout(1000);
+
+  await dispatch(background, { kind: 'session/stop' });
+
+  const { events } = await dispatch<EventsRes>(background, {
+    kind: 'events/get',
+    sessionId,
+  });
+  const inputs = events.filter((e) => e.type === 'input');
+  expect(inputs).toHaveLength(ids.length);
+  for (const ev of inputs) {
+    expect(ev.payload?.redacted).toBe(true);
+    expect(ev.payload?.value).toBe('«redacted»');
+  }
+  // Not in values, key-event descriptors or anywhere else.
   expect(JSON.stringify(events)).not.toContain('leak-');
 });
