@@ -20,6 +20,7 @@ import {
 import { isDictatedSpeech } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
+import { buildPlaywrightTest } from '@/lib/export/playwright';
 import { zipFiles } from '@/lib/export/zip';
 import { sessionFolderName } from '@/lib/util/naming';
 import { broadcast, onBroadcast } from '@/lib/messaging';
@@ -41,6 +42,8 @@ const reportEl = document.getElementById('report') as HTMLElement;
 const titleEl = document.getElementById('bar-title') as HTMLElement;
 const metaEl = document.getElementById('bar-meta') as HTMLElement;
 const levelsEl = document.getElementById('bar-levels') as HTMLElement;
+const playwrightBtn = document.getElementById('playwright') as HTMLButtonElement;
+const pwPanelEl = document.getElementById('pw-panel') as HTMLElement;
 const downloadBtn = document.getElementById('download') as HTMLButtonElement;
 
 // Start at Standard — the same default as the side panel's export chooser, so
@@ -521,6 +524,90 @@ function descOf(e: SessionEvent): string {
   if (e.type === 'session-note') return e.payload.text;
   return e.type;
 }
+
+// ---- Playwright test preview, copy & download ------------------------------
+
+function renderPlaywrightPanel(): void {
+  if (!loaded?.session) return;
+  const result = buildPlaywrightTest(loaded.session, loaded.events);
+  const folder = sessionFolderName(loaded.session);
+
+  const card = el('div', 'r-pw');
+  const head = el('div', 'r-pw__head');
+  const titleWrap = el('div', 'r-pw__title-wrap');
+  titleWrap.append(
+    el('strong', 'r-pw__title', 'Playwright test'),
+    el('span', 'r-pw__meta', `${result.stepCount} steps · ${folder}.spec.ts`),
+  );
+
+  const actions = el('div', 'r-pw__actions');
+  const copyBtn = el('button', 'btn', 'Copy') as HTMLButtonElement;
+  copyBtn.type = 'button';
+  copyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(result.code);
+      copyBtn.textContent = 'Copied';
+      setTimeout(() => {
+        copyBtn.textContent = 'Copy';
+      }, 1500);
+    } catch {
+      copyBtn.textContent = 'Copy failed';
+      setTimeout(() => {
+        copyBtn.textContent = 'Copy';
+      }, 2000);
+    }
+  });
+
+  const dlSpecBtn = el('button', 'btn btn--primary', 'Download .spec.ts') as HTMLButtonElement;
+  dlSpecBtn.type = 'button';
+  dlSpecBtn.addEventListener('click', async () => {
+    const url = URL.createObjectURL(
+      new Blob([result.code], { type: 'text/typescript;charset=utf-8' }),
+    );
+    try {
+      await chrome.downloads.download({ url, filename: `${folder}.spec.ts` });
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    }
+  });
+
+  const closeBtn = el('button', 'btn', 'Close') as HTMLButtonElement;
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', () => {
+    pwPanelEl.hidden = true;
+  });
+
+  actions.append(copyBtn, dlSpecBtn, closeBtn);
+  head.append(titleWrap, actions);
+  card.appendChild(head);
+
+  if (result.warnings.length > 0) {
+    const warnBox = el('ul', 'r-pw__warnings');
+    for (const w of result.warnings) {
+      warnBox.appendChild(el('li', undefined, w));
+    }
+    card.appendChild(warnBox);
+  }
+
+  const pre = document.createElement('pre');
+  pre.className = 'r-pw__code';
+  const code = document.createElement('code');
+  code.textContent = result.code;
+  pre.appendChild(code);
+  card.appendChild(pre);
+
+  pwPanelEl.replaceChildren(card);
+}
+
+playwrightBtn.addEventListener('click', () => {
+  if (!loaded?.session) return;
+  if (pwPanelEl.hidden) {
+    renderPlaywrightPanel();
+    pwPanelEl.hidden = false;
+  } else {
+    pwPanelEl.hidden = true;
+  }
+});
 
 // ---- download + live level sync -------------------------------------------
 
