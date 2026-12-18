@@ -2,11 +2,11 @@
  * Pure redaction primitives for captured network traffic.
  *
  * Strips sensitive request/response headers, recursively scrubs values under
- * secret-looking keys in JSON and form-urlencoded bodies, and masks matching
- * URL query-param values. Defaults ALWAYS apply; the per-session master switch
- * (`settings.redactionEnabled`) is handled by the caller — this module is a
- * side-effect-free transform that never touches chrome/DOM/network and never
- * mutates its inputs.
+ * secret-looking keys in JSON, form-urlencoded, and multipart/form-data bodies,
+ * and masks matching URL query-param values. Defaults ALWAYS apply; the
+ * per-session master switch (`settings.redactionEnabled`) is handled by the
+ * caller — this module is a side-effect-free transform that never touches
+ * chrome/DOM/network and never mutates its inputs.
  */
 
 import type { NetHeader, RedactionRules } from '@/lib/session/types';
@@ -192,8 +192,183 @@ function redactForm(
   return redacted ? { text: parts.join('&'), redacted: true } : { text, redacted: false };
 }
 
+function mediaTypeOf(mime: string | undefined): string {
+  return (mime ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? '';
+}
+
+/** Extract the `boundary` parameter from a `multipart/form-data` Content-Type. */
+function extractMultipartBoundary(mime: string | undefined): string | undefined {
+  if (!mime || mediaTypeOf(mime) !== 'multipart/form-data') return undefined;
+  const match = /;[ \t]*boundary=(?:"((?:\\.|[^"\\])*)"|([^;\s]+))/i.exec(mime);
+  if (!match) return undefined;
+  const raw = match[1] !== undefined ? match[1].replace(/\\(.)/g, '$1') : match[2];
+  return raw && raw.length > 0 ? raw : undefined;
+}
+
+/**
+ * Detect a `multipart/form-data` boundary from body text when `mime` omits it.
+ * Requires a leading `--<boundary>` line, a `Content-Disposition: form-data`
+ * header in the first part, and another `--<boundary>` delimiter later in the body.
+ */
+function sniffMultipartBoundary(text: string): string | undefined {
+  const first = /^--([^\r\n]+?)[ \t]*\r?\n/.exec(text);
+  if (!first) return undefined;
+  const boundary = first[1]!;
+  if (boundary.length === 0 || boundary.endsWith('--')) return undefined;
+  const rest = text.slice(first[0].length);
+  const sep = findHeaderBodySeparator(rest);
+  if (!sep) return undefined;
+  const headers = rest.slice(0, sep.index);
+  if (!/^content-disposition:[ \t]*form-data\b/im.test(headers)) return undefined;
+  return text.includes(`\n--${boundary}`) ? boundary : undefined;
+}
+
+function findHeaderBodySeparator(
+  part: string,
+): { index: number; length: number } | null {
+  const crlf = part.indexOf('\r\n\r\n');
+  const lf = part.indexOf('\n\n');
+  if (crlf === -1 && lf === -1) return null;
+  if (crlf !== -1 && (lf === -1 || crlf < lf)) return { index: crlf, length: 4 };
+  return { index: lf, length: 2 };
+}
+
+function findNextBoundary(
+  text: string,
+  delimiter: string,
+  from: number,
+): { lineBreakStart: number; afterDelimiter: number; isClosing: boolean } | null {
+  let pos = from;
+  while (pos < text.length) {
+    const idx = text.indexOf(delimiter, pos);
+    if (idx === -1) return null;
+    if (idx > 0 && text[idx - 1] === '\n') {
+      const lineBreakStart = idx >= 2 && text[idx - 2] === '\r' ? idx - 2 : idx - 1;
+      const tailIdx = idx + delimiter.length;
+      if (text.startsWith('--', tailIdx)) {
+        return { lineBreakStart, afterDelimiter: tailIdx + 2, isClosing: true };
+      }
+      const lineEnd = /^[ \t]*\r?\n/.exec(text.slice(tailIdx));
+      if (lineEnd) {
+        return {
+          lineBreakStart,
+          afterDelimiter: tailIdx + lineEnd[0].length,
+          isClosing: false,
+        };
+      }
+    }
+    pos = idx + delimiter.length;
+  }
+  return null;
+}
+
+function findFirstPartStart(text: string, delimiter: string): number | null {
+  if (text.startsWith(delimiter)) {
+    const lineEnd = /^[ \t]*\r?\n/.exec(text.slice(delimiter.length));
+    return lineEnd ? delimiter.length + lineEnd[0].length : null;
+  }
+  const first = findNextBoundary(text, delimiter, 0);
+  return first && !first.isClosing ? first.afterDelimiter : null;
+}
+
+function parseMultipartHeaders(headerText: string): {
+  fieldName?: string;
+  hasFilename: boolean;
+  contentType?: string;
+} {
+  let fieldName: string | undefined;
+  let hasFilename = false;
+  let contentType: string | undefined;
+
+  const lines = headerText.replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/);
+  for (const line of lines) {
+    const colon = line.indexOf(':');
+    if (colon === -1) continue;
+    const name = line.slice(0, colon).trim().toLowerCase();
+    const value = line.slice(colon + 1).trim();
+    if (name === 'content-disposition') {
+      const param = /(?:^|;)\s*name=(?:"((?:\\.|[^"\\])*)"|([^;\s]+))/i.exec(value);
+      if (param) {
+        fieldName =
+          param[1] !== undefined ? param[1].replace(/\\(.)/g, '$1') : param[2];
+      } else {
+        const ext = /(?:^|;)\s*name\*=(?:utf-8''|)([^;\s]+)/i.exec(value);
+        if (ext?.[1]) {
+          try {
+            fieldName = decodeURIComponent(ext[1]);
+          } catch {
+            fieldName = ext[1];
+          }
+        }
+      }
+      hasFilename = /(?:^|;)\s*filename\*?=/i.test(value);
+    } else if (name === 'content-type') {
+      contentType = value;
+    }
+  }
+
+  return { fieldName, hasFilename, contentType };
+}
+
+/**
+ * Redact matching fields inside a `multipart/form-data` body while preserving
+ * exact boundaries, part headers, line endings, ordinary fields, and file uploads.
+ */
+function redactMultipart(
+  text: string,
+  boundary: string,
+  matcher: (key: string) => boolean,
+  rules: RedactionRules,
+): { text: string; redacted: boolean } {
+  const delimiter = `--${boundary}`;
+  let partStart = findFirstPartStart(text, delimiter);
+  if (partStart === null) return { text, redacted: false };
+
+  let redacted = false;
+  let cursor = 0;
+  const chunks: string[] = [];
+
+  while (partStart <= text.length) {
+    const next = findNextBoundary(text, delimiter, partStart);
+    const bodyEnd = next ? next.lineBreakStart : text.length;
+
+    const part = text.slice(partStart, bodyEnd);
+    const sep = findHeaderBodySeparator(part);
+    if (sep) {
+      const bodyStart = partStart + sep.index + sep.length;
+      const bodyText = text.slice(bodyStart, bodyEnd);
+      const { fieldName, hasFilename, contentType } = parseMultipartHeaders(
+        part.slice(0, sep.index),
+      );
+
+      let replacement: string | undefined;
+      if (fieldName !== undefined && matcher(fieldName)) {
+        replacement = REDACTED;
+      } else if (!hasFilename) {
+        const inner = redactBody(bodyText, contentType, rules);
+        if (inner.redacted) replacement = inner.text;
+      }
+
+      if (replacement !== undefined) {
+        chunks.push(text.slice(cursor, bodyStart), replacement);
+        cursor = bodyEnd;
+        redacted = true;
+      }
+    }
+
+    if (!next || next.isClosing) break;
+    partStart = next.afterDelimiter;
+  }
+
+  if (!redacted) return { text, redacted: false };
+  chunks.push(text.slice(cursor));
+  return { text: chunks.join(''), redacted: true };
+}
+
 /**
  * Redact secret-looking values inside a body.
+ * - multipart/form-data: mask values of parts whose field `name` matches, plus
+ *   nested structured non-file parts, preserving boundaries and file uploads.
  * - JSON (mime includes `json`, or the text looks like JSON): parse, recursively
  *   mask values under matching keys, re-stringify pretty (2-space).
  * - form-urlencoded (mime includes `x-www-form-urlencoded`, or `k=v&k=v` shape):
@@ -208,10 +383,19 @@ export function redactBody(
   rules: RedactionRules,
 ): { text: string; redacted: boolean } {
   const matcher = buildKeyMatcher(rules);
-  const m = (mime ?? '').toLowerCase();
+  const mediaType = mediaTypeOf(mime);
 
-  const isJsonMime = m.includes('json');
-  const isFormMime = m.includes('x-www-form-urlencoded');
+  const multipartBoundary =
+    extractMultipartBoundary(mime) ??
+    (!mime || mediaType === 'multipart/form-data'
+      ? sniffMultipartBoundary(text)
+      : undefined);
+  if (multipartBoundary !== undefined) {
+    return redactMultipart(text, multipartBoundary, matcher, rules);
+  }
+
+  const isJsonMime = mediaType.includes('json');
+  const isFormMime = mediaType.includes('x-www-form-urlencoded');
 
   if (isFormMime || (!isJsonMime && !looksLikeJson(text) && looksLikeForm(text))) {
     return redactForm(text, matcher);

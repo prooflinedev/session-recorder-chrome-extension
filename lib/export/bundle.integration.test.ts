@@ -7,6 +7,7 @@ import { unzipSync } from 'fflate';
 
 import { SessionBuilder } from '@/lib/fixtures/session-builder';
 import { ConsoleCapturer } from '@/lib/capture/console';
+import { NetworkCapturer } from '@/lib/capture/network';
 import { PROTECTED_TYPES, scoreEvent } from '@/lib/session/events';
 import { makeDefaultSettings } from '@/lib/session/settings';
 import { summaryEvidence } from '@/lib/sharing/summary';
@@ -94,6 +95,90 @@ describe('export pipeline (integration)', () => {
       for (const file of ['report.md', 'session.json']) {
         expectRedacted(files.find((entry) => entry.path === file)!.text!);
       }
+    }
+  });
+
+  it('redacts multipart/form-data secret fields before storage, exports, and HAR', async () => {
+    const settings = makeDefaultSettings();
+    settings.customRedaction.bodyKeyPatterns = ['pin'];
+    const fixture = new SessionBuilder({ settings }).build();
+    const events: SessionEvent[] = [];
+    const cap = new NetworkCapturer({
+      send: async () => ({ body: '{"ok":true}', base64Encoded: false }),
+      getSettings: () => settings,
+      emit: (raw: RawEvent) => {
+        events.push({
+          ...raw,
+          id: `evt_${events.length}`,
+          sessionId: fixture.session.id,
+          t: events.length * 100,
+          importance: scoreEvent(raw),
+          protected: PROTECTED_TYPES.has(raw.type),
+        } as SessionEvent);
+      },
+      storeBodyAsset: async () => 'asset-unused',
+      sessionStart: () => fixture.session.startedAt,
+    });
+
+    const boundary = '----WebKitFormBoundaryExportTest';
+    const postData = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="username"',
+      '',
+      'alice',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="password"',
+      '',
+      'synthetic-export-pass',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="user_pin"',
+      '',
+      'synthetic-export-pin',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="attachment"; filename="invoice.txt"',
+      'Content-Type: text/plain',
+      '',
+      'ordinary attachment text',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'req-mp-1',
+      request: {
+        method: 'POST',
+        url: 'https://api.example.test/v1/submit',
+        headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+        postData,
+      },
+      type: 'XHR',
+    });
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: 'req-mp-1',
+      response: {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+        mimeType: 'application/json',
+      },
+    });
+    cap.handle(1, 'Network.loadingFinished', { requestId: 'req-mp-1' });
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+
+    const stored = JSON.stringify(events);
+    expect(stored).not.toContain('synthetic-export-pass');
+    expect(stored).not.toContain('synthetic-export-pin');
+    expect(stored).toContain('ordinary attachment text');
+    expect(summaryEvidence(fixture.session, events, [])).not.toContain(
+      'synthetic-export-pass',
+    );
+
+    const files = await buildBundle({ ...fixture, events, level: 'L0' });
+    for (const file of ['report.md', 'session.json', 'network.har']) {
+      const content = files.find((entry) => entry.path === file)!.text!;
+      expect(content).not.toContain('synthetic-export-pass');
+      expect(content).not.toContain('synthetic-export-pin');
+      expect(content).toContain('ordinary attachment text');
+      expect(content).toContain('«redacted»');
     }
   });
 
