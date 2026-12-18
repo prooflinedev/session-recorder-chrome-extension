@@ -133,9 +133,30 @@ test('records interactions and exports a readable, valid zip', async ({
     }) as typeof chrome.downloads.download;
   });
 
-  // Pick the Full (L0) level so bodies/labels are present, then download.
+  // Start and cancel in one turn, while the IndexedDB reads are still pending.
   await sp.getByRole('button', { name: 'Full', exact: true }).click();
-  await sp.getByRole('button', { name: /Download .zip/i }).click();
+  const download = sp.getByRole('button', { name: 'Download .zip', exact: true });
+  const preparing = await download.evaluate((button) => {
+    if (!(button instanceof HTMLButtonElement)) throw new Error('Expected download button');
+    button.focus();
+    button.click();
+    const state = {
+      label: button.textContent,
+      focused: document.activeElement === button,
+      spinner: button.hasAttribute('data-preparing'),
+    };
+    button.click();
+    return state;
+  });
+  expect(preparing).toEqual({ label: 'Cancel export', focused: true, spinner: true });
+  await expect(download).toBeEnabled();
+  await expect(download).not.toHaveAttribute('data-preparing');
+  await expect(sp.getByRole('status')).toBeEmpty();
+  await expect(download).toBeFocused();
+  expect(await sp.evaluate(() => (window as any).__dl)).toBeNull();
+
+  // Retry at the selected Full level and validate that the archive is usable.
+  await download.click();
   await sp.waitForFunction(() => (window as any).__dl !== null, undefined, {
     timeout: 20_000,
   });

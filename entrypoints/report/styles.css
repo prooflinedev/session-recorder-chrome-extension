@@ -109,7 +109,37 @@ body {
   font-weight: 600;
 }
 
-.btn:disabled {
+#download {
+  justify-content: center;
+  min-inline-size: 10rem;
+  gap: 8px;
+}
+
+#download[data-preparing]::before {
+  content: '';
+  width: 0.75rem;
+  height: 0.75rem;
+  flex: none;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: export-spin 0.75s linear infinite;
+}
+
+@keyframes export-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #download[data-preparing]::before { animation: none; }
+}
+
+#export-status:empty {
+  position: absolute;
+}
+
+.btn:disabled,
+.btn[aria-disabled='true'] {
   opacity: 0.6;
   cursor: default;
 }

@@ -37,6 +37,7 @@ export interface BuildBundleInput {
   events: SessionEvent[];
   assets: Asset[];
   level: VerbosityLevel;
+  signal?: AbortSignal;
 }
 
 const ALL_LEVELS: VerbosityLevel[] = ['L0', 'L1', 'L2', 'L3'];
@@ -279,7 +280,8 @@ function trimContext(
 export async function buildBundle(
   input: BuildBundleInput,
 ): Promise<ExportFile[]> {
-  const { session, events, assets, level } = input;
+  const { session, events, assets, level, signal } = input;
+  signal?.throwIfAborted();
   const assetsMeta = assets.map(toMeta);
 
   // 1) Trim events for the requested level.
@@ -302,6 +304,7 @@ export async function buildBundle(
     const asset = assetById.get(id);
     if (!asset) continue;
     const bytes = new Uint8Array(await asset.blob.arrayBuffer());
+    signal?.throwIfAborted();
     const key = asset.sha256 ?? contentHash(bytes);
     const survivor = pathByKey.get(key);
     if (survivor === undefined) {
@@ -331,6 +334,7 @@ export async function buildBundle(
       } catch {
         /* unreadable blob — the inline (possibly truncated) copy is skipped */
       }
+      signal?.throwIfAborted();
     }
     const compiled = buildOpenApiSpec(events, (id) => bodyTextById.get(id), {
       name: session.name,
