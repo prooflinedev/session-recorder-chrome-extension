@@ -11,7 +11,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { ScreenshotPolicy } from '@/lib/session/types';
-import { PROVIDERS, type TranscriptionConfig } from '@/lib/transcription';
+import {
+  defaultTranscriptionModel,
+  PROVIDERS,
+  type TranscriptionConfig,
+} from '@/lib/transcription';
 import { DEFAULT_HEADER_BLOCKLIST, DEFAULT_KEY_PATTERN } from '@/lib/capture/redaction';
 import { ProoflineSettings } from './ProoflineSettings';
 import { ServicesSettings } from './ServicesSettings';
@@ -150,7 +154,7 @@ export function SettingsForm(): React.JSX.Element {
                 <input
                   type="text"
                   value={tx.model ?? ''}
-                  placeholder={providerMeta?.defaultModel ?? ''}
+                  placeholder={defaultTranscriptionModel(tx.provider, tx.baseUrl)}
                   onChange={(e) => patchTx({ model: e.target.value })}
                 />
               </label>

@@ -7,10 +7,11 @@ import { normalizeKeyterms } from './keyterms';
  * shared `TranscriptionResult`.
  */
 
-import type {
-  TranscriptionConfig,
-  TranscriptionProvider,
-  TranscriptionResult,
+import {
+  audioFileMeta,
+  type TranscriptionConfig,
+  type TranscriptionProvider,
+  type TranscriptionResult,
 } from './provider';
 
 const DEFAULT_BASE_URL = 'https://api.elevenlabs.io/v1/speech-to-text';
@@ -32,14 +33,17 @@ export class ElevenLabsProvider implements TranscriptionProvider {
     audio: Blob,
     config: TranscriptionConfig,
   ): Promise<TranscriptionResult> {
-    const url = config.baseUrl || DEFAULT_BASE_URL;
+    const url = config.baseUrl?.trim() || DEFAULT_BASE_URL;
+    const model = config.model?.trim() || DEFAULT_MODEL;
+    const language = config.language?.trim();
+    const { filename } = audioFileMeta(audio);
 
     const form = new FormData();
-    form.append('model_id', config.model || DEFAULT_MODEL);
-    form.append('file', audio, 'audio.webm');
-    if ((config.model || DEFAULT_MODEL).startsWith('scribe_v2'))
+    form.append('model_id', model);
+    form.append('file', audio, filename);
+    if (model.startsWith('scribe_v2'))
       for (const term of normalizeKeyterms(config.keyterms)) form.append('keyterms', term);
-    if (config.language) form.append('language_code', config.language);
+    if (language) form.append('language_code', language);
 
     const res = await fetch(url, {
       method: 'POST',

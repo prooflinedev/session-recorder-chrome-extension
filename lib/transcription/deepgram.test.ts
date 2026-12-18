@@ -21,4 +21,52 @@ describe('deepgram', () => {
     expect(await requestedLanguage({ ...cfg, language: 'es' })).toBe('es');
     expect(await requestedLanguage({ ...cfg, model: 'enhanced' })).toBeNull();
   });
+
+  it.each([
+    ['audio/wav', 'audio/wav'],
+    ['audio/webm;codecs=opus', 'audio/webm'],
+    ['audio/ogg; codecs=opus', 'audio/ogg'],
+    ['', 'audio/webm'],
+  ])('sends Content-Type matching blob MIME %j -> %s', async (mime, expectedType) => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ results: { channels: [] } })),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await new DeepgramProvider().transcribe(
+      new Blob(['audio'], mime ? { type: mime } : undefined),
+      { ...cfg, baseUrl: '  ', model: '  ', language: '  ' },
+    );
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain('https://api.deepgram.com/v1/listen?');
+    expect(new URL(url).searchParams.get('model')).toBe('nova-3');
+    expect(new URL(url).searchParams.get('language')).toBe('multi');
+    expect((init.headers as Record<string, string>)['Content-Type']).toBe(expectedType);
+  });
+
+  it('trims custom baseUrl, model, and language and preserves uploaded audio bytes', async () => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ results: { channels: [] } })),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await new DeepgramProvider().transcribe(
+      new Blob(['dg-custom-bytes'], { type: 'audio/wav' }),
+      {
+        ...cfg,
+        baseUrl: '  https://dg.example.com/v1/listen  ',
+        model: ' whisper-2 ',
+        language: ' fr ',
+      },
+    );
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(`${parsed.origin}${parsed.pathname}`).toBe('https://dg.example.com/v1/listen');
+    expect(parsed.searchParams.get('model')).toBe('whisper-2');
+    expect(parsed.searchParams.get('language')).toBe('fr');
+    expect((init.headers as Record<string, string>)['Content-Type']).toBe('audio/wav');
+    expect(await (init.body as Blob).text()).toBe('dg-custom-bytes');
+  });
 });

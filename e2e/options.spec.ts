@@ -31,3 +31,41 @@ test('persists transcription settings to chrome.storage.local', async ({
   expect(stored?.provider).toBe('deepgram');
   expect(stored?.apiKey).toBe('test-key-123');
 });
+
+test('tests OpenAI gpt-4o-transcribe with json response format and WAV audio', async ({
+  context,
+  extensionId,
+}) => {
+  const page = await context.newPage();
+  let capturedMultipart = '';
+  let capturedAuth = '';
+
+  await context.route('https://api.openai.com/v1/audio/transcriptions', async (route) => {
+    const req = route.request();
+    capturedAuth = req.headers()['authorization'] ?? '';
+    capturedMultipart = req.postDataBuffer()?.toString('latin1') ?? '';
+    await route.fulfill({ status: 200, json: { text: '' } });
+  });
+
+  await page.goto(extUrl(extensionId, 'options.html#transcription'));
+
+  const section = page
+    .locator('section.settings__section')
+    .filter({ has: page.getByRole('heading', { name: 'Transcription' }) });
+
+  await section.getByRole('combobox').selectOption('openai');
+  await section.locator('input[type="password"]').fill('sk-e2e-test');
+  await section.getByRole('button', { name: 'Test' }).click();
+
+  await expect(
+    section.getByText('Success: provider reachable (empty transcript for silence).'),
+  ).toBeVisible();
+
+  expect(capturedAuth).toBe('Bearer sk-e2e-test');
+  expect(capturedMultipart).toContain('name="model"\r\n\r\ngpt-4o-transcribe');
+  expect(capturedMultipart).toContain('name="response_format"\r\n\r\njson');
+  expect(capturedMultipart).not.toContain('verbose_json');
+  expect(capturedMultipart).toContain('filename="audio.wav"');
+  expect(capturedMultipart).toContain('Content-Type: audio/wav');
+  expect(capturedMultipart).toContain('RIFF');
+});
