@@ -19,7 +19,7 @@ import {
 } from '@/lib/export/trimmer';
 import { isDictatedSpeech } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
-import { buildBundle } from '@/lib/export/bundle';
+import { buildZipBundle } from '@/lib/export/bundle';
 import { zipFiles } from '@/lib/export/zip';
 import { sessionFolderName } from '@/lib/util/naming';
 import { broadcast, onBroadcast } from '@/lib/messaging';
@@ -536,7 +536,7 @@ downloadBtn.addEventListener('click', async () => {
       getAssets(sessionId),
     ]);
     if (!session) return;
-    const files = await buildBundle({ session, events, assets, level });
+    const files = await buildZipBundle({ session, events, assets, level });
     const folder = sessionFolderName(session);
     const bytes = await zipFiles(files, folder);
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));

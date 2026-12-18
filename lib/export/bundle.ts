@@ -21,6 +21,7 @@ import type {
 import type { TokenEstimate } from '@/lib/messaging';
 import { applyLevel } from './trimmer';
 import type { TrimContext } from './trimmer';
+import { isWindowsDeviceName } from './integrity';
 import { renderManifest, renderReport } from './markdown';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
@@ -78,6 +79,27 @@ function safeFileName(name: string): string {
     .replace(/_+/g, '_')
     .replace(/^\.+/, '');
   return cleaned || 'file';
+}
+
+/** Keep attachments distinct when an extracted ZIP lands on a filesystem that
+ * folds case. Leave room for the enclosing session folder and collision suffix. */
+function portableAttachmentPath(path: string, used: Set<string>): string {
+  const maxNameLength = 180;
+  const name = path.slice('files/'.length).replace(/\.+$/, '') || 'file';
+  const dot = name.lastIndexOf('.');
+  // Retain ordinary extensions, while leaving room for the stem of a long name.
+  const ext = dot > 0 ? name.slice(dot, dot + 32) : '';
+  const stem = `${isWindowsDeviceName(name) ? '_' : ''}${dot > 0 ? name.slice(0, dot) : name}`;
+  let suffix = '';
+  for (let i = 2; ; i += 1) {
+    const path = `files/${stem.slice(0, maxNameLength - ext.length - suffix.length)}${suffix}${ext}`;
+    const key = path.toLowerCase();
+    if (!used.has(key)) {
+      used.add(key);
+      return path;
+    }
+    suffix = `-${i}`;
+  }
 }
 
 function hostOf(url: string): string {
@@ -144,7 +166,11 @@ interface AssetPlan {
  * still reference. Annotation screenshots, voice audio, and captured files ride
  * on protected events, so they are always included regardless of level.
  */
-function planAssetPaths(events: SessionEvent[], assets: Asset[]): AssetPlan {
+function planAssetPaths(
+  events: SessionEvent[],
+  assets: Asset[],
+  portableAttachments: boolean,
+): AssetPlan {
   const known = new Set(assets.map((a) => a.id));
   const pathById = new Map<string, string>();
   const used = new Set<string>();
@@ -156,7 +182,10 @@ function planAssetPaths(events: SessionEvent[], assets: Asset[]): AssetPlan {
 
   const assign = (id: string | undefined, make: () => string): void => {
     if (!id || !known.has(id) || pathById.has(id)) return;
-    pathById.set(id, uniquePath(make(), used));
+    const path = make();
+    pathById.set(id, portableAttachments && path.startsWith('files/')
+      ? portableAttachmentPath(path, used)
+      : uniquePath(path, used));
   };
 
   for (const e of events) {
@@ -279,6 +308,18 @@ function trimContext(
 export async function buildBundle(
   input: BuildBundleInput,
 ): Promise<ExportFile[]> {
+  return assembleBundle(input, false);
+}
+
+/** Assemble files for a local ZIP, with portable attachment paths. */
+export async function buildZipBundle(input: BuildBundleInput): Promise<ExportFile[]> {
+  return assembleBundle(input, true);
+}
+
+async function assembleBundle(
+  input: BuildBundleInput,
+  portableAttachments: boolean,
+): Promise<ExportFile[]> {
   const { session, events, assets, level } = input;
   const assetsMeta = assets.map(toMeta);
 
@@ -286,7 +327,7 @@ export async function buildBundle(
   const trimmed = applyLevel(events, level, trimContext(assetsMeta, session));
 
   // 2) Assign zip-relative paths to still-referenced assets.
-  const { pathById } = planAssetPaths(trimmed, assets);
+  const { pathById } = planAssetPaths(trimmed, assets, portableAttachments);
 
   // 2b) Dedupe byte-identical asset blobs. Assets sharing a content key (its
   // sha256 when known, else a hash of the bytes we must read for the zip) are

@@ -15,7 +15,7 @@ import {
   getEvents,
   getSession,
 } from '@/lib/storage';
-import { buildBundle, estimateForLevels } from '@/lib/export/bundle';
+import { buildZipBundle, estimateForLevels } from '@/lib/export/bundle';
 import { zipFiles } from '@/lib/export/zip';
 import DOMPurify from 'dompurify';
 import { applyLevel } from '@/lib/export/trimmer';
@@ -107,7 +107,7 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
       ]);
 
       setPhase('Building report…');
-      const files = await buildBundle({ session, events, assets, level });
+      const files = await buildZipBundle({ session, events, assets, level });
 
       if (includeHtml) {
         setPhase('Rendering HTML…');
