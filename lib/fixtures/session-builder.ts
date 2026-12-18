@@ -291,11 +291,23 @@ export class SessionBuilder {
     return this;
   }
 
-  error(message: string): this {
+  error(
+    message: string,
+    opts?: {
+      origin?: ErrorPayload['origin'];
+      linkedRequestId?: string;
+      stack?: string;
+    },
+  ): this {
     const payload: ErrorPayload = {
       message,
-      stack: `Error: ${message}\n    at handler (https://app.example.com/main.js:200:15)`,
-      origin: 'exception',
+      stack:
+        opts?.stack ??
+        `Error: ${message}\n    at handler (https://app.example.com/main.js:200:15)`,
+      origin: opts?.origin ?? 'exception',
+      ...(opts?.linkedRequestId !== undefined
+        ? { linkedRequestId: opts.linkedRequestId }
+        : {}),
     };
     this.push('error', payload);
     return this;

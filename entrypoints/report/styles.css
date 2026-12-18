@@ -454,3 +454,26 @@ body {
 
 .r-annotation-comment { margin: 12px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .r-annotation-target { display: block; margin-bottom: 12px; overflow-wrap: anywhere; }
+
+.r-link-req {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.r-link-req:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.r-net--linked {
+  outline: 2px solid var(--accent, #ef4444);
+  outline-offset: 2px;
+  border-radius: 6px;
+}

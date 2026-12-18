@@ -1,6 +1,12 @@
+import { resolveLinkedRequest } from '@/lib/capture/error-correlation';
 import { applyLevel } from '@/lib/export/trimmer';
 import { formatClock, renderReport } from '@/lib/export/markdown';
-import type { AssetMeta, Session, SessionEvent } from '@/lib/session/types';
+import type {
+  AssetMeta,
+  NetRequestPayload,
+  Session,
+  SessionEvent,
+} from '@/lib/session/types';
 import { runProoflineAi, recordedEvidence } from '@/lib/proofline/ai';
 import type { SharingSettings } from './settings';
 import type { ModelConfig, SummaryProvider } from './settings';
@@ -56,20 +62,37 @@ export function summaryEvidence(
   ].join('\n\n').slice(0, SUMMARY_INPUT_LIMIT);
 }
 
+function safeOriginPathname(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return '[invalid URL]';
+  }
+}
+
+function formatLinkedRequestTag(p: NetRequestPayload): string {
+  const status = p.failed ? 'failed' : (p.status ?? 'failed');
+  return `${status} ${p.method} ${safeOriginPathname(p.url)}`;
+}
+
 function compactDiagnostics(events: SessionEvent[]): string {
   const groups = new Map<string, { t: number; message: string; count: number }>();
   for (const event of events) {
     let message: string;
     let count = 1;
     if (event.type === 'error') {
-      message = event.payload.message;
+      const linked = resolveLinkedRequest(event, events);
+      const linkSuffix = linked
+        ? ` [${formatLinkedRequestTag(linked.payload)}]`
+        : '';
+      message = `${event.payload.message}${linkSuffix}`;
       count = event.payload.repeat ?? 1;
     } else if (event.type === 'console' && ['error', 'warn', 'warning'].includes(event.payload.level)) {
       message = event.payload.text;
       count = event.payload.repeat ?? 1;
     } else if (event.type === 'net-request' && (event.payload.failed || (event.payload.status ?? 0) >= 400)) {
-      let url = event.payload.url;
-      try { const parsed = new URL(url); url = `${parsed.origin}${parsed.pathname}`; } catch { url = '[invalid URL]'; }
+      const url = safeOriginPathname(event.payload.url);
       message = `${event.payload.method} ${url}: ${event.payload.status ?? 'failed'}`;
     } else continue;
     // CSP messages often differ only in a generated script hash.

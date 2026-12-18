@@ -13,6 +13,10 @@
 import { getSession, getEvents, getAssets } from '@/lib/storage';
 import { formatClock } from '@/lib/export/markdown';
 import {
+  correlateErrorRequests,
+  resolveLinkedRequest,
+} from '@/lib/capture/error-correlation';
+import {
   applyLevel,
   collapseRepeatedRequests,
   dropStaticAssets,
@@ -88,7 +92,8 @@ function trimForLevel(
   // render megabytes of identical responses. The Full-level *download* stays
   // truly full — this only tames the on-screen view.
   if (lvl === 'L0') {
-    return collapseRepeatedRequests()(dropStaticAssets()(events, ctx), ctx);
+    const correlated = correlateErrorRequests(events);
+    return collapseRepeatedRequests()(dropStaticAssets()(correlated, ctx), ctx);
   }
   return applyLevel(events, lvl, ctx);
 }
@@ -159,6 +164,12 @@ function render(): void {
   };
   // Dictated speech already appears as the annotation it produced.
   const trimmed = trimForLevel(events, level, ctx).filter((e) => !isDictatedSpeech(e));
+  const linkedNetByError = new Map<string, Extract<SessionEvent, { type: 'net-request' }>>();
+  for (const ev of trimmed) {
+    if (ev.type !== 'error') continue;
+    const net = resolveLinkedRequest(ev, trimmed);
+    if (net) linkedNetByError.set(ev.id, net);
+  }
 
   const root = el('div');
 
@@ -200,7 +211,7 @@ function render(): void {
       if (run.length >= 3) {
         tl.appendChild(netGroup(run));
       } else {
-        for (const r of run) tl.appendChild(eventNode(r, mediaUrls));
+        for (const r of run) tl.appendChild(eventNode(r, mediaUrls, linkedNetByError, tl));
       }
       i = j;
     } else if (e.type === 'voice-segment') {
@@ -214,7 +225,7 @@ function render(): void {
       tl.appendChild(run.length >= 2 ? voiceGroup(run) : eventNode(e, mediaUrls));
       i = j;
     } else {
-      tl.appendChild(eventNode(e, mediaUrls));
+      tl.appendChild(eventNode(e, mediaUrls, linkedNetByError, tl));
       i += 1;
     }
   }
@@ -236,7 +247,12 @@ function clockOf(e: SessionEvent): HTMLElement {
   return el('span', 'r-time', formatClock(e.t));
 }
 
-function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement {
+function eventNode(
+  e: SessionEvent,
+  mediaUrls: Map<string, string>,
+  linkedNetByError?: Map<string, Extract<SessionEvent, { type: 'net-request' }>>,
+  timeline?: HTMLElement,
+): HTMLElement {
   const row = el('div', 'r-row');
   switch (e.type) {
     case 'nav':
@@ -294,6 +310,23 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
       const rep = e.payload.repeat && e.payload.repeat > 1 ? ` (×${e.payload.repeat})` : '';
       row.className = 'r-row r-err';
       row.append(clockOf(e), tag('error'), el('span', 'r-txt', e.payload.message + rep));
+      const linked = linkedNetByError?.get(e.id);
+      if (linked) {
+        const np = linked.payload;
+        const statusLabel = np.failed ? 'failed' : String(np.status ?? '—');
+        const btn = el(
+          'button',
+          'r-link-req',
+          `→ ${np.method} ${pathOf(np.url)} (${statusLabel})`,
+        ) as HTMLButtonElement;
+        btn.type = 'button';
+        btn.title = `Jump to linked request (${np.requestId})`;
+        btn.addEventListener('click', () => {
+          const root = timeline ?? row.parentElement;
+          if (root) highlightLinkedRequest(root, linked.id, np.requestId);
+        });
+        row.appendChild(btn);
+      }
       return row;
     }
     case 'screenshot':
@@ -340,9 +373,33 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
   }
 }
 
+/** Scroll to and highlight the network request row matching `eventId` / `requestId`. */
+function highlightLinkedRequest(
+  container: HTMLElement,
+  eventId: string,
+  requestId: string,
+): void {
+  const rows = Array.from(container.querySelectorAll<HTMLElement>('.r-net'));
+  for (const r of rows) r.classList.remove('r-net--linked');
+  const target =
+    rows.find((r) => r.dataset.eventId === eventId) ??
+    rows.find((r) => r.dataset.requestId === requestId);
+  if (!target) return;
+
+  let parent = target.closest('details');
+  while (parent) {
+    parent.open = true;
+    parent = parent.parentElement?.closest('details') ?? null;
+  }
+  target.classList.add('r-net--linked');
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
 function netRow(p: NetRequestPayload, e: SessionEvent): HTMLElement {
   const bad = p.failed || (typeof p.status === 'number' && p.status >= 400);
   const row = el('div', 'r-net' + (bad ? ' r-err' : ''));
+  row.dataset.eventId = e.id;
+  row.dataset.requestId = p.requestId;
   const line = el('div', 'r-netline');
   line.append(clockOf(e), tag('net'));
   line.appendChild(el('span', 'r-net__meth', `${p.method} ${pathOf(p.url)}`));
