@@ -562,20 +562,31 @@ export function interactionsToTextOnly(): Transform {
 
 // Text selections survive L0–L2 (they signal what the user was reading);
 // deselection markers are L0-only; L3 drops selections entirely.
-const L1_TRANSFORMS: Transform[] = [
+const L1_PREFIX: Transform[] = [
   dropStaticAssets(),
   dropHovers(),
   dropClearedTextSelections(),
   coalesceScrolls(),
-  truncateBodies(4 * 1024),
+];
+const L1_SUFFIX: Transform[] = [
   thinScreenshots('key-moments'),
   dedupConsole(),
   dedupErrors(),
 ];
 
+const L1_TRANSFORMS: Transform[] = [
+  ...L1_PREFIX,
+  truncateBodies(4 * 1024),
+  ...L1_SUFFIX,
+];
+
 const L2_TRANSFORMS: Transform[] = [
-  ...L1_TRANSFORMS,
+  ...L1_PREFIX,
+  // Summarize JSON bodies while they are still whole. L1 truncates bodies to
+  // 4 KB, and truncated JSON can no longer be parsed into a shape summary.
   bodyToShapeSummary(),
+  truncateBodies(4 * 1024),
+  ...L1_SUFFIX,
   collapseRepeatedRequests(),
   thinScreenshots('annotation-error'),
   thinVideo(),
