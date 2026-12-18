@@ -6,10 +6,14 @@ import { Settings, X } from 'lucide-react';
 import { GitHubIcon } from '@/lib/ui/GitHubIcon';
 import { useSidepanel } from './store';
 import { usePanelView } from './usePanelView';
+import { useOnboarding } from './components/useOnboarding';
+import { saveSetup } from '@/lib/onboarding';
 import { RecordButton } from './components/RecordButton';
 import { RecordingControls } from './components/RecordingControls';
 import { CaptureBar } from './components/CaptureBar';
 import { Timeline } from './components/Timeline';
+import { useSessionList } from './components/useSessionList';
+import { OnboardingChecklist } from './components/OnboardingChecklist';
 import { SessionList } from './components/SessionList';
 
 export function App(): React.JSX.Element {
@@ -21,6 +25,26 @@ export function App(): React.JSX.Element {
     live,
     openReport,
   } = usePanelView();
+  const history = useSessionList();
+  const recorded = history.sessions.some((session) => session.status === 'stopped');
+  const { snapshot, navigate, error: setupError } = useOnboarding(recorded);
+  const screen = snapshot?.preference.screen;
+  const readyForDashboard = snapshot && (
+    (screen === 'new' && (snapshot.connected || recorded)) ||
+    (screen === 'setup' && snapshot.steps.every((step) => step.done || step.action === 'record'))
+  );
+  React.useEffect(() => {
+    if (ready && !live && !history.loading && readyForDashboard) {
+      void saveSetup({ screen: 'dashboard' }).catch(() => {});
+    }
+  }, [ready, live, history.loading, readyForDashboard]);
+
+  if (!live && (!ready || history.loading || snapshot === undefined)) {
+    return <p className="app__loading">Loading…</p>;
+  }
+  if (!live && snapshot && !readyForDashboard && screen !== 'dashboard') {
+    return <OnboardingChecklist {...snapshot} navigate={navigate} error={setupError} />;
+  }
   return (
     <div className="app">
       <div className="app__actions">
@@ -43,9 +67,7 @@ export function App(): React.JSX.Element {
         </div>
       )}
       <main className="app__body">
-        {!ready ? (
-          <p className="app__loading">Loading…</p>
-        ) : live ? (
+        {live ? (
           <div className="view view--recording">
             <RecordingControls />
             <TabChips />
@@ -55,7 +77,7 @@ export function App(): React.JSX.Element {
         ) : (
           <div className="view view--idle">
             <RecordButton />
-            <SessionList onOpen={openReport} />
+            <SessionList history={history} onOpen={openReport} />
             <IdleFooter />
           </div>
         )}

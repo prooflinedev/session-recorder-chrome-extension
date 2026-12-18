@@ -1,3 +1,4 @@
+import { saveSetup } from '@/lib/onboarding';
 import {
   prepareTranscriptionRetry,
   transcriptionFailure,
@@ -287,7 +288,11 @@ class Orchestrator {
 
     // Service-worker lifecycle: recover a live session.
     chrome.runtime.onStartup.addListener(() => void this.rehydrate());
-    chrome.runtime.onInstalled.addListener(() => void this.rehydrate());
+    chrome.runtime.onInstalled.addListener(({ reason }) => {
+      // An absent preference belongs to an existing install, including upgrades.
+      if (reason === 'install') void saveSetup({ screen: 'new' });
+      void this.rehydrate();
+    });
 
     // Also attempt recovery on plain SW wake (no onStartup fires then).
     void this.rehydrate();

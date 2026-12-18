@@ -1,3 +1,5 @@
+import { validateConfig, teamIssuer } from './cloudflare-config';
+export { teamIssuer } from './cloudflare-config';
 import { blake3 } from '@noble/hashes/blake3';
 import { bytesToHex } from '@noble/hashes/utils';
 import workerSource from './access-worker.js?raw';
@@ -41,31 +43,6 @@ function accountPath(config: CloudflareConfig): string {
 function projectPath(config: CloudflareConfig): string {
   return `${accountPath(config)}/pages/projects/${config.projectName}`;
 }
-function validateConfig(config: CloudflareConfig): void {
-  if (!config.apiToken.trim())
-    throw new Error('Add a Cloudflare API token in Sharing settings.');
-  if (!/^[a-f0-9]{32}$/i.test(config.accountId))
-    throw new Error('Enter the 32-character Cloudflare account ID.');
-  if (!/^[a-z0-9][a-z0-9-]{0,57}$/.test(config.projectName))
-    throw new Error(
-      'Enter a valid Pages project name (lowercase letters, digits and hyphens).',
-    );
-  if (!/^[a-f0-9-]{36}$/i.test(config.accessAppId))
-    throw new Error(
-      'Enter the Access application ID from Zero Trust → Access → Applications.',
-    );
-  teamIssuer(config.teamDomain);
-}
-export function teamIssuer(value: string): string {
-  const host = value
-    .trim()
-    .replace(/^https:\/\//, '')
-    .replace(/\/$/, '');
-  if (!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(host))
-    throw new Error('Enter your team domain, such as your-team.cloudflareaccess.com.');
-  return `https://${host}`;
-}
-
 async function request<T>(
   path: string,
   token: string,
