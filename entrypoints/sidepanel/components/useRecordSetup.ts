@@ -1,5 +1,11 @@
 import { useEffect, useReducer, useRef } from 'react';
-import { detailIndexFromSettings, settingsForDetail } from '@/lib/session/settings';
+import {
+  DEFAULT_SETTINGS,
+  STORAGE_KEYS,
+  detailIndexFromSettings,
+  settingsForDetail,
+} from '@/lib/session/settings';
+import type { CaptureSettings } from '@/lib/session/types';
 import {
   loadDefaultSettings,
   loadMicFromStart,
@@ -15,6 +21,7 @@ interface State {
   busy: boolean;
   localError?: string;
   detail: number;
+  customDetail: boolean;
   videoFromStart: boolean;
   micFromStart: boolean;
   apiSpec: boolean;
@@ -24,6 +31,7 @@ interface State {
 const initial: State = {
   busy: false,
   detail: 2,
+  customDetail: false,
   videoFromStart: false,
   micFromStart: false,
   apiSpec: false,
@@ -39,7 +47,6 @@ export function useRecordSetup() {
   const {
     busy,
     localError,
-    detail,
     videoFromStart,
     micFromStart,
     apiSpec,
@@ -49,28 +56,77 @@ export function useRecordSetup() {
   const setBusy = (busy: boolean) => update({ busy });
   const setLocalError = (localError: string | undefined) => update({ localError });
   const setDetail = (detail: number) => update({ detail });
+  const setCustomDetail = (customDetail: boolean) => update({ customDetail });
   const setVideoFromStart = (videoFromStart: boolean) => update({ videoFromStart });
   const setMicFromStart = (micFromStart: boolean) => update({ micFromStart });
   const setApiSpec = (apiSpec: boolean) => update({ apiSpec });
   const setOpen = (open: boolean) => update({ open });
   const setVoiceSetupOpen = (voiceSetupOpen: boolean) => update({ voiceSetupOpen });
   const wrapRef = useRef<HTMLDivElement>(null);
+  const pendingDetail = useRef<number | undefined>();
+  const detailVersion = useRef(0);
+  const settingsVersion = useRef(0);
+  const detailSave = useRef<Promise<void>>(Promise.resolve());
+  const mounted = useRef(false);
+
+  const syncDetail = (settings: CaptureSettings) => {
+    const index = detailIndexFromSettings(settings);
+    const preset = settingsForDetail(index);
+    setDetail(index);
+    setCustomDetail(
+      !preset ||
+        preset.screenshotPolicy !== settings.screenshotPolicy ||
+        preset.hoverDwellMs !== settings.hoverDwellMs ||
+        preset.inlineBodyCapBytes !== settings.inlineBodyCapBytes ||
+        preset.assetBodyCapBytes !== settings.assetBodyCapBytes,
+    );
+  };
+
+  const reconcileDetail = async (version: number) => {
+    const currentSettingsVersion = settingsVersion.current;
+    const settings = await loadDefaultSettings();
+    if (
+      mounted.current &&
+      detailVersion.current === version &&
+      settingsVersion.current === currentSettingsVersion &&
+      pendingDetail.current === undefined
+    ) {
+      syncDetail(settings);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
+    mounted.current = true;
+    const initialVersion = settingsVersion.current;
+    const onStorageChanged = (
+      changes: { [key: string]: chrome.storage.StorageChange },
+      area: string,
+    ) => {
+      if (area !== 'local' || !changes[STORAGE_KEYS.defaultSettings]) return;
+      settingsVersion.current += 1;
+      if (pendingDetail.current !== undefined) return;
+      const stored = changes[STORAGE_KEYS.defaultSettings]?.newValue as
+        | Partial<CaptureSettings>
+        | undefined;
+      syncDetail({ ...DEFAULT_SETTINGS, ...stored });
+    };
+    chrome.storage.onChanged.addListener(onStorageChanged);
     void Promise.all([
       loadDefaultSettings(),
       loadVideoFromStart(),
       loadMicFromStart(),
     ]).then(([s, video, mic]) => {
       if (cancelled) return;
-      setDetail(detailIndexFromSettings(s));
+      if (settingsVersion.current === initialVersion) syncDetail(s);
       setApiSpec(s.captureApiSpec);
       setVideoFromStart(video);
       setMicFromStart(mic);
     });
     return () => {
       cancelled = true;
+      mounted.current = false;
+      chrome.storage.onChanged.removeListener(onStorageChanged);
     };
   }, []);
 
@@ -115,7 +171,9 @@ export function useRecordSetup() {
       // persisted switches), so they start reliably even if this panel view
       // unmounts the moment recording begins.
       const res = await startRecording(tabId, {
-        ...(settingsForDetail(detail) ?? {}),
+        ...(pendingDetail.current === undefined
+          ? {}
+          : settingsForDetail(pendingDetail.current)),
         captureApiSpec: apiSpec,
       });
       if (!res.ok) {
@@ -128,8 +186,28 @@ export function useRecordSetup() {
   };
 
   const onDetail = (value: number) => {
+    const version = ++detailVersion.current;
+    settingsVersion.current += 1;
+    pendingDetail.current = value;
     setDetail(value);
-    void saveCaptureDetail(value);
+    setCustomDetail(false);
+    const save = detailSave.current.then(() => saveCaptureDetail(value));
+    detailSave.current = save.catch(() => undefined);
+    void save.then(
+      () => {
+        if (detailVersion.current === version) {
+          pendingDetail.current = undefined;
+          void reconcileDetail(version);
+        }
+      },
+      (error: unknown) => {
+        if (detailVersion.current === version) {
+          pendingDetail.current = undefined;
+          setLocalError(error instanceof Error ? error.message : 'Could not save capture settings.');
+          void reconcileDetail(version);
+        }
+      },
+    );
   };
 
   const onVideo = (on: boolean) => {

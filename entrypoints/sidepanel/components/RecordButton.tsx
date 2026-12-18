@@ -54,6 +54,7 @@ export function RecordButton(): React.JSX.Element {
     busy,
     localError,
     detail,
+    customDetail,
     videoFromStart,
     micFromStart,
     apiSpec,
@@ -107,7 +108,7 @@ export function RecordButton(): React.JSX.Element {
           <div className="detail-pop" role="dialog" aria-label="Capture options">
             <div className="detail-pop__head">
               <span>Capture detail</span>
-              <span className="detail-pop__level">{preset?.label}</span>
+              <span className="detail-pop__level">{customDetail ? 'Custom' : preset?.label}</span>
             </div>
             <input
               type="range"
@@ -122,7 +123,11 @@ export function RecordButton(): React.JSX.Element {
               <span>Less</span>
               <span>More</span>
             </div>
-            <p className="detail-pop__hint">{preset?.hint}</p>
+            <p className="detail-pop__hint">
+              {customDetail
+                ? 'Custom capture settings. Move the slider to apply a preset.'
+                : preset?.hint}
+            </p>
 
             <div className="detail-pop__sep" role="separator" />
             <div className="detail-pop__head">
