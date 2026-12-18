@@ -353,6 +353,9 @@ export async function buildBundle(
     level,
     assetPath,
     ...(openapi ? { openapi } : {}),
+    // Refs are unique across the whole recording, not just this export, so a
+    // citation can never silently resolve to the wrong (trimmed-out) event.
+    eventRefs: { recordingEventIds: events.map((e) => e.id) },
   });
   const manifest = renderManifest({
     session,
@@ -487,6 +490,7 @@ export function estimateForLevels(
     }
   };
 
+  const recordingEventIds = events.map((e) => e.id);
   return ALL_LEVELS.map((level) => {
     const trimmed = applyLevel(events, level, ctx);
     const report = renderReport({
@@ -495,6 +499,7 @@ export function estimateForLevels(
       assets,
       level,
       assetPath: stubPath,
+      eventRefs: { recordingEventIds },
     });
     return {
       level,

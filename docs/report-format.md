@@ -37,6 +37,7 @@ We prefix every path with a single root directory named after the session, so th
 Note the following:
 
 - `report.md` is the primary artifact. It is a single chronological narrative with `[mm:ss]` timestamps, section breaks at navigations and tab switches, fenced network bodies and console or error output, screenshot references, and blockquotes for your markers and notes. At Compact and Minimal it retains the main text evidence. Visual details may still require the referenced screenshots or other assets.
+- Each timeline entry in `report.md` ends with a stable event ref such as `^V1StGX`, a short prefix of that event's `id` in `session.json`. `[mm:ss]` is rounded down to the second, so several events can share one mark; the ref names exactly one event. A ref is unique across the whole recording, so the same event keeps the same ref at every level, and a grouped voice narration line lists the ref of each segment it covers. `resolveEventRef` in `lib/export/event-ref.ts` maps a cited ref back to its event and reports `resolved`, `ambiguous` (with every candidate id), `missing` or `trimmed-away` (the event exists in the recording but not in this export).
 - `session.json` is the machine-readable mirror. It holds the trimmed event stream (the same events, in the same order as the report) plus session metadata, with all asset references rewritten to their zip-relative paths. Use it when you want to program against the events rather than read prose.
 - `network.har` holds the requests from `session.json` in HAR 1.2 form, for the Chrome DevTools Network panel (Import HAR), Charles, Fiddler, or Playwright's `routeFromHAR`. It follows the export level: requests and bodies the level drops are absent here too. Bodies are the inline copies from `session.json`, so the file stays about as large as `session.json`. A body cut at the inline capture cap or summarized by the level keeps its partial text with a `comment`; its full copy, when stored, is under `network/`. Export at Full when you need complete responses. URLs, headers and bodies carry the same redaction as the rest of the export, and `cookies` arrays stay empty.
 - `MANIFEST.md` lists every asset actually included in the zip. Some assets are dropped at higher verbosity levels (see below), so the report never points at a file that is not there.
@@ -87,15 +88,19 @@ Follow these steps in order:
 > verbosity) bodies or a JSON shape summary; a `×N similar` marker means repeated
 > identical calls were collapsed. Errors are prefixed with `⚠`. The user's own
 > markers and notes appear as blockquotes and are the most important signal.
+> Each event line ends with a `^ref` (for example `^V1StGX`) that names exactly
+> one event, even when several events share a `[mm:ss]`.
 >
 > Please:
 > 1. Summarize what the user was trying to do, step by step.
 > 2. Identify what went wrong: the first error and its likely root cause, citing
->    the `[mm:ss]` timestamps and the specific requests/console lines involved.
+>    the `[mm:ss]` timestamp and `^ref` of each request, console line or
+>    error involved.
 > 3. Suggest the concrete code change or investigation that would fix it.
 >
 > If a detail you need was trimmed (for example a full response body), say which
-> `[mm:ss]` event you'd want re-exported at a higher verbosity level.
+> event (`[mm:ss]` and `^ref`) you'd want re-exported at a higher verbosity
+> level.
 >
 > ```
 > <paste report.md here>
@@ -103,7 +108,7 @@ Follow these steps in order:
 
 ### Tips
 
-- cite timestamps. Asking the agent to reference `[mm:ss]` keeps its answer verifiable against the report and the screenshots.
+- cite timestamps and refs. Asking the agent to reference `[mm:ss]` keeps its answer verifiable against the screenshots, and the `^ref` next to it pins each claim to one event in `session.json`.
 - trust the blockquotes. Markers and notes are you narrating your own intent. We never trim them, and they are the best anchor for what you expected.
 - follow `linkedRequestId`. Errors point at the network request that caused them. At every level we preserve that request's body, so the agent can inspect the exact failing payload.
 - escalate verbosity surgically. If the agent needs one full body, re-export at L1 or L0 rather than dumping the whole session at full fidelity.
