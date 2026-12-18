@@ -4,8 +4,9 @@
  * Renders `report.md` (via the markdown renderer) to HTML with `marked`,
  * embedding screenshots as data URLs and inlining a stylesheet, so the file
  * opens and reads on its own with no external assets. Text is already escaped by
- * the markdown renderer (`escapeInline`/`escapeCell`), and marked escapes fenced
- * bodies, so captured page content is rendered as text, not markup.
+ * the markdown renderer (`escapeInline`/`escapeCell`), which also sizes each code
+ * fence so captured text cannot close it, and marked escapes fenced content, so
+ * captured page content in code blocks is rendered as text, not markup.
  */
 import { marked } from 'marked';
 import { renderReport } from './markdown';
