@@ -73,6 +73,7 @@ import { transcribe } from '@/lib/transcription';
 import type { TranscriptionConfig } from '@/lib/transcription/provider';
 import { estimateForLevels } from '@/lib/export/bundle';
 import { nameRecordedSession } from '@/lib/sharing/session-title';
+import { collectEnvironment } from '@/lib/session/environment';
 
 // ----------------------------------------------------------------------------
 // Constants
@@ -275,14 +276,14 @@ class Orchestrator {
     // Heartbeat: flush the event buffer + persist counts while recording.
     chrome.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name !== HEARTBEAT_ALARM) return;
-      void this.writer?.flush().catch(() => {});
+      void this.writer?.flush().catch(() => { });
       void this.persistSession();
     });
 
     // Toolbar click opens the side panel for that tab.
     chrome.action.onClicked.addListener((tab) => {
       if (tab.id === undefined) return;
-      void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+      void chrome.sidePanel.open({ tabId: tab.id }).catch(() => { });
     });
 
     // Service-worker lifecycle: recover a live session.
@@ -391,6 +392,13 @@ class Orchestrator {
       attached: false,
       attachedAt: now,
     };
+    let environment: Awaited<ReturnType<typeof collectEnvironment>> | undefined;
+
+    try {
+      environment = await collectEnvironment(tabId);
+    } catch {
+      // Environment collection is best-effort; recording must still start.
+    }
     const session: Session = {
       id: newId('ses'),
       name: sessionNameFor(tab, now),
@@ -399,6 +407,7 @@ class Orchestrator {
       tabs: [primary],
       settings,
       status: 'recording',
+      environment,
       counts: {},
       assetBytes: 0,
     };
@@ -569,7 +578,7 @@ class Orchestrator {
 
       await this.ensureContentScripts(tabId);
       await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
-      if (this.pointing) await sendToTab(tabId, {kind:'content/point-annotate',on:true});
+      if (this.pointing) await sendToTab(tabId, { kind: 'content/point-annotate', on: true });
       this.recordEvent({
         type: 'tab-opened',
         tabId,
@@ -614,18 +623,18 @@ class Orchestrator {
       this.videoOn = false;
       this.micOn = false;
       this.micStreaming = false;
-      await this.closeOffscreen().catch(() => {});
+      await this.closeOffscreen().catch(() => { });
     }
 
     // Emit any still-open websockets (e.g. a chat socket) WITH their accumulated
     // frames before we detach — otherwise the conversation is lost.
     this.network.flushOpen();
 
-    await this.writer?.flush().catch(() => {});
+    await this.writer?.flush().catch(() => { });
     this.writer?.dispose();
 
     for (const t of this.dbg.attachedTabs()) {
-      await this.dbg.detach(t).catch(() => {});
+      await this.dbg.detach(t).catch(() => { });
     }
     this.multitab.stop();
     this.unregisterNavListeners();
@@ -664,11 +673,11 @@ class Orchestrator {
     if ((session.counts && Object.keys(session.counts).length > 0) || session.assetBytes > 0) {
       chrome.tabs.create({
         url: `${chrome.runtime.getURL('share.html')}?session=${session.id}`,
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     // Queue missing transcripts and name from available evidence without delaying the report.
-    void this.transcribePending(session.id).catch(() => {}).then(async () => {
+    void this.transcribePending(session.id).catch(() => { }).then(async () => {
       const renamed = await nameRecordedSession(session);
       if (!renamed) return;
       if (this.lastStopped?.id === renamed.id) this.lastStopped = renamed;
@@ -1039,7 +1048,7 @@ class Orchestrator {
         if (!this.current || this.paused || !this.pointing || tabId === undefined || !this.isSessionTab(tabId)) return { ok: false, micOn: this.micOn };
         const target = { tabId, id: msg.id, since: Date.now() - this.sessionStartEpoch, sessionId: this.current.id };
         this.setDictationTarget(target);
-        this.vocabularyReady = this.prepareVocabulary(msg.context, target).catch(() => {});
+        this.vocabularyReady = this.prepareVocabulary(msg.context, target).catch(() => { });
         return { ok: true, micOn: this.micOn };
       }
       case 'dictation/blur':
@@ -1440,40 +1449,40 @@ class Orchestrator {
     });
   }
 
-  private async setPointing(on: boolean): Promise<{ok:boolean; pointing:boolean; error?:string}> {
-    if (on && (!this.current || this.paused)) return {ok:false, pointing:false, error:'Resume recording to annotate the page.'};
+  private async setPointing(on: boolean): Promise<{ ok: boolean; pointing: boolean; error?: string }> {
+    if (on && (!this.current || this.paused)) return { ok: false, pointing: false, error: 'Resume recording to annotate the page.' };
     if (on && this.annotating) {
-      for (const tab of this.current!.tabs) await sendToTab(tab.tabId, {kind:'content/annotate',on:false});
+      for (const tab of this.current!.tabs) await sendToTab(tab.tabId, { kind: 'content/annotate', on: false });
       this.annotating = false;
     }
     this.pointing = on;
     if (!on) this.setDictationTarget(undefined);
-    for (const tab of this.current?.tabs ?? []) await sendToTab(tab.tabId, {kind:'content/point-annotate',on});
+    for (const tab of this.current?.tabs ?? []) await sendToTab(tab.tabId, { kind: 'content/point-annotate', on });
     this.broadcastState();
-    return {ok:true, pointing:on};
+    return { ok: true, pointing: on };
   }
 
-  private async savePointAnnotation(msg: Extract<RequestMessage, {kind:'point-annotation/save'}>, sender: chrome.runtime.MessageSender): Promise<{ok:boolean;error?:string}> {
+  private async savePointAnnotation(msg: Extract<RequestMessage, { kind: 'point-annotation/save' }>, sender: chrome.runtime.MessageSender): Promise<{ ok: boolean; error?: string }> {
     const session = this.current;
     const tabId = sender.tab?.id;
-    if (!session || this.paused || !this.pointing || tabId === undefined || !this.isSessionTab(tabId) || (sender.frameId ?? 0) !== 0) return {ok:false,error:'Resume recording and turn annotation on to add a comment.'};
-    const text = msg.text?.trim().slice(0,4000);
-    if (!text || !msg.rect || ![msg.rect.x,msg.rect.y,msg.rect.w,msg.rect.h,msg.viewport?.w,msg.viewport?.h].every(Number.isFinite) || msg.rect.w<=0 || msg.rect.h<=0 || msg.viewport.w<=0 || msg.viewport.h<=0) return {ok:false,error:'Select an element or area and enter a comment.'};
-    const image = await this.captureTabImage(tabId).catch(()=>undefined);
-    if (this.current !== session || this.paused) return {ok:false,error:'Recording ended before this comment was saved.'};
+    if (!session || this.paused || !this.pointing || tabId === undefined || !this.isSessionTab(tabId) || (sender.frameId ?? 0) !== 0) return { ok: false, error: 'Resume recording and turn annotation on to add a comment.' };
+    const text = msg.text?.trim().slice(0, 4000);
+    if (!text || !msg.rect || ![msg.rect.x, msg.rect.y, msg.rect.w, msg.rect.h, msg.viewport?.w, msg.viewport?.h].every(Number.isFinite) || msg.rect.w <= 0 || msg.rect.h <= 0 || msg.viewport.w <= 0 || msg.viewport.h <= 0) return { ok: false, error: 'Select an element or area and enter a comment.' };
+    const image = await this.captureTabImage(tabId).catch(() => undefined);
+    if (this.current !== session || this.paused) return { ok: false, error: 'Recording ended before this comment was saved.' };
     let screenshotAssetId: string | undefined;
     if (image) {
       const blob = await dataUrlToBlob(image);
-      if (this.current !== session || this.paused) return {ok:false,error:'Recording ended before this comment was saved.'};
-      const asset = await this.putAssetBlob('screenshot',blob,blob.type);
+      if (this.current !== session || this.paused) return { ok: false, error: 'Recording ended before this comment was saved.' };
+      const asset = await this.putAssetBlob('screenshot', blob, blob.type);
       screenshotAssetId = asset.id;
     }
-    if (this.current !== session || this.paused) return {ok:false,error:'Recording ended before this comment was saved.'};
-    const payload: AnnotationPayload = {shapes:[{tool:'text', text, color:'#2f6df0', strokeWidth:2, rect:msg.rect, targetDescriptor:msg.descriptor}],screenshotAssetId,viewport:msg.viewport};
-    this.recordEvent({type:'annotation',tabId,payload});
+    if (this.current !== session || this.paused) return { ok: false, error: 'Recording ended before this comment was saved.' };
+    const payload: AnnotationPayload = { shapes: [{ tool: 'text', text, color: '#2f6df0', strokeWidth: 2, rect: msg.rect, targetDescriptor: msg.descriptor }], screenshotAssetId, viewport: msg.viewport };
+    this.recordEvent({ type: 'annotation', tabId, payload });
     await this.writer?.flush();
     this.broadcastState();
-    return {ok:true};
+    return { ok: true };
   }
 
   private async toggleAnnotation(): Promise<boolean> {
@@ -1546,7 +1555,7 @@ class Orchestrator {
     if (previous === target) return;
     if (previous) this.closedDictation = { ...previous, until: Date.now() - this.sessionStartEpoch };
     this.dictationTarget = target;
-    if (this.micOn && !this.micStreaming) void this.sendToOffscreen({ kind: 'audio/dictation', on: !!target }).catch(() => {});
+    if (this.micOn && !this.micStreaming) void this.sendToOffscreen({ kind: 'audio/dictation', on: !!target }).catch(() => { });
   }
 
   /** The composer whose dictation window contains session time `t`, if any. */
@@ -1603,7 +1612,7 @@ class Orchestrator {
           (res && res.error) || 'Could not start the microphone.';
         // The offscreen document is shared with video capture — only tear it
         // down when video isn't using it.
-        if (!this.videoOn) await this.closeOffscreen().catch(() => {});
+        if (!this.videoOn) await this.closeOffscreen().catch(() => { });
       }
     } else {
       // Await the stop handshake so the offscreen has emitted + delivered its
@@ -1612,7 +1621,7 @@ class Orchestrator {
       await this.sendToOffscreen({ kind: 'audio/stop' });
       this.micOn = false;
       this.micStreaming = false;
-      if (!this.videoOn) await this.closeOffscreen().catch(() => {});
+      if (!this.videoOn) await this.closeOffscreen().catch(() => { });
     }
     this.broadcastState();
   }
@@ -1647,7 +1656,7 @@ class Orchestrator {
         this.lastError = undefined;
       } else {
         this.videoOn = false;
-        if (!this.micOn) await this.closeOffscreen().catch(() => {});
+        if (!this.micOn) await this.closeOffscreen().catch(() => { });
         throw new Error(
           (res && res.error) || 'Could not start tab video capture.',
         );
@@ -1657,7 +1666,7 @@ class Orchestrator {
       // segment before the document may be destroyed.
       await this.sendToOffscreen({ kind: 'video/stop' });
       this.videoOn = false;
-      if (!this.micOn) await this.closeOffscreen().catch(() => {});
+      if (!this.micOn) await this.closeOffscreen().catch(() => { });
     }
     this.broadcastState();
   }
@@ -1698,16 +1707,16 @@ class Orchestrator {
       RequestMessage,
       {
         kind:
-          | 'audio/start'
-          | 'audio/pause'
-          | 'audio/resume'
-          | 'audio/keyterms'
-          | 'audio/dictation'
-          | 'audio/stop'
-          | 'video/start'
-          | 'video/pause'
-          | 'video/resume'
-          | 'video/stop';
+        | 'audio/start'
+        | 'audio/pause'
+        | 'audio/resume'
+        | 'audio/keyterms'
+        | 'audio/dictation'
+        | 'audio/stop'
+        | 'video/start'
+        | 'video/pause'
+        | 'video/resume'
+        | 'video/stop';
       }
     >,
   ): Promise<
@@ -1826,7 +1835,7 @@ class Orchestrator {
     if (this.transRunning) return;
     this.transRunning = true;
     try {
-      for (;;) {
+      for (; ;) {
         const job = this.transQueue.shift();
         if (!job) break;
         try {
@@ -1856,7 +1865,7 @@ class Orchestrator {
   ): Promise<void> {
     let payload = event.payload as VoiceSegmentPayload;
     // Make sure the base event is durable before we overwrite it (put by id).
-    await this.writer?.flush().catch(() => {});
+    await this.writer?.flush().catch(() => { });
     let failure: string | undefined;
 
     try {
@@ -1911,7 +1920,7 @@ class Orchestrator {
       const failed = transcriptionFailure(payload, e);
       failure = failed.transcriptionError;
       const updated = { ...event, payload: failed } as SessionEvent;
-      await appendEvents([updated]).catch(() => {});
+      await appendEvents([updated]).catch(() => { });
       this.updateRecent(updated);
     } finally {
       const targetId = this.dictationJobs.get(event.id);
@@ -2052,7 +2061,7 @@ class Orchestrator {
       // (mirrors micOn — the user re-toggles to resume control).
       this.videoOn = false;
       this.annotating = false;
-    this.pointing = false;
+      this.pointing = false;
       this.recent = [];
       this.lastError = undefined;
       this.lastAnnotationShot = undefined;

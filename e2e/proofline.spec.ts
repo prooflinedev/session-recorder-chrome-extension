@@ -219,10 +219,18 @@ test('connecting Proofline populates and files a saved draft without personal re
     };
     else if (path.endsWith('/attachments')) json = { id: 'asset' };
     else if (path.endsWith('/issue')) {
-      expect(request.postDataJSON()).toMatchObject({
+      const issuePayload = request.postDataJSON();
+
+      expect(issuePayload).toMatchObject({
         repository_id: account.repositories[0]!.id,
-        title: 'Saved before connecting', body: 'Keep this manually written summary.',
+        title: 'Saved before connecting',
       });
+
+      expect(issuePayload.body).toContain('Keep this manually written summary.');
+      expect(issuePayload.body).toContain('### Recorded environment');
+      expect(issuePayload.body).toContain('**Browser:** Google Chrome');
+      expect(issuePayload.body).toContain('**Operating System:** Linux');
+      expect(issuePayload.body).toContain('**Viewport:** 1280 × 720');
       json = { request_id: request.postDataJSON().request_id, status: 'complete',
         number: 42, url: 'https://github.com/alice/product/issues/42' };
     } else if (path === '/auth/device') {

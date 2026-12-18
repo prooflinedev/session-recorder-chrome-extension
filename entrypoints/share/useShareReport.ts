@@ -293,8 +293,12 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
     });
   }
   const finalBody = state.publication && publicationReady(state.publication)
-    ? issueBody(state.draft, publicationUrl(state.publication))
-    : '';
+  ? issueBody(
+      state.draft,
+      publicationUrl(state.publication),
+      recording.current?.session.environment,
+    )
+  : '';
   function submitIssue() {
     return run('github', async (signal) => {
       await writes.current;
@@ -312,6 +316,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
             files: state.files,
             evidence: state.evidence,
             level: state.level,
+            environment: recording.current?.session.environment,
             signal,
             progress,
             stage: (stage) => dispatch({ type: 'stage', stage }),

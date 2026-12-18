@@ -257,6 +257,43 @@ describe('renderReport', () => {
     expect(() => renderReport(input)).not.toThrow();
   });
 
+  it('renders environment details when available', () => {
+    const input = buildSession();
+
+    input.session.environment = {
+      browser: 'Google Chrome',
+      browserVersion: '131.0.0.0',
+      operatingSystem: 'Linux',
+      viewportWidth: 1366,
+      viewportHeight: 768,
+      devicePixelRatio: 1,
+      language: 'en-US',
+      timezone: 'Asia/Kolkata',
+    };
+
+    const md = renderReport(input);
+
+    expect(md).toContain('## Environment');
+    expect(md).toContain('Google Chrome 131.0.0.0');
+    expect(md).toContain('Linux');
+    expect(md).toContain('1366 × 768');
+    expect(md).toContain('Device Pixel Ratio:** 1');
+    expect(md).toContain('en-US');
+    expect(md).toContain('Asia/Kolkata');
+  });
+
+  it('renders legacy sessions without environment information', () => {
+    const input = buildSession();
+
+    delete input.session.environment;
+
+    const md = renderReport(input);
+
+    expect(md).not.toContain('## Environment');
+    expect(md).toContain('# Session Report: Checkout flow');
+    expect(md).toContain('### Tabs');
+  });
+
   it('includes the header block', () => {
     const md = renderReport(buildSession());
     expect(md).toContain('# Session Report: Checkout flow');

@@ -155,6 +155,40 @@ function renderHeader(
   }
   lines.push('');
 
+  // Environment captured when the recording started.
+  if (session.environment) {
+    const env = session.environment;
+
+    lines.push('## Environment');
+    lines.push('');
+    lines.push(`- **Browser:** ${escapeInline(
+      env.browserVersion
+        ? `${env.browser} ${env.browserVersion}`
+        : env.browser,
+    )}`);
+    lines.push(`- **Operating System:** ${escapeInline(env.operatingSystem)}`);
+
+    if (env.viewportWidth != null && env.viewportHeight != null) {
+      lines.push(
+        `- **Viewport:** ${env.viewportWidth} × ${env.viewportHeight}`,
+      );
+    }
+
+    if (env.devicePixelRatio != null) {
+      lines.push(`- **Device Pixel Ratio:** ${env.devicePixelRatio}`);
+    }
+
+    if (env.language) {
+      lines.push(`- **Language:** ${escapeInline(env.language)}`);
+    }
+
+    if (env.timezone) {
+      lines.push(`- **Timezone:** ${escapeInline(env.timezone)}`);
+    }
+
+    lines.push('');
+  }
+
   // Tab registry.
   lines.push('### Tabs');
   lines.push('');
