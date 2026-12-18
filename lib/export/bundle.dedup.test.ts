@@ -113,6 +113,7 @@ describe('buildBundle asset dedup', () => {
       'report.md',
       'session.json',
       'MANIFEST.md',
+      'MANIFEST.json',
       'transcript.json',
     ]);
     const assetFiles = files.filter((f) => !textPaths.has(f.path));
