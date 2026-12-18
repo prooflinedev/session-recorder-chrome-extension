@@ -1212,6 +1212,10 @@ class Orchestrator {
   }): Promise<{ ok: boolean; error?: string }> {
     if (!this.current) return { ok: false, error: 'No active session.' };
     const blob = await dataUrlToBlob(msg.dataUrl);
+    const cap = this.current.settings.fileCapBytes;
+    if (blob.size > cap) {
+      return { ok: false, error: `${msg.fileName} is larger than the ${Math.round(cap / 1048576)} MB attachment limit.` };
+    }
     const asset = await this.putAssetBlob('file', blob, msg.mime);
     this.recordEvent({
       type: 'file-attached',
