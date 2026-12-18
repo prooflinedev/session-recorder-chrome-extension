@@ -36,6 +36,13 @@ recording:
 All of this is written to local browser storage. You can export a local ZIP or
 explicitly publish the selected report to Proofline or your Cloudflare Pages project.
 
+When a recording stops and a recorded stack trace names a page script, the
+extension requests that script and its published source map again, without
+cookies or other credentials, to show original file names, lines and function
+names beside the minified stack. Only those paths, positions and names are kept;
+source code embedded in a map is discarded. Scripts without a published map, and
+script URLs that redaction masked, are not looked up.
+
 ## Redaction
 
 Redaction is on by default. For supported structured capture fields, the extension

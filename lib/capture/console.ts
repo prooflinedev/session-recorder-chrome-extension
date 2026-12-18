@@ -38,7 +38,11 @@ interface RemoteObjectLike {
   preview?: { description?: string } & Record<string, unknown>;
 }
 
-/** Minimal shape of a CDP stack trace (only the fields we read). */
+/**
+ * Minimal shape of a CDP stack trace (only the fields we read). CDP counts
+ * `lineNumber` and `columnNumber` from 0; DevTools, editors and V8's own
+ * `Error.stack` text count from 1, so formatted locations add 1 to each.
+ */
 interface CallFrameLike {
   functionName?: string;
   url?: string;
@@ -329,7 +333,7 @@ function stringifyRemoteObject(obj: RemoteObjectLike | undefined): string {
   return '';
 }
 
-/** `url:lineNumber` from the first call frame, if present. */
+/** `url:line` (1-based) from the first call frame, if present. */
 function sourceFromStack(
   stackTrace: StackTraceLike | undefined,
   cleanUrl: (url: string) => string,
@@ -338,8 +342,15 @@ function sourceFromStack(
   if (!frame || typeof frame.url !== 'string' || frame.url.length === 0) {
     return undefined;
   }
-  const line = typeof frame.lineNumber === 'number' ? frame.lineNumber : 0;
-  return `${cleanUrl(frame.url)}:${line}`;
+  const line = typeof frame.lineNumber === 'number' ? `:${frame.lineNumber + 1}` : '';
+  return `${cleanUrl(frame.url)}${line}`;
+}
+
+/** `:line:column` in 1-based numbers, dropping whichever part CDP omitted. */
+function position(frame: CallFrameLike): string {
+  if (typeof frame.lineNumber !== 'number') return '';
+  const line = `:${frame.lineNumber + 1}`;
+  return typeof frame.columnNumber === 'number' ? `${line}:${frame.columnNumber + 1}` : line;
 }
 
 /** Format call frames into a readable multi-line stack, or undefined. */
@@ -352,9 +363,7 @@ function formatStack(
   const lines = frames.map((f) => {
     const fn = f.functionName && f.functionName.length > 0 ? f.functionName : '<anonymous>';
     const url = typeof f.url === 'string' ? cleanUrl(f.url) : '';
-    const line = typeof f.lineNumber === 'number' ? f.lineNumber : 0;
-    const col = typeof f.columnNumber === 'number' ? f.columnNumber : 0;
-    return url ? `    at ${fn} (${url}:${line}:${col})` : `    at ${fn}`;
+    return url ? `    at ${fn} (${url}${position(f)})` : `    at ${fn}`;
   });
   return lines.join('\n');
 }

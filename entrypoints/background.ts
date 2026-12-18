@@ -66,6 +66,7 @@ import {
 import { DebuggerManager } from '@/lib/capture/debugger';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
+import { resolveEventStacks } from '@/lib/capture/sourcemap-loader';
 import { ScreenshotScheduler } from '@/lib/capture/screenshots';
 import { MultiTabTracker } from '@/lib/capture/multitab';
 import { newId } from '@/lib/util/ids';
@@ -637,6 +638,8 @@ class Orchestrator {
     }
 
     session.endedAt = Date.now();
+    // Every event is stored now; resolve minified stacks before the report opens.
+    await this.resolveSourceStacks(session.id);
     session.status = 'stopped';
     await updateSession(session);
 
@@ -677,6 +680,19 @@ class Orchestrator {
     }).catch(() => { /* The original page-based name remains usable offline. */ });
 
     return { ok: true };
+  }
+
+  /**
+   * Add source-mapped stacks to the session's errors and console errors. Bounded
+   * by RESOLVE_BUDGET_MS; any failure keeps the recorded stacks.
+   */
+  private async resolveSourceStacks(sessionId: string): Promise<void> {
+    try {
+      const updated = await resolveEventStacks(await getEvents(sessionId));
+      await appendEvents(updated);
+    } catch {
+      // Recorded stacks remain complete evidence without their source maps.
+    }
   }
 
   private async pause(): Promise<{ ok: boolean }> {

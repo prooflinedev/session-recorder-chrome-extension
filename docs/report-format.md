@@ -106,6 +106,7 @@ Follow these steps in order:
 - cite timestamps. Asking the agent to reference `[mm:ss]` keeps its answer verifiable against the report and the screenshots.
 - trust the blockquotes. Markers and notes are you narrating your own intent. We never trim them, and they are the best anchor for what you expected.
 - follow `linkedRequestId`. Errors point at the network request that caused them. At every level we preserve that request's body, so the agent can inspect the exact failing payload.
+- start from the source-mapped stack. When the recorded page publishes source maps, an error's minified stack is followed by a `Source-mapped stack:` block naming the original file, line and function, such as `at applyCoupon (src/cart/Cart.ts:7:33)`. Frames from scripts without a map stay as recorded.
 - escalate verbosity surgically. If the agent needs one full body, re-export at L1 or L0 rather than dumping the whole session at full fidelity.
 
 ## Local and hosted reports

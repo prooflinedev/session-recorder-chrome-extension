@@ -226,7 +226,8 @@ bodies before emit.
 | `args`  | `string[]` (optional) | Individual stringified arguments. |
 | `repeat`| `number` (optional)   | Count of collapsed consecutive duplicates (same level and text within 1000 ms). |
 | `stack` | `string` (optional)   | Stack trace, when present. |
-| `source`| `string` (optional)   | Origin as `url:line`, from the first stack frame. |
+| `source`| `string` (optional)   | Origin as `url:line`, from the first stack frame. Lines are 1-based, as in DevTools. |
+| `sourceStack` | `string` (optional) | The `at …` frames of a stack in `text`, resolved through the scripts' source maps when the recording stops. Absent when no map applied. |
 
 ### `error`
 `ErrorPayload` records an error surfaced from any source. It is protected, and the
@@ -235,7 +236,8 @@ renderer isolates these with a `⚠` prefix.
 | Field            | Type                                             | Meaning |
 | ---------------- | ------------------------------------------------ | ------- |
 | `message`        | `string`                                         | Error message. |
-| `stack`          | `string` (optional)                              | Stack trace. |
+| `stack`          | `string` (optional)                              | Stack trace as recorded. Lines and columns are 1-based, as in DevTools. |
+| `sourceStack`    | `string` (optional)                              | `stack` resolved through the scripts' source maps when the recording stops: original file, line, column and function name. Frames without a map stay as recorded. |
 | `origin`         | `'exception' \| 'console' \| 'network' \| 'log'` | Where it came from: an uncaught exception, `console.error`, a network failure, or an error-level `Log.entryAdded`. |
 | `linkedRequestId`| `string` (optional)                              | The `net-request` this error is tied to. Its captured body is preserved by trimming. |
 | `repeat` | `number` (optional) | Number of consecutive duplicate errors collapsed by the trimmer. |

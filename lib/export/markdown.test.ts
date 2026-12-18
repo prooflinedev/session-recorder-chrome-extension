@@ -292,6 +292,23 @@ describe('renderReport', () => {
     expect(md).toContain('Order failed: server returned 500');
   });
 
+  it('renders a source-mapped stack after the recorded one', () => {
+    const input = buildSession();
+    const sourceStack = '    at applyCoupon (src/cart/Cart.ts:7:33)';
+    input.events = input.events.map((e) =>
+      e.type === 'error' || (e.type === 'console' && e.payload.level === 'warn')
+        ? ({ ...e, payload: { ...e.payload, sourceStack } } as SessionEvent)
+        : e);
+    const md = renderReport(input);
+    expect(md).toContain(
+      `at submit (checkout.js:42)\n\`\`\`\nSource-mapped stack:\n\`\`\`\n${sourceStack}\n\`\`\``,
+    );
+    expect(md).toContain(
+      `retrying order submission\n\`\`\`\nSource-mapped stack:\n\`\`\`\n${sourceStack}\n\`\`\``,
+    );
+    expect(renderReport(buildSession())).not.toContain('Source-mapped stack:');
+  });
+
   it('renders nav as a section break with a timestamp', () => {
     const md = renderReport(buildSession());
     expect(md).toMatch(/## \[00:00\] NAV https:\/\/app\.example\.com\/cart/);
