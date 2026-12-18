@@ -12,6 +12,7 @@
 - [Development, tests, permissions and releases](../DEVELOPMENT.md)
 - [Event schema](event-schema.md)
 - [Internal modules and contracts](internal-api.md)
+- [AI summary evidence retrieval and verification](evidence-retrieval.md)
 - [Chrome Web Store listing](store-listing.md)
 - [Automatic Chrome Web Store publishing](chrome-store-publishing.md)
 - [Product decisions](../PRODUCT.md) and [extension design system](../DESIGN.md)

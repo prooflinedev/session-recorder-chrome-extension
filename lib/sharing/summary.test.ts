@@ -178,3 +178,45 @@ describe('summary providers', () => {
     expect(body.messages[1].content).toBe('Annotation: Add help');
   });
 });
+
+it('sends a critical middle-recording diagnostic to the standalone provider', async () => {
+  const builder = new SessionBuilder();
+  for (let i = 0; i < 6; i++) builder.consoleLog('warn', `Early background warning ${i}`);
+  builder.error('TypeError: orderStatus is undefined');
+  builder.annotation([{ tool: 'text', text: 'Checkout shows a blank order status', color: '#fff', strokeWidth: 1 }]);
+  for (let i = 0; i < 6; i++) builder.consoleLog('warn', `Late background warning ${i}`);
+  const { session, events } = builder.build();
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ choices: [{ message: { content: JSON.stringify(draft) } }] }));
+  vi.stubGlobal('fetch', fetcher);
+  const config = { model: 'fixture', apiKey: '', baseUrl: 'http://localhost:11434/v1' };
+  const evidence = summaryEvidence(session, events, []);
+  await expect(generateSummary('compatible', config, evidence)).resolves.toEqual(draft);
+  const submitted: string = JSON.parse(fetcher.mock.calls[0]![1].body).messages[1].content;
+  expect(submitted).toContain('Checkout shows a blank order status');
+  expect(submitted).toContain('TypeError: orderStatus is undefined');
+  expect(submitted).toContain('1 additional diagnostic groups omitted');
+});
+
+it('keeps scroll boundaries and omits a malformed request without losing other evidence', () => {
+  const data = new SessionBuilder().scroll().consoleLog('info', 'boundary').scroll()
+    .net('GET', 'https://app.example/api/invalid', { status: 500 })
+    .error('Valid diagnostic').build();
+  const request = data.events[3]!;
+  Object.assign(request.payload, { method: { unexpected: 'value' } });
+  const evidence = summaryEvidence(data.session, data.events, []);
+  expect(evidence.match(/\] SCROLL/g)).toHaveLength(2);
+  expect(evidence).toContain('Valid diagnostic');
+  expect(evidence).not.toContain('/api/invalid');
+});
+
+it('retains valid evidence alongside malformed stored annotation shapes', () => {
+  const data = new SessionBuilder().annotation([
+    { tool: 'text', text: 'Keep the valid shape', color: '#fff', strokeWidth: 1 },
+  ]).error('Keep the valid diagnostic').build();
+  const annotation = data.events[0]!;
+  if (annotation.type !== 'annotation') throw new Error('Expected annotation fixture');
+  Object.assign(annotation.payload, { shapes: [null, ...annotation.payload.shapes] });
+  const context = summaryEvidence(data.session, data.events, []);
+  expect(context).toContain('Keep the valid shape');
+  expect(context).toContain('Keep the valid diagnostic');
+});

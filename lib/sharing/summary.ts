@@ -1,5 +1,11 @@
 import { applyLevel } from '@/lib/export/trimmer';
-import { formatClock, renderReport } from '@/lib/export/markdown';
+import { renderReport } from '@/lib/export/markdown';
+import {
+  ANNOTATIONS_HEADING, DIAGNOSTICS_HEADING, DIAGNOSTICS_LIMIT, NOTES_HEADING, TIMELINE_HEADING,
+  excerptSection, selectDiagnostics,
+} from '@/lib/evidence/budget';
+import { prepareSummaryEvents } from '@/lib/evidence/prepare';
+import { retrieveEvidence } from '@/lib/evidence/retrieve';
 import type { AssetMeta, Session, SessionEvent } from '@/lib/session/types';
 import { runProoflineAi, recordedEvidence } from '@/lib/proofline/ai';
 import type { SharingSettings } from './settings';
@@ -28,10 +34,11 @@ export function summaryEvidence(
   events: SessionEvent[],
   assets: AssetMeta[],
 ): string {
-  const trimmed = applyLevel(events, 'L3', {
+  const { graphEvents, annotations, notes, timelineInput } = prepareSummaryEvents(session, events);
+  const timeline = applyLevel(timelineInput, 'L3', {
     settings: session.settings,
     assetsById: new Map(assets.map((a) => [a.id, a])),
-  });
+  }).filter((event) => event.type !== 'session-note');
   const render = (rows: SessionEvent[]) =>
     renderReport({
       session,
@@ -40,49 +47,20 @@ export function summaryEvidence(
       level: 'L3',
       assetPath: () => undefined,
     });
-  const excerpt = (s: string, limit: number) =>
-    s.length <= limit
-      ? s
-      : `${s.slice(0, limit / 2)}\n[...excerpt omitted...]\n${s.slice(-limit / 2)}`;
-  const annotations = trimmed.filter((e) => e.type === 'annotation');
-  const notes = trimmed.filter((e) => ['note', 'marker', 'voice-segment'].includes(e.type));
-  const timeline = trimmed.filter((e) => !['annotation', 'note', 'marker', 'voice-segment', 'console', 'error', 'net-request', 'session-note'].includes(e.type));
-  return [
-    'ANNOTATIONS — primary reported concerns', excerpt(render(annotations), 24_000),
-    'NOTES AND NARRATION — reporter context', excerpt(render(notes), 12_000),
-    'INTERACTION TIMELINE — reproduction context', excerpt(render(timeline), 14_000),
-    'BACKGROUND DIAGNOSTICS — include only if related to the reported concern',
-    excerpt(compactDiagnostics(trimmed), 6_000),
-  ].join('\n\n').slice(0, SUMMARY_INPUT_LIMIT);
-}
-
-function compactDiagnostics(events: SessionEvent[]): string {
-  const groups = new Map<string, { t: number; message: string; count: number }>();
-  for (const event of events) {
-    let message: string;
-    let count = 1;
-    if (event.type === 'error') {
-      message = event.payload.message;
-      count = event.payload.repeat ?? 1;
-    } else if (event.type === 'console' && ['error', 'warn', 'warning'].includes(event.payload.level)) {
-      message = event.payload.text;
-      count = event.payload.repeat ?? 1;
-    } else if (event.type === 'net-request' && (event.payload.failed || (event.payload.status ?? 0) >= 400)) {
-      let url = event.payload.url;
-      try { const parsed = new URL(url); url = `${parsed.origin}${parsed.pathname}`; } catch { url = '[invalid URL]'; }
-      message = `${event.payload.method} ${url}: ${event.payload.status ?? 'failed'}`;
-    } else continue;
-    // CSP messages often differ only in a generated script hash.
-    message = message.replace(/sha(?:256|384|512)-[A-Za-z0-9+/=_-]+/g, '[script hash]').replace(/\s+/g, ' ').trim();
-    const existing = groups.get(message);
-    if (existing) existing.count += count;
-    else groups.set(message, { t: event.t, message, count });
-  }
-  const rows = [...groups.values()];
-  const selected = rows.length > 12 ? [...rows.slice(0, 6), ...rows.slice(-6)] : rows;
-  const lines = selected.map(({ t, message, count }) => `[${formatClock(t)}] ${message.slice(0, 350)}${message.length > 350 ? '…' : ''}${count > 1 ? ` (repeated ${count} times)` : ''}`);
-  if (rows.length > selected.length) lines.push(`[${rows.length - selected.length} additional diagnostic groups omitted; full details are in the report.]`);
-  return lines.join('\n') || 'None recorded.';
+  const section = (rows: SessionEvent[], limit: number) =>
+    // A captured line matching a managed field delimiter must stay in its field.
+    excerptSection(render(rows).split('\n').map((line) =>
+      [NOTES_HEADING, TIMELINE_HEADING, DIAGNOSTICS_HEADING].includes(line) ? `> ${line}` : line,
+    ).join('\n'), limit);
+  const prefix = [
+    ANNOTATIONS_HEADING, section(annotations, 24_000),
+    NOTES_HEADING, section(notes, 12_000),
+    TIMELINE_HEADING, section(timeline, 14_000),
+    DIAGNOSTICS_HEADING, '',
+  ].join('\n\n');
+  const budget = Math.min(DIAGNOSTICS_LIMIT, SUMMARY_INPUT_LIMIT - prefix.length);
+  const diagnostics = selectDiagnostics(retrieveEvidence(graphEvents, session.id), budget);
+  return prefix + diagnostics.text;
 }
 
 export function validateModelConfig(
