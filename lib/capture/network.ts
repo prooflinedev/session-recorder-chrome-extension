@@ -319,7 +319,7 @@ export class NetworkCapturer {
     const p = this.pending.get(requestId);
     if (!p) return;
     this.pending.delete(requestId);
-    const failureReason = asString(params.errorText);
+    const failureReason = failureReasonOf(params);
     this.completeHttp(tabId, p, { failed: true, failureReason });
   }
 
@@ -704,6 +704,18 @@ function asString(v: unknown): string | undefined {
 
 function asRecord(v: unknown): Record<string, unknown> | undefined {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : undefined;
+}
+
+/** CDP loadingFailed errorText, plus why Chrome blocked the request, if it says. */
+function failureReasonOf(params: Record<string, unknown>): string | undefined {
+  const errorText = asString(params.errorText);
+  const blocked = asString(params.blockedReason);
+  const cors = asString(asRecord(params.corsErrorStatus)?.corsError);
+  const reasons = [blocked && `blocked: ${blocked}`, cors && `CORS: ${cors}`]
+    .filter(Boolean)
+    .join('; ');
+  if (!reasons) return errorText;
+  return errorText ? `${errorText} (${reasons})` : reasons;
 }
 
 /** Merge a CDP header map ({name: value}) into an accumulator, stringifying. */
