@@ -651,3 +651,120 @@ describe('NetworkCapturer redirects', () => {
     expect(emitted).toHaveLength(0);
   });
 });
+
+describe('NetworkCapturer timing phases', () => {
+  // CDP ResourceTiming offsets are ms after requestTime (seconds, monotonic).
+  const NEW_CONNECTION = {
+    requestTime: 100.002,
+    proxyStart: -1,
+    proxyEnd: -1,
+    dnsStart: 1,
+    dnsEnd: 11,
+    connectStart: 11,
+    connectEnd: 41,
+    sslStart: 21,
+    sslEnd: 41,
+    sendStart: 41.4,
+    sendEnd: 42.4,
+    receiveHeadersEnd: 142.4,
+  };
+
+  async function capture(
+    response: Record<string, unknown>,
+  ): Promise<NetRequestPayload> {
+    const { cap, emitted } = makeCapturer({
+      send: vi.fn(async () => ({ body: '{}', base64Encoded: false })),
+    });
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 't-1',
+      request: { method: 'GET', url: 'https://api.example.com/orders', headers: {} },
+      timestamp: 100,
+      wallTime: 1_700_000_000,
+      type: 'Fetch',
+    });
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: 't-1',
+      response: { status: 200, headers: {}, mimeType: 'application/json', ...response },
+      type: 'Fetch',
+    });
+    cap.handle(1, 'Network.loadingFinished', { requestId: 't-1', timestamp: 100.18 });
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    return payloadOf(emitted[0]!);
+  }
+
+  it('records where the time went on a new connection, and the protocol', async () => {
+    const p = await capture({ protocol: 'h2', timing: NEW_CONNECTION });
+    expect(p.protocol).toBe('h2');
+    expect(p.timing).toEqual({
+      startedAt: 1_700_000_000_000,
+      durationMs: 180,
+      // Queued 2 ms before requestTime, then 1 ms before DNS started.
+      phases: { blocked: 3, dns: 10, connect: 30, ssl: 20, send: 1, wait: 100 },
+    });
+  });
+
+  it('marks phases a reused connection skipped as -1', async () => {
+    const p = await capture({
+      timing: {
+        ...NEW_CONNECTION,
+        dnsStart: -1,
+        dnsEnd: -1,
+        connectStart: -1,
+        connectEnd: -1,
+        sslStart: -1,
+        sslEnd: -1,
+      },
+    });
+    expect(p.timing?.phases).toEqual({
+      blocked: 43,
+      dns: -1,
+      connect: -1,
+      ssl: -1,
+      send: 1,
+      wait: 100,
+    });
+  });
+
+  it('records no phases when nothing went over the network', async () => {
+    const noTiming = await capture({});
+    expect(noTiming.timing).toEqual({ startedAt: 1_700_000_000_000, durationMs: 180 });
+    expect(noTiming.protocol).toBeUndefined();
+
+    const notSent = await capture({ timing: { ...NEW_CONNECTION, sendStart: -1 } });
+    expect(notSent.timing?.phases).toBeUndefined();
+  });
+
+  it('keeps the phases of each redirect hop', async () => {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'r-1',
+      request: { method: 'GET', url: 'https://example.com/old', headers: {} },
+      timestamp: 50,
+    });
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'r-1',
+      request: { method: 'GET', url: 'https://example.com/new', headers: {} },
+      timestamp: 50.2,
+      redirectResponse: {
+        status: 301,
+        headers: {},
+        protocol: 'http/1.1',
+        timing: { ...NEW_CONNECTION, requestTime: 50 },
+      },
+    });
+    cap.handle(1, 'Network.loadingFailed', {
+      requestId: 'r-1',
+      errorText: 'net::ERR_ABORTED',
+    });
+    await vi.waitFor(() => expect(emitted).toHaveLength(2));
+
+    const [hop1, hop2] = emitted.map(payloadOf);
+    expect(hop1!.protocol).toBe('http/1.1');
+    expect(hop1!.timing).toMatchObject({
+      durationMs: 200,
+      phases: { blocked: 1, dns: 10, connect: 30, ssl: 20, send: 1, wait: 100 },
+    });
+    expect(hop2!.protocol).toBeUndefined();
+    expect(hop2!.timing?.phases).toBeUndefined();
+  });
+});

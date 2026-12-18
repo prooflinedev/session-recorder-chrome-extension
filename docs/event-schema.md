@@ -194,7 +194,8 @@ bodies before emit.
 | `responseHeaders`| `NetHeader[]`           | Response headers (redacted). |
 | `requestBody`    | `NetBody` (optional)    | Request body (see below). |
 | `responseBody`   | `NetBody` (optional)    | Response body (see below). |
-| `timing`         | `{ startedAt: number; durationMs?: number }` (optional) | Timing. |
+| `timing`         | `{ startedAt: number; durationMs?: number; phases?: NetTimingPhases }` (optional) | Start (epoch ms) and duration until the body finished or the next redirect hop began. `phases` is present when Chrome reported network timing. |
+| `protocol`       | `string` (optional)     | Response protocol as Chrome reports it: `http/1.1`, `h2`, `h3`, and so on. |
 | `initiator`      | `string` (optional)     | Initiator type or description. |
 | `failed`         | `boolean` (optional)    | True when the request failed with a network error. Scores highest. |
 | `failureReason`  | `string` (optional)     | CDP failure reason when `failed`. |
@@ -213,6 +214,12 @@ bodies before emit.
 - `originalSize` is the original size in bytes, before truncation
 - `assetId` is the id of the full body, stored as a `net-body` asset when it overflowed the inline cap
 - `base64` is true when `text` is base64 (a binary body)
+
+`NetTimingPhases` is `{ blocked, dns, connect, ssl, send, wait }`, whole milliseconds named after HAR 1.2 `timings`:
+- `blocked` runs from the request's start, including queueing and proxy negotiation, to its first DNS, connect or send activity
+- `dns`, `connect` and `ssl` are -1 when they did not happen, as on a reused connection. `connect` includes `ssl`
+- `send` is the time to send the request and `wait` the time from then until the response headers arrived
+- `phases` is absent when nothing was sent over the network, such as for a memory-cache or service-worker response
 
 `WsFrame` is `{ dir: 'sent' | 'recv'; opcode: number; ts: number; text?: string; truncated?: boolean }`. `ts` is milliseconds from session start.
 
