@@ -396,6 +396,54 @@ describe('redactUrl — credential carriers (issues #61, #83)', () => {
     );
   });
 
+  it('masks the whole password when it contains colons, keeping the username', () => {
+    expect(
+      redactUrl(
+        'https://deploy:pa:ss:word@internal.example.com/logs',
+        EMPTY_RULES,
+      ),
+    ).toBe(`https://deploy:${REDACTED}@internal.example.com/logs`);
+  });
+
+  it('masks colon-bearing passwords in scheme-less URLs and before a query string', () => {
+    expect(redactUrl('//deploy:pa:ss@example.com/a?x=1', EMPTY_RULES)).toBe(
+      `//deploy:${REDACTED}@example.com/a?x=1`,
+    );
+    expect(
+      redactUrl('https://deploy:pa:ss@example.com/a?x=1', EMPTY_RULES),
+    ).toBe(`https://deploy:${REDACTED}@example.com/a?x=1`);
+  });
+
+  it('keeps an IPv6 host and port intact while masking a colon-bearing password', () => {
+    expect(redactUrl('https://u:pa:ss@[::1]:8080/a', EMPTY_RULES)).toBe(
+      `https://u:${REDACTED}@[::1]:8080/a`,
+    );
+    expect(redactUrl('https://[::1]:8080/a', EMPTY_RULES)).toBe(
+      'https://[::1]:8080/a',
+    );
+  });
+
+  it('masks a password holding raw and percent-encoded colons alike', () => {
+    expect(redactUrl('https://u:pa%3Ass:tail@example.com/a', EMPTY_RULES)).toBe(
+      `https://u:${REDACTED}@example.com/a`,
+    );
+  });
+
+  it('masks a password holding a raw @ up to the last @ of the userinfo', () => {
+    expect(redactUrl('https://u:pa@ss@example.com/a', EMPTY_RULES)).toBe(
+      `https://u:${REDACTED}@example.com/a`,
+    );
+  });
+
+  it('leaves userinfo without a password and @ in the path untouched', () => {
+    expect(redactUrl('https://user@example.com/a', EMPTY_RULES)).toBe(
+      'https://user@example.com/a',
+    );
+    expect(redactUrl('https://example.com/a@b', EMPTY_RULES)).toBe(
+      'https://example.com/a@b',
+    );
+  });
+
   it('follows absolute nested URL carriers and redacts their secrets', () => {
     const out = redactUrl(
       'https://app.example.com/callback?redirect=https://inner.example.com/auth?token=sekret&next=/home',
