@@ -276,9 +276,33 @@ function looksLikeUrl(value: string): boolean {
 /**
  * Mask the password in a `scheme://user:password@host` (or scheme-less
  * `//user:password@host`) URL head. The username is kept as evidence.
+ *
+ * The authority is split structurally instead of with one character class:
+ * userinfo ends at the last `@`, the username ends at the first `:`, and the
+ * rest of the userinfo is the password. That way a `:` inside the password
+ * (RFC 3986 percent-encoded or not) can never be mistaken for the separator,
+ * and an IPv6 host or `:port` after the `@` is left intact.
  */
 function maskUserinfoPassword(head: string): string {
-  return head.replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/[^/?#@]*):[^/@]*@/i, `$1:${REDACTED}@`);
+  const scheme = head.match(/^(?:[a-z][a-z0-9+.-]*:)?\/\//i);
+  if (!scheme) return head;
+
+  const prefix = scheme[0];
+  const rest = head.slice(prefix.length);
+  const authorityEnd = rest.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
+  const tail = authorityEnd === -1 ? '' : rest.slice(authorityEnd);
+
+  const at = authority.lastIndexOf('@');
+  if (at === -1) return head;
+  const userinfo = authority.slice(0, at);
+  const hostPort = authority.slice(at + 1);
+
+  const colon = userinfo.indexOf(':');
+  if (colon === -1) return head;
+  const username = userinfo.slice(0, colon);
+
+  return `${prefix}${username}:${REDACTED}@${hostPort}${tail}`;
 }
 
 function redactUrlAtDepth(url: string, rules: RedactionRules, depth: number): string {
