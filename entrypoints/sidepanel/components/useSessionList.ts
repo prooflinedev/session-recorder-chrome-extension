@@ -43,11 +43,7 @@ export function useSessionList() {
 
   // Id of the recording whose delete is waiting for the Undo countdown.
   const [pendingId, setPendingId] = useState<string | null>(null);
-
-  const waiting = useRef<{
-    id: string;
-    timer: number;
-  } | null>(null);
+  const bannerTimer = useRef<number | null>(null);
 
   // Load saved recordings and listen for external updates.
   useEffect(() => {
@@ -94,74 +90,54 @@ export function useSessionList() {
     };
   }, [liveSessionId, recording]);
 
-  // Cancel an existing countdown without deleting its recording.
-  function cancelTimer() {
-    const current = waiting.current;
+  function clearBanner() {
+    if (bannerTimer.current !== null) window.clearTimeout(bannerTimer.current);
+    bannerTimer.current = null;
+    setPendingId(null);
+  }
 
-    if (current) {
-      window.clearTimeout(current.timer);
+  // The background owns the real delete; this timer only controls the banner.
+  async function remove(id: string) {
+    if (pendingId === id) return;
+
+    try {
+      const res = await sendMessage({
+        kind: 'session/deleteLater',
+        sessionId: id,
+        delayMs: UNDO_MS,
+      });
+      if (!res?.ok) return; // not scheduled, so keep the row visible
+    } catch {
+      return;
     }
 
-    waiting.current = null;
-    setPendingId(null);
-  }
-
-  // Permanently delete the recording after the countdown.
-  function commit() {
-    const current = waiting.current;
-
-    if (!current) return;
-
-    window.clearTimeout(current.timer);
-    waiting.current = null;
-    setPendingId(null);
-
-    dispatch({ type: 'removed', id: current.id });
-
-    void sendMessage({
-      kind: 'session/delete',
-      sessionId: current.id,
-    });
-  }
-
-  // Start a five-second Undo period. The row is hidden right away,
-  // but the real delete is only sent when the countdown ends.
-  function remove(id: string) {
-    // Ignore a duplicate invoke for the same id (StrictMode / event bubbling).
-    if (waiting.current?.id === id) return;
-
-    // Finish any previous pending deletion before starting another.
-    commit();
-
-    const timer = window.setTimeout(() => {
-      commit();
-    }, UNDO_MS);
-
-    waiting.current = { id, timer };
+    clearBanner();
     setPendingId(id);
+    bannerTimer.current = window.setTimeout(() => {
+      dispatch({ type: 'removed', id });
+      clearBanner();
+    }, UNDO_MS);
   }
 
   // Cancel the pending deletion and bring the row back.
-  function undo() {
-    cancelTimer();
+  async function undo() {
+    const id = pendingId;
+    if (!id) return;
+    clearBanner();
+    try {
+      await sendMessage({ kind: 'session/undoDelete', sessionId: id });
+    } catch {
+      /* the row stays visible either way */
+    }
   }
 
-  // Finish a pending deletion when leaving the list.
-  useEffect(() => {
-    return () => {
-      const current = waiting.current;
-
-      if (current) {
-        window.clearTimeout(current.timer);
-        waiting.current = null;
-
-        void sendMessage({
-          kind: 'session/delete',
-          sessionId: current.id,
-        });
-      }
-    };
-  }, []);
+  // Leaving the list only stops the banner timer. The background still finishes the delete.
+  useEffect(
+    () => () => {
+      if (bannerTimer.current !== null) window.clearTimeout(bannerTimer.current);
+    },
+    [],
+  );
 
   return {
     ...state,

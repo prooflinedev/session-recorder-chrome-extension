@@ -39,6 +39,8 @@ export type RequestMessage =
   | { kind: 'session/list' }
   | { kind: 'session/get'; sessionId: string }
   | { kind: 'session/delete'; sessionId: string }
+  | { kind: 'session/deleteLater'; sessionId: string; delayMs: number } // NEW
+  | { kind: 'session/undoDelete'; sessionId: string } // NEW
   | { kind: 'session/rename'; sessionId: string; name: string }
   // --- capture (content -> bg) ---
   | { kind: 'capture/event'; event: RawEvent }
@@ -137,6 +139,8 @@ export type ResponseFor = {
   'session/list': { sessions: Session[] };
   'session/get': { session: Session | null };
   'session/delete': { ok: boolean };
+  'session/deleteLater': { ok: boolean }; // NEW
+  'session/undoDelete': { ok: boolean }; // NEW
   'session/rename': { ok: boolean };
   'capture/event': { ok: boolean };
   'capture/fileBlob': { ok: boolean };

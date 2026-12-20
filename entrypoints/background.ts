@@ -125,7 +125,7 @@ function errMessage(e: unknown): string {
 }
 
 /** Decode a base64 (no data: prefix) string to bytes, in a service worker. */
-function base64ToBytes(base64: string): Uint8Array {
+function base64ToBytes(base64: string) {
   const bin = atob(base64);
   const len = bin.length;
   const bytes = new Uint8Array(len);
@@ -187,6 +187,8 @@ class Orchestrator {
   private lastError: string | undefined;
   /** The most recently stopped session, kept in state until dismissed/replaced. */
   private lastStopped: Session | null = null;
+  // STEP 2: recordings waiting out their Undo countdown, keyed by session id.
+  private pendingDeletes = new Map<string, ReturnType<typeof setTimeout>>();
   /** Synchronous guard so concurrent rehydrate() calls don't double-run. */
   private rehydrating = false;
   /** True while the mic is streaming live transcripts (vs batch segments). */
@@ -975,6 +977,39 @@ class Orchestrator {
     return Promise.resolve(this.handleMessage(msg, sender));
   }
 
+  // STEP 2: delayed delete with Undo. The background owns the timer, so closing
+  // the side panel or starting a recording can no longer cancel or hasten it.
+  private scheduleDelete(sessionId: string, delayMs: number): void {
+    const existing = this.pendingDeletes.get(sessionId);
+    if (existing) clearTimeout(existing);
+    this.pendingDeletes.set(
+      sessionId,
+      setTimeout(() => void this.finishDelete(sessionId), delayMs),
+    );
+  }
+
+  private async undoDelete(sessionId: string): Promise<boolean> {
+    const timer = this.pendingDeletes.get(sessionId);
+    if (!timer) return false;
+    clearTimeout(timer);
+    this.pendingDeletes.delete(sessionId);
+    const s = await getSession(sessionId);
+    if (s) broadcast({ kind: 'session/updated', session: s }); // list reloads, row returns
+    return true;
+  }
+
+  private async finishDelete(sessionId: string): Promise<void> {
+    this.pendingDeletes.delete(sessionId);
+    try {
+      if (this.current?.id === sessionId) await this.stop();
+      await deleteSession(sessionId);
+    } catch (err) {
+      console.error('Delete failed', err);
+      const s = await getSession(sessionId).catch(() => null);
+      if (s) broadcast({ kind: 'session/updated', session: s }); // restores the row
+    }
+  }
+
   private async handleMessage(
     msg: RequestMessage,
     sender: chrome.runtime.MessageSender,
@@ -993,8 +1028,13 @@ class Orchestrator {
         return this.buildState();
 
       // --- session data ---
+      // STEP 2: rows waiting out their Undo countdown stay hidden.
       case 'session/list':
-        return { sessions: await listSessions() };
+        return {
+          sessions: (await listSessions()).filter(
+            (s) => !this.pendingDeletes.has(s.id),
+          ),
+        };
       case 'session/get':
         return { session: (await getSession(msg.sessionId)) ?? null };
       case 'session/delete': {
@@ -1002,6 +1042,13 @@ class Orchestrator {
         await deleteSession(msg.sessionId);
         return { ok: true };
       }
+      // STEP 2
+      case 'session/deleteLater':
+        this.scheduleDelete(msg.sessionId, msg.delayMs);
+        return { ok: true };
+      // STEP 2
+      case 'session/undoDelete':
+        return { ok: await this.undoDelete(msg.sessionId) };
       case 'session/rename': {
         const s = await getSession(msg.sessionId);
         if (s) {

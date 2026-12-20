@@ -31,10 +31,10 @@ function Harness() {
   return null;
 }
 
-function deleteCalls() {
+function callsOfKind(kind: string) {
   return sendMessage.mock.calls
     .map((call) => call[0])
-    .filter((msg) => msg.kind === 'session/delete');
+    .filter((msg) => msg.kind === kind);
 }
 
 describe('useSessionList undo delete', () => {
@@ -62,40 +62,62 @@ describe('useSessionList undo delete', () => {
     vi.useRealTimers();
   });
 
-  it('hides the row, waits 5 seconds, then deletes', async () => {
+  it('hides the row and asks the background to delete it after 5 seconds', async () => {
     await act(async () => {
-      latest.remove('a');
+      await latest.remove('a');
     });
 
     expect(latest.pending).toBe(true);
     expect(latest.sessions.map((s) => s.id)).toEqual(['b']);
-    expect(deleteCalls()).toHaveLength(0);
+    expect(callsOfKind('session/deleteLater')).toEqual([
+      { kind: 'session/deleteLater', sessionId: 'a', delayMs: 5000 },
+    ]);
+    // The panel never deletes by itself: the background owns the timer.
+    expect(callsOfKind('session/delete')).toHaveLength(0);
 
     await act(async () => {
       vi.advanceTimersByTime(5000);
     });
 
     expect(latest.pending).toBe(false);
-    expect(deleteCalls()).toEqual([
-      { kind: 'session/delete', sessionId: 'a' },
-    ]);
+    expect(latest.sessions.map((s) => s.id)).toEqual(['b']);
+    expect(callsOfKind('session/delete')).toHaveLength(0);
   });
 
-  it('undo brings the row back and never deletes', async () => {
+  it('undo brings the row back and tells the background to cancel', async () => {
     await act(async () => {
-      latest.remove('a');
+      await latest.remove('a');
     });
     await act(async () => {
-      latest.undo();
+      await latest.undo();
     });
 
     expect(latest.pending).toBe(false);
     expect(latest.sessions.map((s) => s.id)).toEqual(['a', 'b']);
+    expect(callsOfKind('session/undoDelete')).toEqual([
+      { kind: 'session/undoDelete', sessionId: 'a' },
+    ]);
 
     await act(async () => {
       vi.advanceTimersByTime(5000);
     });
 
-    expect(deleteCalls()).toHaveLength(0);
+    expect(latest.sessions.map((s) => s.id)).toEqual(['a', 'b']);
+    expect(callsOfKind('session/delete')).toHaveLength(0);
+  });
+
+  it('keeps the row visible when the background cannot schedule the delete', async () => {
+    sendMessage.mockImplementation(async (msg: { kind: string }) => {
+      if (msg.kind === 'session/list') return { sessions: SESSIONS };
+      if (msg.kind === 'session/deleteLater') throw new Error('no connection');
+      return { ok: true };
+    });
+
+    await act(async () => {
+      await latest.remove('a');
+    });
+
+    expect(latest.pending).toBe(false);
+    expect(latest.sessions.map((s) => s.id)).toEqual(['a', 'b']);
   });
 });

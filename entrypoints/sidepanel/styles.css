@@ -664,6 +664,9 @@ button {
 
 /* Undo banner shown for 5 seconds after a recording is deleted. */
 .sessions__undo {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
