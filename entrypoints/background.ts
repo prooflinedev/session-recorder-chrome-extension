@@ -23,6 +23,7 @@ import { defineBackground } from 'wxt/utils/define-background';
 
 import {
   broadcast,
+  isPrivilegedAgentSender,
   onMessage,
   OFFSCREEN_MARKER,
   queryTabTopFrame,
@@ -195,6 +196,12 @@ class Orchestrator {
   private lastStopped: Session | null = null;
   /** In-flight rehydration promise so concurrent calls & agent APIs await recovery cleanly. */
   private rehydratePromise: Promise<void> | null = null;
+  /**
+   * Session tabs whose debugger the user detached via Chrome's "cancel"
+   * infobar. Screenshot capture honours that choice: no `captureVisibleTab`
+   * fallback runs for them until the debugger is attached again.
+   */
+  private readonly userDetachedTabs = new Set<number>();
   /** True while the mic is streaming live transcripts (vs batch segments). */
   private micStreaming = false;
   private dictationTarget?: DictationTarget;
@@ -251,6 +258,7 @@ class Orchestrator {
         this.updateRecent(updated);
       },
       sessionStart: () => this.sessionStartEpoch,
+      canEmit: () => this.current !== null && !this.paused,
       storeScreenshot: this.storeScreenshot,
     });
 
@@ -380,6 +388,7 @@ class Orchestrator {
     if (this.current) {
       return { ok: false, error: 'A session is already recording.' };
     }
+    this.userDetachedTabs.clear();
 
     const defaults = await this.loadDefaultSettings();
     const settings: CaptureSettings = {
@@ -465,7 +474,15 @@ class Orchestrator {
     // Always begin with a screenshot of the starting page, regardless of the
     // screenshot policy. Best-effort: uses CDP when attached, or falls back to
     // captureVisibleTab when an external debugger holds the active tab.
-    await this.screenshots.capture(tabId, 'nav', 'Session start');
+    // Right after debugger attach, Chrome's infobar can transiently reset the
+    // compositor surface, so retry once briefly if the first attempt misses.
+    const capturedStart = await this.screenshots.capture(tabId, 'nav', 'Session start');
+    if (!capturedStart && this.current === session && !this.paused) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      if (this.current === session && !this.paused) {
+        await this.screenshots.capture(tabId, 'nav', 'Session start');
+      }
+    }
 
     if (degradedReason) {
       this.recordEvent({
@@ -473,7 +490,7 @@ class Orchestrator {
         tabId,
         payload: {
           kind: 'warning',
-          text: `Deep capture unavailable (network/console/screenshots off): ${degradedReason}. Interactions, navigation, voice, annotations and files are still being recorded.`,
+          text: `Deep capture unavailable (network/console off; screenshots only while the tab is active): ${degradedReason}. Interactions, navigation, voice, annotations and files are still being recorded.`,
         },
       });
     }
@@ -572,6 +589,7 @@ class Orchestrator {
         await this.dbg.attach(tabId);
         info.attached = true;
         info.attachedAt = Date.now();
+        this.userDetachedTabs.delete(tabId);
       } catch (e) {
         degradedReason = errMessage(e);
       }
@@ -781,10 +799,20 @@ class Orchestrator {
       info.attached = false;
       info.detachedAt = Date.now();
     }
+    // The user dismissed Chrome's debugging infobar: respect that and keep
+    // screenshots off for this tab instead of silently switching to the
+    // captureVisibleTab fallback.
+    const byUser = reason === 'canceled_by_user';
+    if (byUser) this.userDetachedTabs.add(tabId);
     this.recordEvent({
       type: 'session-note',
       tabId,
-      payload: { kind: 'detach', text: `Debugger detached from tab ${tabId} (${reason}).` },
+      payload: {
+        kind: 'detach',
+        text: byUser
+          ? `Debugger detached from tab ${tabId} (${reason}). Screenshots for this tab are paused until re-attach.`
+          : `Debugger detached from tab ${tabId} (${reason}).`,
+      },
     });
 
     // Keep the session alive even if nothing is attached — just note it.
@@ -793,7 +821,7 @@ class Orchestrator {
         type: 'session-note',
         payload: {
           kind: 'warning',
-          text: 'All tabs are detached; recording continues but capture is paused until re-attach.',
+          text: 'All tabs are detached; recording continues but network/console capture is paused until re-attach.',
         },
       });
     }
@@ -992,7 +1020,11 @@ class Orchestrator {
    * graceful degraded path. Not reachable from web pages.
    */
   dispatchForTest(msg: RequestMessage, senderTabId?: number): Promise<unknown> {
+    // Mirrors a real same-extension sender: with a tab id it looks like this
+    // extension's content script in that tab (no extension URL), without one
+    // like the service worker itself.
     const sender = {
+      id: chrome.runtime.id,
       tab:
         senderTabId !== undefined
           ? ({ id: senderTabId } as chrome.tabs.Tab)
@@ -1565,7 +1597,18 @@ class Orchestrator {
     quality: number,
   ): Promise<{ data: string }> {
     if (this.dbg.isAttached(tabId)) {
-      return this.dbg.captureScreenshot(tabId, quality);
+      try {
+        return await this.dbg.captureScreenshot(tabId, quality);
+      } catch {
+        // CDP Page.captureScreenshot can transiently fail (e.g. compositor
+        // reset right after debugger attach); fall through to the active-tab
+        // captureVisibleTab fallback below.
+      }
+    }
+    if (this.userDetachedTabs.has(tabId)) {
+      throw new Error(
+        `Debugger for tab ${tabId} was detached by the user; screenshots stay paused.`,
+      );
     }
     const tabBefore = await chrome.tabs.get(tabId);
     if (!tabBefore.active) {
@@ -2203,6 +2246,7 @@ class Orchestrator {
           await this.dbg.attach(t.tabId);
           t.attached = true;
           t.attachedAt = Date.now();
+          this.userDetachedTabs.delete(t.tabId);
           delete t.detachedAt;
           await this.ensureContentScripts(t.tabId);
           await sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: live.settings.hoverDwellMs });
@@ -2329,31 +2373,11 @@ class Orchestrator {
   // --------------------------------------------------------------------------
 
   private assertPrivilegedSender(sender: chrome.runtime.MessageSender): void {
-    const extRoot = chrome.runtime.getURL('');
-    const extOrigin = extRoot.replace(/\/$/, '');
-    const sameExtension = !sender.id || sender.id === chrome.runtime.id;
-    const urlAllowed =
-      typeof sender.url === 'string' && sender.url.startsWith(extRoot);
-    const originAllowed =
-      typeof sender.origin === 'string' && sender.origin === extOrigin;
-
-    if (!sameExtension) {
-      throw new Error(
-        'Privileged agent API is restricted to extension contexts.',
-      );
-    }
-    if (sender.tab != null) {
-      if (!urlAllowed && !originAllowed) {
-        throw new Error(
-          'Privileged agent API is restricted to extension contexts.',
-        );
-      }
-      return;
-    }
-    if (
-      (sender.url !== undefined && !urlAllowed) ||
-      (sender.origin !== undefined && !originAllowed)
-    ) {
+    const allowed = isPrivilegedAgentSender(sender, {
+      id: chrome.runtime.id,
+      rootUrl: chrome.runtime.getURL(''),
+    });
+    if (!allowed) {
       throw new Error(
         'Privileged agent API is restricted to extension contexts.',
       );
@@ -2415,6 +2439,8 @@ class Orchestrator {
 
   async agentCaptureKeyframe(reason?: string): Promise<{ ok: boolean }> {
     await this.ensureRehydrated();
+    // Paused sessions drop screenshot events; never report a phantom keyframe.
+    if (!this.current || this.paused) return { ok: false };
     const tabId = await this.activeSessionTabId();
     if (tabId < 0) return { ok: false };
     const ok = await this.screenshots.capture(tabId, 'manual', reason);

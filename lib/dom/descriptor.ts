@@ -28,10 +28,19 @@ const BLOCK_TEXT_TAGS: ReadonlySet<string> = new Set([
   'p',
   'div',
   'li',
+  'ul',
+  'ol',
+  'dl',
   'br',
+  'hr',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
   'tr',
   'td',
   'th',
+  'caption',
   'dt',
   'dd',
   'h1',
@@ -42,10 +51,41 @@ const BLOCK_TEXT_TAGS: ReadonlySet<string> = new Set([
   'h6',
   'section',
   'article',
+  'aside',
+  'nav',
+  'main',
   'header',
   'footer',
+  'form',
+  'fieldset',
+  'legend',
+  'figure',
+  'figcaption',
+  'blockquote',
+  'pre',
+  'address',
+  'details',
+  'summary',
+  'dialog',
   'option',
 ]);
+
+/**
+ * Value-bearing form controls whose descendant text is their value / option
+ * list rather than rendered label copy. Never flattened into another element's
+ * text (a `<textarea>`'s text node is its default value).
+ */
+const VALUE_CONTROL_TAGS: ReadonlySet<string> = new Set(['textarea', 'select']);
+
+/**
+ * Custom value-bearing widgets. Their content is skipped while flattening the
+ * text of an ancestor / label when the widget itself is sensitive.
+ */
+const CUSTOM_VALUE_CONTROL_SELECTOR =
+  '[role="combobox"], [role="listbox"], [role="textbox"], [role="searchbox"], [role="spinbutton"], [contenteditable]:not([contenteditable="false"])';
+
+/** Container controls whose descendants inherit sensitivity (e.g. options in a sensitive listbox). */
+const SENSITIVE_CONTAINER_CONTROL_SELECTOR = `select, ${CUSTOM_VALUE_CONTROL_SELECTOR}`;
 
 /** Matches names/ids/autocomplete tokens/placeholders of secret-bearing fields. */
 const SENSITIVE_RE = /pass|secret|token|cc-|card|cvv|ssn/i;
@@ -96,12 +136,150 @@ function isElement(node: Node | null): node is Element {
   return node != null && node.nodeType === 1;
 }
 
+function safeMatches(el: Element, selector: string): boolean {
+  return typeof el.matches === 'function' && el.matches(selector);
+}
+
+function closestMatching(el: Element | null, selector: string): Element | null {
+  if (!el) return null;
+  if (typeof el.closest === 'function') return el.closest(selector);
+  for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+    if (safeMatches(cur, selector)) return cur;
+  }
+  return null;
+}
+
+/** Walk all wrapping ancestor `<label>` elements, nearest first, safe if `.closest` is absent. */
+function wrappingLabels(el: Element): Element[] {
+  const out: Element[] = [];
+  let cur: Element | null = el.parentElement;
+  while (cur) {
+    if (typeof cur.closest === 'function') {
+      const lbl = cur.closest('label');
+      if (!lbl) break;
+      out.push(lbl);
+      cur = lbl.parentElement;
+    } else {
+      if (cur.tagName?.toLowerCase() === 'label') out.push(cur);
+      cur = cur.parentElement;
+    }
+  }
+  return out;
+}
+
+/** Find an element by id within `el`'s root (document, ShadowRoot, or detached subtree). */
+function findElementById(el: Element, id: string): Element | null {
+  const root =
+    typeof el.getRootNode === 'function' ? el.getRootNode() : el.ownerDocument;
+  if (
+    root &&
+    'getElementById' in root &&
+    typeof (root as Document).getElementById === 'function'
+  ) {
+    const found = (root as Document).getElementById(id);
+    if (found) return found;
+  }
+  if (
+    root &&
+    'querySelector' in root &&
+    typeof (root as ParentNode).querySelector === 'function'
+  ) {
+    const found = (root as ParentNode).querySelector(`#${cssEscape(id)}`);
+    if (found) return found;
+  }
+  return el.ownerDocument?.getElementById(id) ?? null;
+}
+
+/**
+ * Collect raw text inside `root` while excluding `exclude` (typically the
+ * control itself), without skipping `[hidden]` or `[data-sr-redact]` nodes so
+ * screen-reader-only or redacted sensitivity labels are still detected while
+ * a custom control's own options/value cannot cause false positives.
+ */
+function rawLabelText(root: Element, exclude: Element): string {
+  if (root === exclude) return '';
+  if (!root.firstChild) return root.textContent ?? '';
+  const parts: string[] = [];
+  const walk = (node: Node) => {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (child === exclude) continue;
+      if (child.nodeType === 3) {
+        if (child.nodeValue) parts.push(child.nodeValue);
+      } else if (child.nodeType === 1) {
+        const childEl = child as Element;
+        const childTag = childEl.tagName.toLowerCase();
+        // Never treat nested value-bearing controls' options or values as label copy.
+        if (
+          VALUE_CONTROL_TAGS.has(childTag) ||
+          safeMatches(childEl, CUSTOM_VALUE_CONTROL_SELECTOR)
+        ) {
+          continue;
+        }
+        const isBlock = BLOCK_TEXT_TAGS.has(childTag);
+        if (isBlock) parts.push(' ');
+        walk(childEl);
+        if (isBlock) parts.push(' ');
+      }
+    }
+  };
+  walk(root);
+  return parts.join('');
+}
+
 /** True when `el` is (or sits inside) a `[data-sr-redact]` region or recorder overlay. */
 export function isRedactedOrOverlay(el: Element): boolean {
   if (isAnnotationOverlay(el)) return true;
-  if (el.closest(OVERLAY_HOST_SELECTOR)) return true;
-  if (el.closest('[data-sr-redact]')) return true;
+  if (closestMatching(el, OVERLAY_HOST_SELECTOR)) return true;
+  if (closestMatching(el, '[data-sr-redact]')) return true;
   return false;
+}
+
+/** True when CSS hides `el` (display:none / visibility:hidden / content-visibility). */
+function isCssHidden(el: Element, checkAncestors = false): boolean {
+  const checkVis = (
+    el as Element & {
+      checkVisibility?: (opts?: { checkVisibilityCSS?: boolean }) => boolean;
+    }
+  ).checkVisibility;
+  if (typeof checkVis === 'function') {
+    if (checkVis.call(el, { checkVisibilityCSS: true })) return false;
+    // `display: contents` boxes report "not visible" because they generate no
+    // box of their own, yet their children render normally: judge those
+    // children individually instead of dropping the whole subtree.
+    const view = el.ownerDocument?.defaultView;
+    if (view && view.getComputedStyle(el).display === 'contents') {
+      if (!checkAncestors) return false;
+      return el.parentElement ? isCssHidden(el.parentElement, true) : false;
+    }
+    return true;
+  }
+  // Fallback for environments without Element.checkVisibility (e.g. jsdom).
+  const view = el.ownerDocument?.defaultView;
+  if (!view || typeof view.getComputedStyle !== 'function') return false;
+  for (
+    let cur: Element | null = el;
+    cur;
+    cur = checkAncestors ? cur.parentElement : null
+  ) {
+    const style = view.getComputedStyle(cur);
+    if (style.display === 'none' || style.visibility === 'hidden') return true;
+  }
+  return false;
+}
+
+/**
+ * True when `el` holds a value rather than label copy and must never be
+ * flattened into an ancestor's text: native `<textarea>`/`<select>` always, and
+ * custom value widgets (combobox, listbox, textbox, contenteditable, …) or
+ * their `[role="option"]` items when they are sensitive.
+ */
+function isValueBearingDescendant(el: Element, tag: string): boolean {
+  if (VALUE_CONTROL_TAGS.has(tag)) return true;
+  return (
+    (safeMatches(el, CUSTOM_VALUE_CONTROL_SELECTOR) ||
+      el.getAttribute('role') === 'option') &&
+    isSensitiveInput(el)
+  );
 }
 
 function isExcludedSubtreeNode(el: Element, skipHidden: boolean): boolean {
@@ -109,6 +287,7 @@ function isExcludedSubtreeNode(el: Element, skipHidden: boolean): boolean {
   if (el.hasAttribute('data-sr-redact')) return true;
   const tag = el.tagName.toLowerCase();
   if (SKIPPED_TEXT_TAGS.has(tag)) return true;
+  if (isValueBearingDescendant(el, tag)) return true;
   if (skipHidden) {
     if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') {
       return true;
@@ -116,26 +295,61 @@ function isExcludedSubtreeNode(el: Element, skipHidden: boolean): boolean {
     if (tag === 'dialog' && !el.hasAttribute('open')) {
       return true;
     }
+    // `<option>`s inside a dropdown `<select>` have no layout box of their own,
+    // so CSS visibility is meaningless for them (`hidden` is handled above).
+    if (tag !== 'option' && tag !== 'optgroup' && isCssHidden(el)) return true;
   }
   return false;
 }
 
+export interface ExtractTextOptions {
+  /** Max characters returned (after whitespace collapse). */
+  cap?: number;
+  /** Descendant tag names whose subtrees are skipped (e.g. nested controls in a `<label>`). */
+  skipTags?: ReadonlySet<string>;
+  /** Descendant predicate whose subtrees are skipped (e.g. the labelled control itself). */
+  skipElement?: (el: Element) => boolean;
+  /**
+   * Skip `[hidden]`, `aria-hidden="true"`, closed `<dialog>` and CSS-hidden
+   * descendants (default `true`). Pass `false` for `aria-labelledby` targets,
+   * which the accessible-name algorithm reads even when hidden.
+   */
+  skipHidden?: boolean;
+  /**
+   * Also return `''` when `root` itself sits inside a `[hidden]` /
+   * `aria-hidden="true"` / closed-dialog ancestor. Defaults to `skipHidden`.
+   */
+  checkAncestors?: boolean;
+}
+
 /**
  * Tree-walking text extractor that strictly skips `[data-sr-redact]` subtrees,
- * recorder overlays, `<script>`/`<style>`, and optionally hidden elements or
+ * recorder overlays, `<script>`/`<style>`, value-bearing controls (`<textarea>`,
+ * `<select>`, sensitive custom widgets), and optionally hidden elements or
  * specified tag names (e.g. nested form controls inside wrapping `<label>`s).
  */
 export function extractRedactedText(
   root: Element,
-  opts?: {
-    cap?: number;
-    skipTags?: ReadonlySet<string>;
-    skipHidden?: boolean;
-  },
+  opts?: ExtractTextOptions,
 ): string {
   const skipHidden = opts?.skipHidden ?? true;
+  const checkAncestors = opts?.checkAncestors ?? skipHidden;
   if (isRedactedOrOverlay(root)) return '';
-  if (skipHidden && root.closest('[hidden], [aria-hidden="true"], dialog:not([open])')) {
+  const rootTag = root.tagName.toLowerCase();
+  if (SKIPPED_TEXT_TAGS.has(rootTag)) return '';
+  if (isValueBearingDescendant(root, rootTag)) return '';
+  if (
+    checkAncestors &&
+    closestMatching(root, '[hidden], [aria-hidden="true"], dialog:not([open])')
+  ) {
+    return '';
+  }
+  if (
+    skipHidden &&
+    rootTag !== 'option' &&
+    rootTag !== 'optgroup' &&
+    isCssHidden(root, checkAncestors)
+  ) {
     return '';
   }
 
@@ -151,6 +365,7 @@ export function extractRedactedText(
       if (isExcludedSubtreeNode(el, skipHidden)) continue;
       const tag = el.tagName.toLowerCase();
       if (opts?.skipTags?.has(tag)) continue;
+      if (opts?.skipElement?.(el)) continue;
       const isBlock = BLOCK_TEXT_TAGS.has(tag);
       if (isBlock) parts.push(' ');
       walk(el);
@@ -182,13 +397,25 @@ export function visibleText(el: Element, cap: number = DEFAULT_TEXT_CAP): string
     alt?: string;
   };
 
+  const tag = el.tagName.toLowerCase();
+
   // Walk the DOM tree so `[data-sr-redact]`, overlay hosts, and hidden
-  // descendants are strictly excluded from rendered text.
-  const collapsed = extractRedactedText(el, { skipHidden: true });
+  // descendants are strictly excluded from rendered text. A `<textarea>`'s
+  // text node is its default value, a `<select>`'s is its option list, and a
+  // sensitive custom value widget (or a descendant such as `[role="option"]`)
+  // carries secret values, so those are never walked. Ancestors are not checked
+  // for hidden state: an element under an `aria-hidden` region is still
+  // rendered and clickable.
+  const isSensitiveValueControl =
+    (VALUE_CONTROL_TAGS.has(tag) ||
+      closestMatching(el, SENSITIVE_CONTAINER_CONTROL_SELECTOR) !== null) &&
+    isSensitiveInput(el);
+  const collapsed = isSensitiveValueControl
+    ? ''
+    : extractRedactedText(el, { skipHidden: true, checkAncestors: false });
   if (collapsed) return capText(collapsed, cap);
 
   // Form controls / images carry no text content but still show something.
-  const tag = el.tagName.toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select') {
     // Never surface the value of a sensitive field as "text" — that would leak
     // a password/token into the descriptor even though the captured value is
@@ -226,28 +453,79 @@ function isSensitiveHint(hint: string): boolean {
   return SENSITIVE_RE.test(hint) || SENSITIVE_WORD_RE.test(hintWords(hint));
 }
 
-/** Text of the labels associated with a field (wrapping label, label[for], or aria-labelledby). */
-function labelTexts(el: Element): string[] {
-  const texts: string[] = [];
+/**
+ * `<label>` elements associated with `el`, in document priority order:
+ *   - labelable elements (`input`, `select`, `textarea`, `button`, …): `el.labels`
+ *     (covers both `label[for]` and a wrapping `<label>`);
+ *   - non-labelable custom controls (`[role="listbox"]`, `[role="combobox"]`, …):
+ *     all matching `label[for="<id>"]` elements plus the nearest wrapping `<label>`.
+ *
+ * Shared by `isSensitiveInput` and keyframe label resolution so the two can
+ * never disagree about which label describes a control.
+ */
+export function associatedLabels(el: Element): Element[] {
+  const out: Element[] = [];
+  const push = (lbl: Element | null | undefined) => {
+    if (lbl && !out.includes(lbl)) out.push(lbl);
+  };
   const labels = (el as Partial<HTMLInputElement>).labels;
-  if (labels) {
-    for (const label of Array.from(labels)) {
-      if (label.textContent) texts.push(label.textContent);
+  if (labels && labels.length > 0) {
+    for (const label of Array.from(labels)) push(label);
+    return out;
+  }
+  if (el.id) {
+    const selector = `label[for="${cssEscape(el.id)}"]`;
+    const root =
+      typeof el.getRootNode === 'function' ? el.getRootNode() : el.ownerDocument;
+    if (
+      root &&
+      'querySelectorAll' in root &&
+      typeof (root as ParentNode).querySelectorAll === 'function'
+    ) {
+      for (const explicit of Array.from(
+        (root as ParentNode).querySelectorAll(selector),
+      )) {
+        push(explicit);
+      }
+    }
+    if (out.length === 0 && el.ownerDocument && root !== el.ownerDocument) {
+      for (const explicit of Array.from(
+        el.ownerDocument.querySelectorAll(selector),
+      )) {
+        push(explicit);
+      }
     }
   }
-  const doc = el.ownerDocument;
-  if (doc) {
-    if (el.id && texts.length === 0) {
-      const explicit = doc.querySelector(`label[for="${cssEscape(el.id)}"]`);
-      if (explicit?.textContent) texts.push(explicit.textContent);
-    }
-    const labelledBy = el.getAttribute('aria-labelledby');
-    if (labelledBy) {
-      for (const id of labelledBy.split(/\s+/)) {
-        if (!id) continue;
-        const ref = doc.getElementById(id);
-        if (ref?.textContent) texts.push(ref.textContent);
-      }
+  const wrappers = wrappingLabels(el);
+  if (wrappers.length > 0) push(wrappers[0]);
+  return out;
+}
+
+/** Text of the labels associated with a field (wrapping label(s), label[for], or aria-labelledby). */
+function labelTexts(el: Element): string[] {
+  const texts: string[] = [];
+  const seen = new Set<Element>();
+  const addLabel = (lbl: Element) => {
+    if (seen.has(lbl)) return;
+    seen.add(lbl);
+    const txt = rawLabelText(lbl, el);
+    if (txt) texts.push(txt);
+  };
+
+  for (const label of associatedLabels(el)) {
+    addLabel(label);
+  }
+  // Check outer nested wrapping `<label>` ancestors too (even if `el.labels`,
+  // `label[for]`, an inner `<label>`, or `aria-labelledby` already matched).
+  for (const label of wrappingLabels(el)) {
+    addLabel(label);
+  }
+  const labelledBy = el.getAttribute('aria-labelledby');
+  if (labelledBy) {
+    for (const id of labelledBy.split(/\s+/)) {
+      if (!id) continue;
+      const ref = findElementById(el, id);
+      if (ref) addLabel(ref);
     }
   }
   return texts;
@@ -255,8 +533,8 @@ function labelTexts(el: Element): string[] {
 
 /**
  * True when an element is likely to hold a secret: `type=password`, or any of
- * its name/id/autocomplete/placeholder/aria-label attributes or associated
- * label text matching the sensitive patterns.
+ * its name/id/autocomplete/placeholder/aria-label attributes, associated label
+ * text, or an enclosing sensitive value control matching the sensitive patterns.
  */
 export function isSensitiveInput(el: Element): boolean {
   const type = (el.getAttribute('type') ?? '').toLowerCase();
@@ -266,7 +544,18 @@ export function isSensitiveInput(el: Element): boolean {
     const value = el.getAttribute(attr);
     if (value && isSensitiveHint(value)) return true;
   }
-  return labelTexts(el).some(isSensitiveHint);
+  if (labelTexts(el).some(isSensitiveHint)) return true;
+
+  // Descendants inside a sensitive `<select>` or custom ARIA value control
+  // (e.g. `[role="option"]` inside a sensitive `[role="listbox"]`) inherit the
+  // enclosing control's sensitivity.
+  const ownerControl = closestMatching(
+    el.parentElement,
+    SENSITIVE_CONTAINER_CONTROL_SELECTOR,
+  );
+  if (ownerControl && isSensitiveInput(ownerControl)) return true;
+
+  return false;
 }
 
 // ----------------------------------------------------------------------------
@@ -352,20 +641,27 @@ export function bestSelector(el: Element): string {
 // nearestHeading
 // ----------------------------------------------------------------------------
 
-/** Resolve `aria-labelledby` id references to their combined visible text. */
+/**
+ * Resolve `aria-labelledby` id references to their combined text. Referenced
+ * nodes are read even when hidden (per the accessible-name algorithm), but
+ * redacted/overlay subtrees are always skipped, and the labelled element's own
+ * content is never included (a self-reference such as the APG
+ * `aria-labelledby="label-id own-id"` combobox pattern would otherwise surface
+ * the control's value).
+ */
 function resolveLabelledBy(el: Element): string | undefined {
   const ids = el.getAttribute('aria-labelledby');
   if (!ids) return undefined;
-  const doc = el.ownerDocument;
-  if (!doc) return undefined;
   const parts: string[] = [];
   for (const id of ids.split(/\s+/)) {
     if (!id) continue;
-    const ref = doc.getElementById(id);
-    if (ref && !isRedactedOrOverlay(ref)) {
-      const text = extractRedactedText(ref, { skipHidden: true });
-      if (text) parts.push(text);
-    }
+    const ref = findElementById(el, id);
+    if (!ref || ref === el || isRedactedOrOverlay(ref)) continue;
+    const text = extractRedactedText(ref, {
+      skipHidden: false,
+      skipElement: (node) => node === el,
+    });
+    if (text) parts.push(text);
   }
   const joined = parts.join(' ');
   return joined ? capText(joined, DEFAULT_TEXT_CAP) : undefined;
@@ -457,8 +753,12 @@ export function buildDescriptor(el: Element): ElementDescriptor {
   const role = el.getAttribute('role');
   if (role) descriptor.role = role;
 
-  const ariaLabel = el.getAttribute('aria-label') ?? resolveLabelledBy(el);
-  if (ariaLabel) descriptor.ariaLabel = ariaLabel;
+  // Inside a `[data-sr-redact]` region or recorder overlay, no author-supplied
+  // copy (text or ARIA label) is emitted; only structural identity remains.
+  if (!isRedactedOrOverlay(el)) {
+    const ariaLabel = el.getAttribute('aria-label') ?? resolveLabelledBy(el);
+    if (ariaLabel) descriptor.ariaLabel = ariaLabel;
+  }
 
   const name = el.getAttribute('name');
   if (name) descriptor.name = name;

@@ -14,6 +14,7 @@
  */
 
 import {
+  associatedLabels,
   bestSelector,
   buildDescriptor,
   extractRedactedText,
@@ -47,6 +48,9 @@ const CONTROL_SELECTOR = [
   '[role="button"]',
   '[role="combobox"]',
   '[role="listbox"]',
+  '[role="textbox"]',
+  '[role="searchbox"]',
+  '[role="spinbutton"]',
   '[role="radio"]',
   '[role="checkbox"]',
   '[role="switch"]',
@@ -121,62 +125,48 @@ function isElementVisible(el: Element, win: Window): boolean {
   return true;
 }
 
-function resolveIdRefsText(doc: Document, idsAttr: string | null, cap = 160): string {
+function resolveIdRefsText(
+  doc: Document,
+  idsAttr: string | null,
+  cap = 160,
+  exclude?: Element,
+): string {
   if (!idsAttr) return '';
   const parts: string[] = [];
   for (const id of idsAttr.split(/\s+/)) {
     if (!id) continue;
     const ref = doc.getElementById(id);
-    if (!ref || isRedactedOrOverlay(ref)) continue;
-    const txt = extractRedactedText(ref, { cap, skipHidden: true });
+    if (!ref || ref === exclude || isRedactedOrOverlay(ref)) continue;
+    const txt = extractRedactedText(ref, {
+      cap,
+      skipHidden: true,
+      ...(exclude ? { skipElement: (node) => node === exclude } : {}),
+    });
     if (txt) parts.push(txt);
   }
   return collapse(parts.join(' '), cap);
 }
 
-function resolveAssociatedLabel(el: Element, doc: Document): string | undefined {
-  const labeled = el as Partial<HTMLInputElement>;
-  if (labeled.labels && labeled.labels.length > 0) {
-    const texts = Array.from(labeled.labels)
-      .filter((lbl) => !isRedactedOrOverlay(lbl))
-      .map((lbl) =>
-        extractRedactedText(lbl, {
-          cap: 120,
-          skipTags: LABEL_SKIP_TAGS,
-          skipHidden: true,
-        }),
-      )
-      .filter(Boolean);
-    if (texts.length > 0) return collapse(texts.join(' '), 120);
-  }
-
-  if (el.id) {
-    const escaped =
-      typeof globalThis.CSS?.escape === 'function'
-        ? globalThis.CSS.escape(el.id)
-        : el.id.replace(/(["\\])/g, '\\$1');
-    const explicit = doc.querySelector(`label[for="${escaped}"]`);
-    if (explicit && !isRedactedOrOverlay(explicit)) {
-      const txt = extractRedactedText(explicit, {
+/**
+ * Text of the `<label>`s associated with `el` (same sources as
+ * `isSensitiveInput`). The control itself and any other nested control are
+ * skipped, so a wrapping `<label>` never surfaces a widget's value.
+ */
+function resolveAssociatedLabel(el: Element): string | undefined {
+  const skipControl = (node: Element) =>
+    node === el || node.matches(CONTROL_SELECTOR);
+  const texts = associatedLabels(el)
+    .filter((lbl) => !isRedactedOrOverlay(lbl))
+    .map((lbl) =>
+      extractRedactedText(lbl, {
         cap: 120,
         skipTags: LABEL_SKIP_TAGS,
+        skipElement: skipControl,
         skipHidden: true,
-      });
-      if (txt) return txt;
-    }
-  }
-
-  const wrapping = el.closest('label');
-  if (wrapping && !isRedactedOrOverlay(wrapping)) {
-    const txt = extractRedactedText(wrapping, {
-      cap: 120,
-      skipTags: LABEL_SKIP_TAGS,
-      skipHidden: true,
-    });
-    if (txt) return txt;
-  }
-
-  return undefined;
+      }),
+    )
+    .filter(Boolean);
+  return texts.length > 0 ? collapse(texts.join(' '), 120) : undefined;
 }
 
 function detectActiveModal(
@@ -256,9 +246,9 @@ function collectAlerts(
     if (isInvalidField && role !== 'alert') {
       const forSelector = bestSelector(node);
       const errMsg =
-        resolveIdRefsText(doc, node.getAttribute('aria-errormessage'), 160) ||
-        resolveIdRefsText(doc, node.getAttribute('aria-describedby'), 160) ||
-        resolveAssociatedLabel(node, doc) ||
+        resolveIdRefsText(doc, node.getAttribute('aria-errormessage'), 160, node) ||
+        resolveIdRefsText(doc, node.getAttribute('aria-describedby'), 160, node) ||
+        resolveAssociatedLabel(node) ||
         'Invalid field';
       const key = `invalid::${forSelector}::${errMsg}`;
       if (seenKeys.has(key)) continue;
@@ -290,12 +280,11 @@ function collectAlerts(
 
 function summarizeControl(
   el: Element,
-  doc: Document,
   win: Window,
 ): KeyframeControlSummary {
   const sensitive = isSensitiveInput(el);
   const descriptor = buildDescriptor(el);
-  const label = resolveAssociatedLabel(el, doc);
+  const label = resolveAssociatedLabel(el);
   const heading = nearestHeading(el);
 
   const summary: KeyframeControlSummary = {
@@ -415,7 +404,7 @@ export function captureKeyframeDomSnapshot(
   const truncatedControls = rawControls.length > MAX_KEYFRAME_CONTROLS;
   const controls = rawControls
     .slice(0, MAX_KEYFRAME_CONTROLS)
-    .map((el) => summarizeControl(el, doc, win));
+    .map((el) => summarizeControl(el, win));
 
   const alerts = collectAlerts(doc, win, modal ? modal.element : null);
 

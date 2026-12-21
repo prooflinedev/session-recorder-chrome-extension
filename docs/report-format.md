@@ -140,4 +140,13 @@ const keyframes = await serviceWorker.evaluate((sessionId) =>
 );
 ```
 
-When an external CDP client already holds the recorded tab (`chrome.debugger.attach` degrades), `ScreenshotScheduler` automatically falls back to `chrome.tabs.captureVisibleTab` while the recorded tab is active. `agent/*` runtime messages reject any sender with `sender.tab != null`, so untrusted web pages and content scripts cannot invoke the programmatic API.
+When an external CDP client already holds the recorded tab (`chrome.debugger.attach` degrades), `ScreenshotScheduler` automatically falls back to `chrome.tabs.captureVisibleTab` while the recorded tab is active. The fallback discards any frame taken while the active tab changed, and it is never used for a tab whose debugger the user cancelled from Chrome's infobar.
+
+API notes:
+
+- `stop()` never opens the report tab or auto-names the session unless asked: pass `{ openReportTab: true }` and/or `{ autoName: true }` to opt in (interactive stops from the side panel keep both defaults on).
+- `captureKeyframe(reason)` resolves `{ ok: false }` when nothing was recorded: no live session, the session is paused, or the capture failed.
+- `deleteSession(id)` stops the session first if it is still recording (without auto-naming) and removes its events and assets.
+- Session calls (`getState`, `start`, `stop`, `mark`, `captureKeyframe`, `getKeyframes`, `deleteSession`) wait for service-worker rehydration, so a call made right after the worker wakes sees the recovered session.
+
+`start`, `stop`, `mark`, `captureKeyframe`, and `getKeyframes` are also available as `agent/*` runtime messages. They are accepted only from this extension's own contexts: the service worker, side panel, offscreen document, and extension pages, including tab-hosted ones such as `share.html` and `report.html` (the sender's `id` must match and its `url`/`origin` must be the extension's). Content scripts running in web pages and other extensions are rejected, so web content cannot invoke the programmatic API.

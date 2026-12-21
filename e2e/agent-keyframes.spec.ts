@@ -53,6 +53,16 @@ const MODAL_FIXTURE_HTML = `<!doctype html>
       <input id="portal-pin" type="password" />
     </div>
 
+    <div>
+      <span id="slot-chooser-heading">Active slot</span>
+      <label>
+        API Secret Key
+        <div id="slot-chooser-listbox" role="listbox" aria-labelledby="slot-chooser-heading">
+          <div role="option" aria-selected="true">sk_live_e2e_wrapped_secret</div>
+        </div>
+      </label>
+    </div>
+
     <fieldset>
       <legend>Authorized to work in the United States?</legend>
       <label><input type="radio" name="work_auth" value="yes" /> Yes</label>
@@ -122,8 +132,19 @@ test('__srAgent captures CDP-fallback keyframes, stalled modal DOM alerts, and k
   expect(started.ok).toBe(true);
   const sessionId = started.session!.id;
 
-  // Give the newly injected content script a beat to activate listeners.
-  await page.waitForTimeout(400);
+  // Wait for the initial start screenshot (with baseline DOM snapshot) to land
+  // before triggering the stalled click.
+  await expect
+    .poll(() =>
+      background.evaluate(async (id) => {
+        const api = (
+          globalThis as unknown as { __srAgent: SessionRecorderAgentApi }
+        ).__srAgent;
+        const idx = await api.getKeyframes(id);
+        return idx?.keyframes.length ?? 0;
+      }, sessionId),
+    )
+    .toBeGreaterThanOrEqual(1);
 
   // 3) Fill normal + sensitive fields, then trigger a stalled `Next` click.
   await page.locator('#candidate-city').fill('Los Angeles, CA');
@@ -133,8 +154,19 @@ test('__srAgent captures CDP-fallback keyframes, stalled modal DOM alerts, and k
     'Select work authorization before continuing.',
   );
 
-  // Allow the 500ms interaction screenshot debounce to capture/fold the DOM state.
-  await page.waitForTimeout(750);
+  // Wait for the 500ms interaction screenshot debounce to capture/fold the alert
+  // DOM state before pausing the session (paused sessions drop screenshots).
+  await expect
+    .poll(() =>
+      background.evaluate(async (id) => {
+        const api = (
+          globalThis as unknown as { __srAgent: SessionRecorderAgentApi }
+        ).__srAgent;
+        const idx = await api.getKeyframes(id, { onlyProblems: true });
+        return idx?.stalledActionCount ?? 0;
+      }, sessionId),
+    )
+    .toBeGreaterThanOrEqual(1);
 
   await background.evaluate(async () => {
     const api = (
@@ -142,6 +174,18 @@ test('__srAgent captures CDP-fallback keyframes, stalled modal DOM alerts, and k
     ).__srAgent;
     await api.mark('playbook-stall');
   });
+
+  // A paused session records no screenshot events, so an explicit keyframe
+  // request must report failure instead of a phantom success.
+  await dispatch(background, { kind: 'session/pause' });
+  const pausedCapture = await background.evaluate(async () => {
+    const api = (
+      globalThis as unknown as { __srAgent: SessionRecorderAgentApi }
+    ).__srAgent;
+    return api.captureKeyframe('while-paused');
+  });
+  expect(pausedCapture).toEqual({ ok: false });
+  await dispatch(background, { kind: 'session/resume' });
 
   // 4) Silent stop: must NOT pop open `share.html` or steal focus from `page`.
   const stopped = await background.evaluate(async () => {
@@ -172,10 +216,11 @@ test('__srAgent captures CDP-fallback keyframes, stalled modal DOM alerts, and k
   expect(problemIndex!.stalledActionCount).toBeGreaterThanOrEqual(1);
   expect(problemIndex!.keyframes.length).toBeGreaterThanOrEqual(1);
 
-  // Never leak password values or [data-sr-redact] text anywhere in keyframes.
+  // Never leak password values, [data-sr-redact] text, or sensitive wrapped ARIA controls.
   const serialized = JSON.stringify(problemIndex);
   expect(serialized).not.toContain('super-secret-pw-99');
   expect(serialized).not.toContain('sk_redact_777');
+  expect(serialized).not.toContain('sk_live_e2e_wrapped_secret');
 
   const stalledKf = problemIndex!.keyframes.find((k) =>
     k.reasons.includes('stalled-action'),
@@ -200,6 +245,12 @@ test('__srAgent captures CDP-fallback keyframes, stalled modal DOM alerts, and k
   expect(controlIds).not.toContain('bg-feed-btn');
   expect(controlIds).toContain('candidate-city');
   expect(controlIds).toContain('wizard-next');
+  const wrappedListbox = stalledKf.domSnapshot?.controls.find(
+    (c) => c.descriptor.id === 'slot-chooser-listbox',
+  );
+  expect(wrappedListbox).toBeDefined();
+  expect(wrappedListbox?.descriptor.text).toBeUndefined();
+  expect(wrappedListbox?.options).toBeUndefined();
 
   // 6) Verify exported ZIP bundle includes `keyframes.json`.
   const reportPage = await context.newPage();
@@ -207,6 +258,16 @@ test('__srAgent captures CDP-fallback keyframes, stalled modal DOM alerts, and k
   await expect(
     reportPage.getByRole('button', { name: /Download .zip/i }),
   ).toBeVisible();
+
+  // A trusted extension page hosted in a tab may call the privileged `agent/*`
+  // runtime messages (unlike the web-tab content-script sender in step 1).
+  const fromReportPage = (await reportPage.evaluate(
+    (id) => chrome.runtime.sendMessage({ kind: 'agent/getKeyframes', sessionId: id }),
+    sessionId,
+  )) as { ok: boolean; keyframes: KeyframeIndex | null; error?: string };
+  expect(fromReportPage.error).toBeUndefined();
+  expect(fromReportPage.ok).toBe(true);
+  expect(fromReportPage.keyframes?.sessionId).toBe(sessionId);
 
   await reportPage.evaluate(() => {
     (window as unknown as { __dl?: unknown }).__dl = null;

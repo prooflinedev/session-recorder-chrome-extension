@@ -37,6 +37,12 @@ export interface ScreenshotDeps {
   updateEvent?: (updated: SessionEvent) => void;
   /** Session start epoch (ms) used to stamp suppressed-capture relative timestamps. */
   sessionStart?: () => number;
+  /**
+   * Whether a `screenshot` event would currently be recorded (session live and
+   * not paused). Checked before capturing and again before storing, so a
+   * paused session never captures frames or writes orphan JPEG assets.
+   */
+  canEmit?: () => boolean;
 }
 
 /** Per-tab debounce window for the `every-interaction` policy. */
@@ -102,7 +108,7 @@ interface PendingDebounce {
 
 interface LastTabShot {
   ahash: string;
-  event?: Extract<SessionEvent, { type: 'screenshot' }>;
+  event: Extract<SessionEvent, { type: 'screenshot' }>;
 }
 
 export class ScreenshotScheduler {
@@ -165,7 +171,12 @@ export class ScreenshotScheduler {
     }
   }
 
-  /** Take an explicit/manual screenshot, applying dedup before storing. Returns `true` if captured/folded, `false` on error. */
+  /**
+   * Take an explicit/manual screenshot, applying dedup before storing. Resolves
+   * `true` only when a `screenshot` event was recorded or a near-duplicate was
+   * folded into the previous one; `false` on error or when the session cannot
+   * record (stopped / paused).
+   */
   capture(
     tabId: number,
     trigger: ScreenshotTrigger,
@@ -185,6 +196,7 @@ export class ScreenshotScheduler {
     contextText?: string,
   ): Promise<boolean> {
     try {
+      if (this.deps.canEmit && !this.deps.canEmit()) return false;
       const settings = this.deps.getSettings();
       const [{ data }, domSnapshot] = await Promise.all([
         this.deps.captureScreenshot(tabId, settings.screenshotQuality),
@@ -231,6 +243,11 @@ export class ScreenshotScheduler {
       // Hash the image we actually store so dedup compares like-for-like.
       const ahash = await averageHashFromBlob(storeBlob);
 
+      // The session may have been paused or stopped while the frame was being
+      // captured and encoded: never fold into the previous event or write an
+      // orphan asset when no event can be recorded.
+      if (this.deps.canEmit && !this.deps.canEmit()) return false;
+
       // Explicit, user-driven captures are never deduped: a manual shot is
       // always wanted, and an annotation-exit shot MUST produce an asset so the
       // annotation event has a backing image. Only automatic capture (interaction
@@ -242,7 +259,7 @@ export class ScreenshotScheduler {
         if (deltaBits <= settings.screenshotDedupThreshold) {
           // Fold fresh DOM snapshot / validation alerts into the active shot
           // without storing duplicate JPEG bytes.
-          if (last.event && this.deps.updateEvent) {
+          if (this.deps.updateEvent) {
             const startEpoch = this.deps.sessionStart?.() ?? 0;
             const relT =
               startEpoch > 0
@@ -288,11 +305,8 @@ export class ScreenshotScheduler {
           ...(domSnapshot ? { domSnapshot } : {}),
         },
       });
-      this.lastShotByTab.set(tabId, {
-        ahash,
-        event:
-          emitted && emitted.type === 'screenshot' ? emitted : undefined,
-      });
+      if (!emitted || emitted.type !== 'screenshot') return false;
+      this.lastShotByTab.set(tabId, { ahash, event: emitted });
       return true;
     } catch {
       /* screenshot failures are non-fatal to the recording */

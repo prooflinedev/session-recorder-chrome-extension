@@ -158,6 +158,36 @@ export interface SessionRecorderAgentApi {
   deleteSession(sessionId: string): Promise<{ ok: boolean }>;
 }
 
+/**
+ * Whether a `runtime.onMessage` sender may call the privileged `agent/*` API.
+ *
+ * Allowed: this extension's own contexts — the service worker, side panel,
+ * offscreen document, and extension pages, including ones hosted in a tab
+ * (`share.html`, `report.html`). Rejected: other extensions, and this
+ * extension's content scripts (their `tab` is set but their `url`/`origin`
+ * belong to the web page), so web content can never drive the agent API.
+ */
+export function isPrivilegedAgentSender(
+  sender: Pick<chrome.runtime.MessageSender, 'id' | 'url' | 'origin' | 'tab'>,
+  extension: { id: string; rootUrl: string },
+): boolean {
+  if (!sender.id || sender.id !== extension.id) return false;
+  const root = extension.rootUrl.endsWith('/')
+    ? extension.rootUrl
+    : `${extension.rootUrl}/`;
+  const origin = root.slice(0, -1);
+  // `undefined` = not reported by the browser (e.g. the SW itself, or older
+  // Chrome without `sender.origin`); `false` = reported and foreign.
+  const urlOk =
+    sender.url === undefined ? undefined : sender.url.startsWith(root);
+  const originOk =
+    sender.origin === undefined ? undefined : sender.origin === origin;
+  if (urlOk === false || originOk === false) return false;
+  // A tab-hosted sender must positively prove it is an extension page.
+  if (sender.tab != null && urlOk !== true && originOk !== true) return false;
+  return true;
+}
+
 export type ResponseFor = {
   'session/start': { ok: boolean; session?: Session; error?: string };
   'session/stop': { ok: boolean; sessionId?: string };

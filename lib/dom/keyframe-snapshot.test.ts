@@ -4,6 +4,7 @@ import {
   ANNOTATION_HOST_ID,
   POINT_ANNOTATION_HOST_ID,
 } from '@/lib/dom/overlay';
+import { isSensitiveInput } from './descriptor';
 import {
   MAX_KEYFRAME_CONTROLS,
   captureKeyframeDomSnapshot,
@@ -337,5 +338,225 @@ describe('captureKeyframeDomSnapshot', () => {
     const cvv = snap.controls.find((c) => c.descriptor.id === 'cvv-widget')!;
     expect(cvv.descriptor.text).toBeUndefined();
     expect(cvv.options).toBeUndefined();
+  });
+});
+
+describe('captureKeyframeDomSnapshot — sensitive control content in labels and text regions', () => {
+  const SECRET = 'SECRET-4111';
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('treats a custom control wrapped in a sensitive <label> as sensitive', () => {
+    mount(`
+      <label>Card number
+        <div id="acct-list" role="listbox">
+          <div role="option">4111 1111 1111 1111</div>
+          <div role="option">5500 0000 0000 0004</div>
+        </div>
+      </label>
+    `);
+
+    const snap = captureKeyframeDomSnapshot(document);
+    const serialized = JSON.stringify(snap);
+    expect(serialized).not.toContain('4111 1111');
+    expect(serialized).not.toContain('5500 0000');
+
+    const list = snap.controls.find((c) => c.descriptor.id === 'acct-list')!;
+    expect(list.descriptor.text).toBeUndefined();
+    expect(list.options).toBeUndefined();
+    expect(list.label).toBe('Card number');
+  });
+
+  it('never surfaces a control value through a self-referencing aria-labelledby', () => {
+    mount(`
+      <span id="pin-lbl">PIN</span>
+      <div role="combobox" id="pin-box" tabindex="0" aria-labelledby="pin-lbl pin-box">${SECRET}-a</div>
+      <span id="k-lbl">API key</span>
+      <textarea id="api-key" aria-labelledby="k-lbl api-key" readonly>${SECRET}-b</textarea>
+      <span id="c-lbl">Saved card</span>
+      <select id="card-select" aria-labelledby="c-lbl card-select">
+        <option>Visa ${SECRET}-c</option>
+      </select>
+    `);
+
+    const snap = captureKeyframeDomSnapshot(document);
+    expect(JSON.stringify(snap)).not.toContain(SECRET);
+
+    const byId = (id: string) => snap.controls.find((c) => c.descriptor.id === id)!;
+    expect(byId('pin-box').descriptor.ariaLabel).toBe('PIN');
+    expect(byId('pin-box').descriptor.text).toBeUndefined();
+    expect(byId('api-key').descriptor.ariaLabel).toBe('API key');
+    expect(byId('card-select').descriptor.ariaLabel).toBe('Saved card');
+  });
+
+  it('never surfaces a custom control value through its wrapping <label> or invalid-field alert', () => {
+    mount(`
+      <label>PIN <div id="pin-combo" role="combobox" tabindex="0" aria-label="PIN" aria-invalid="true">${SECRET}-a</div></label>
+      <label>Card
+        <div role="listbox" id="acct-picker"><div role="option">Visa ${SECRET}-b</div></div>
+      </label>
+      <label>Country <div id="country" role="combobox" tabindex="0">United States</div></label>
+    `);
+
+    const snap = captureKeyframeDomSnapshot(document);
+    expect(JSON.stringify(snap)).not.toContain(SECRET);
+
+    const byId = (id: string) => snap.controls.find((c) => c.descriptor.id === id)!;
+    expect(byId('pin-combo').label).toBe('PIN');
+    expect(byId('acct-picker').label).toBe('Card');
+    expect(byId('acct-picker').options).toBeUndefined();
+    // Non-sensitive widgets keep their text, but the label is the label only.
+    expect(byId('country').label).toBe('Country');
+    expect(byId('country').descriptor.text).toBe('United States');
+    expect(snap.alerts).toEqual([
+      {
+        text: 'PIN',
+        selector: '#pin-combo',
+        role: 'combobox',
+        forSelector: '#pin-combo',
+      },
+    ]);
+  });
+
+  it('skips sensitive controls nested inside alerts, error regions, and other controls', () => {
+    mount(`
+      <div role="alert" id="key-alert">New key created: <textarea name="api_key" readonly>${SECRET}-a</textarea></div>
+      <input id="email" aria-invalid="true" aria-describedby="err" />
+      <div id="err">Choose card <select name="cc-number"><option>${SECRET}-b</option></select></div>
+      <div role="button" id="reveal" tabindex="0">Reveal
+        <span role="combobox" aria-label="one time code">${SECRET}-c</span>
+      </div>
+    `);
+
+    const snap = captureKeyframeDomSnapshot(document);
+    expect(JSON.stringify(snap)).not.toContain(SECRET);
+    expect(snap.alerts).toEqual([
+      { text: 'New key created:', selector: '#key-alert', role: 'alert' },
+      { text: 'Choose card', selector: '#email', forSelector: '#email' },
+    ]);
+
+    const reveal = snap.controls.find((c) => c.descriptor.id === 'reveal')!;
+    expect(reveal.descriptor.text).toBe('Reveal');
+  });
+
+  it('excludes CSS-hidden descendants from alert text', () => {
+    mount(`
+      <div role="alert" id="pay-alert">Payment failed<span style="display:none">${SECRET}-a</span><span style="visibility:hidden">${SECRET}-b</span></div>
+    `);
+
+    const snap = captureKeyframeDomSnapshot(document);
+    expect(JSON.stringify(snap)).not.toContain(SECRET);
+    expect(snap.alerts).toEqual([
+      { text: 'Payment failed', selector: '#pay-alert', role: 'alert' },
+    ]);
+  });
+
+  it('redacts sensitive wrapping <label> custom controls even when a non-sensitive aria-labelledby is set', () => {
+    mount(`
+      <span id="safe-heading">Account options</span>
+      <label>
+        API Secret Key
+        <div id="masked-listbox" role="listbox" aria-labelledby="safe-heading">
+          <div role="option" aria-selected="true">${SECRET}-lb-1</div>
+          <div role="option">${SECRET}-lb-2</div>
+        </div>
+      </label>
+      <label>
+        Access Token
+        <div id="masked-combo" role="combobox" aria-labelledby="safe-heading">
+          <span>${SECRET}-cb</span>
+        </div>
+      </label>
+      <label>
+        Private Key
+        <div id="wrapped-textbox" role="textbox" aria-labelledby="safe-heading">${SECRET}-tb</div>
+      </label>
+      <label>
+        Card CVV
+        <div id="wrapped-spin" role="spinbutton" aria-labelledby="safe-heading">${SECRET}-sp</div>
+      </label>
+    `);
+
+    for (const id of [
+      'masked-listbox',
+      'masked-combo',
+      'wrapped-textbox',
+      'wrapped-spin',
+    ]) {
+      expect(isSensitiveInput(document.getElementById(id)!)).toBe(true);
+    }
+
+    const snap = captureKeyframeDomSnapshot(document);
+    expect(JSON.stringify(snap)).not.toContain(SECRET);
+
+    for (const id of [
+      'masked-listbox',
+      'masked-combo',
+      'wrapped-textbox',
+      'wrapped-spin',
+    ]) {
+      const ctrl = snap.controls.find((c) => c.descriptor.id === id)!;
+      expect(ctrl).toBeDefined();
+      expect(ctrl.descriptor.text).toBeUndefined();
+      expect(ctrl.options).toBeUndefined();
+    }
+  });
+
+  it('redacts custom controls inside nested <label> elements and self-referencing aria-describedby alerts', () => {
+    const outer = document.createElement('label');
+    outer.append('API Secret Key ');
+    const inner = document.createElement('label');
+    inner.append('Primary ');
+    const list = document.createElement('div');
+    list.id = 'nested-slot-list';
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-invalid', 'true');
+    list.setAttribute('aria-describedby', 'nested-slot-list');
+    list.innerHTML = `<div role="option">${SECRET}-nested</div>`;
+    inner.appendChild(list);
+    outer.appendChild(inner);
+
+    document.body.innerHTML = '';
+    document.body.appendChild(outer);
+
+    expect(isSensitiveInput(list)).toBe(true);
+    const snap = captureKeyframeDomSnapshot(document);
+    expect(JSON.stringify(snap)).not.toContain(SECRET);
+
+    const ctrl = snap.controls.find((c) => c.descriptor.id === 'nested-slot-list')!;
+    expect(ctrl).toBeDefined();
+    expect(ctrl.descriptor.text).toBeUndefined();
+    expect(ctrl.options).toBeUndefined();
+    expect(snap.alerts).toEqual([
+      {
+        text: 'Primary',
+        selector: '#nested-slot-list',
+        role: 'listbox',
+        forSelector: '#nested-slot-list',
+      },
+    ]);
+  });
+
+  it('skips CSS-hidden or sensitive-control roots referenced by aria-errormessage, aria-describedby, or aria-labelledby', () => {
+    mount(`
+      <span id="css-hidden-err" style="display:none">${SECRET}-css-root</span>
+      <div style="display:none"><span id="css-hidden-nested">${SECRET}-css-ancestor</span></div>
+      <div id="other-secret" role="textbox" aria-label="API Secret Key">${SECRET}-other-ctrl</div>
+      <input id="f1" aria-invalid="true" aria-errormessage="css-hidden-err" />
+      <input id="f2" aria-invalid="true" aria-describedby="css-hidden-nested" />
+      <input id="f3" aria-invalid="true" aria-describedby="other-secret" aria-labelledby="other-secret" />
+    `);
+
+    const snap = captureKeyframeDomSnapshot(document);
+    expect(JSON.stringify(snap)).not.toContain(SECRET);
+    expect(snap.alerts).toEqual([
+      { text: 'Invalid field', selector: '#f1', forSelector: '#f1' },
+      { text: 'Invalid field', selector: '#f2', forSelector: '#f2' },
+      { text: 'Invalid field', selector: '#f3', forSelector: '#f3' },
+    ]);
+    const f3 = snap.controls.find((c) => c.descriptor.id === 'f3')!;
+    expect(f3.descriptor.ariaLabel).toBeUndefined();
   });
 });
