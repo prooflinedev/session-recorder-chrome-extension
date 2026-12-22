@@ -1,3 +1,4 @@
+import { StreamTimeline } from '@/lib/transcription/stream-timeline';
 import { decodePcm16 } from '@/lib/transcription/pcm';
 import { elevenLabsLiveUrl, elevenLabsAudioMessage, parseElevenLabsMessage } from '@/lib/transcription/elevenlabs-live';
 import { normalizeKeyterms } from '@/lib/transcription/keyterms';
@@ -69,6 +70,7 @@ let levelTimer: ReturnType<typeof setInterval> | null = null;
 
 // --- live streaming transcription (Deepgram) ---
 let streamSocket: WebSocket | null = null;
+let streamTimeline: StreamTimeline | undefined;
 let streamNode: AudioWorkletNode | ScriptProcessorNode | null = null;
 let streamProvider = '';
 let streaming = false;
@@ -279,6 +281,7 @@ async function startStreaming(
     });
     if (state === 'idle') { sock.close(); return false; }
     streamOffset = Math.max(0, elapsed() - Math.round(bufferedBytes / 32));
+    const timeline = isEleven ? undefined : new StreamTimeline(streamOffset, DEEPGRAM_SAMPLE_RATE);
     sock.binaryType = 'arraybuffer';
     const inRate = audioCtx.sampleRate;
 
@@ -290,9 +293,13 @@ async function startStreaming(
         if (bufferedBytes < 256000) { pendingPcm.push(pcm); bufferedBytes += pcm.byteLength; }
         return;
       }
-      for (const buffered of pendingPcm) sock.send(isEleven ? elevenLabsAudioMessage(buffered) : buffered);
+      for (const buffered of pendingPcm) {
+        sock.send(isEleven ? elevenLabsAudioMessage(buffered) : buffered);
+        timeline?.sent(buffered.byteLength);
+      }
       pendingPcm = []; bufferedBytes = 0;
       sock.send(isEleven ? elevenLabsAudioMessage(pcm) : pcm);
+      timeline?.sent(pcm.byteLength);
     };
 
     // PCM tap: AudioWorklet (batched Float32 posts from public/pcm-tap.worklet.js),
@@ -335,17 +342,17 @@ async function startStreaming(
         return;
       }
       if (p.kind === 'interim') {
-        void sendMessage({ kind: 'transcript/interim', sessionId, text: p.text, tStart: Math.round(streamOffset + p.start * 1000) }).catch(
+        void sendMessage({ kind: 'transcript/interim', sessionId, text: p.text, tStart: timeline?.at(p.start) ?? Math.round(streamOffset + p.start * 1000) }).catch(
           () => {},
         );
         return;
       }
       // final
-      const tStart = Math.round(streamOffset + p.start * 1000);
-      const tEnd = Math.round(streamOffset + (p.start + p.duration) * 1000);
+      const tStart = timeline?.at(p.start) ?? Math.round(streamOffset + p.start * 1000);
+      const tEnd = Math.max(tStart, timeline?.at(p.start + p.duration, 'end') ?? Math.round(streamOffset + (p.start + p.duration) * 1000));
       const words = p.words.map((w) => ({
         word: w.word,
-        t: Math.round(streamOffset + w.t * 1000),
+        t: timeline?.at(w.t) ?? Math.round(streamOffset + w.t * 1000),
       }));
       void sendMessage({
         kind: 'transcript/final',
@@ -368,6 +375,7 @@ async function startStreaming(
     };
 
     streamSocket = sock;
+    streamTimeline = timeline;
     liveConfig = config;
     streamNode = node;
     streamProvider = config.provider;
@@ -426,6 +434,7 @@ function stopStreaming(): void {
   }
   streamNode = null;
   streamSocket = null;
+  streamTimeline = undefined;
   streaming = false;
   liveConfig = undefined; pendingKeyterms = undefined;
   pendingPcm = []; bufferedBytes = 0; changingStream = false;
@@ -506,6 +515,7 @@ async function handleStart(
 function handlePause(): void {
   if (state !== 'recording') return;
   state = 'paused';
+  streamTimeline?.pause(elapsed());
   stopLevelLoop();
   if (recorder && recorder.state === 'recording') {
     stopReason = 'pause';
@@ -516,6 +526,7 @@ function handlePause(): void {
 function handleResume(): void {
   if (state !== 'paused' || !stream) return;
   state = 'recording';
+  streamTimeline?.resume(elapsed());
   startRecorder();
   startLevelLoop();
 }
