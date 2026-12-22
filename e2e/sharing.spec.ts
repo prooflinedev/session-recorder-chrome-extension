@@ -298,3 +298,110 @@ test('files an issue in one click with an automatic summary and protected report
     animations: 'disabled',
   });
 });
+
+test('opens a published report as a prefilled Linear issue', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const started = await dispatch<{ ok: boolean; session: { id: string } }>(background, {
+    kind: 'session/start',
+    tabId: await tabIdForUrl(background, 'http://localhost:5319'),
+  });
+  expect(started.ok).toBe(true);
+  await dispatch(background, { kind: 'marker/add', name: 'Checkout unexpectedly returns an error' });
+  await dispatch(background, { kind: 'session/stop' });
+  const accountId = 'a'.repeat(32);
+  const appId = '12345678-1234-1234-1234-123456789abc';
+  const reportUrl = 'https://abc.reports.pages.dev';
+  await background.evaluate(
+    async ({ accountId, appId }) => {
+      await chrome.storage.local.set({
+        sharingSettings: {
+          cloudflare: {
+            apiToken: 'cloudflare-private-key',
+            accountId,
+            projectName: 'reports',
+            accessAppId: appId,
+            teamDomain: 'team.cloudflareaccess.com',
+          },
+          provider: 'openai',
+          models: {
+            openai: { apiKey: 'model-private-key', model: 'test-model', baseUrl: 'https://api.openai.com/v1' },
+          },
+        },
+      });
+    },
+    { accountId, appId },
+  );
+  await context.route('https://api.cloudflare.com/client/v4/**', async (route) => {
+    const url = route.request().url();
+    let result: unknown = null;
+    if (url.endsWith('/pages/projects/reports'))
+      result = {
+        name: 'reports',
+        subdomain: 'reports.pages.dev',
+        production_branch: 'main',
+        deployment_configs: { preview: { fail_open: false } },
+      };
+    else if (url.endsWith(`/access/apps/${appId}`))
+      result = { type: 'self_hosted', domain: '*.reports.pages.dev', aud: 'b'.repeat(64) };
+    else if (url.includes('/policies?')) result = [{ decision: 'allow' }];
+    else if (url.endsWith('/upload-token')) result = { jwt: 'upload-jwt' };
+    else if (url.endsWith('/deployments'))
+      result = {
+        id: 'deployment-1',
+        url: reportUrl,
+        environment: 'preview',
+        latest_stage: { name: 'deploy', status: 'success' },
+      };
+    else if (!url.endsWith('/pages/assets/upload') && !url.endsWith('/pages/assets/upsert-hashes'))
+      throw new Error(`Unexpected Cloudflare request: ${url}`);
+    await route.fulfill({ json: { success: true, result } });
+  });
+  await context.route('https://team.cloudflareaccess.com/cdn-cgi/access/certs', (route) =>
+    route.fulfill({ json: { keys: [] } }),
+  );
+  await context.route('https://api.openai.com/v1/chat/completions', (route) =>
+    route.fulfill({
+      json: {
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify({
+                title: 'Checkout shows an error',
+                body: '## Summary\nCheckout fails.',
+              }),
+            },
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto(extUrl(extensionId, `share.html?session=${started.session.id}&level=L2`));
+  await page.getByText('Report options').click();
+  await page.getByRole('button', { name: 'Regenerate summary' }).click();
+  await expect(page.getByRole('textbox').first()).toHaveValue('Checkout shows an error');
+  await page.getByRole('button', { name: 'Publish report only' }).click();
+  const open = page.getByRole('button', { name: 'Open in Linear' });
+  await expect(open).toBeEnabled();
+  await open.click();
+  await expect(page.getByRole('status')).toHaveText('Linear opened with the issue filled in.');
+  // The handoff is the address the new tab opens; the offline browser does not load Linear itself.
+  const linearTab = () =>
+    background.evaluate(async () =>
+      (await chrome.tabs.query({}))
+        .map((tab) => tab.pendingUrl || tab.url || '')
+        .find((url) => url.startsWith('https://linear.app/new?')),
+    );
+  await expect.poll(linearTab).toBeTruthy();
+  const opened = (await linearTab())!;
+  const url = new URL(opened);
+  expect(url.searchParams.get('title')).toBe('Checkout shows an error');
+  expect(url.searchParams.get('description')).toContain('## Summary\nCheckout fails.');
+  expect(url.searchParams.get('description')).toContain(reportUrl);
+  expect(opened).not.toMatch(/cloudflare-private-key|model-private-key/);
+});
