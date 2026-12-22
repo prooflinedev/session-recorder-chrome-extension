@@ -75,6 +75,8 @@ In **Settings → GitHub**, choose **Add repository** and enter a repository and
 
 Choose **File GitHub issue**. The extension generates the summary if configured, publishes the protected report, creates the actual issue, and opens it. No review checkbox or second submission is required. The local report, file list, editable draft, and **Publish report only** remain available.
 
+Teams that track bugs in Linear can use **Publish report only**, then **Open in Linear**. It opens Linear's new-issue page with the title and summary filled in, including the protected report link. Linear asks which team when you belong to several. When the summary is too long for a link, it goes to your clipboard instead; paste it into the description.
+
 The arrow beside **File issue** selects a configured repository and its matching credential. New reports use the last selection; existing drafts retain their destination. A full-page progress screen shows the current stage and offers **Cancel**. Cancellation preserves saved drafts and deployments and stops further work, but cannot undo an upload or issue request already accepted by the service. An uncertain issue request stays tied to its original repository for reconciliation.
 
 The GitHub summary has the repository’s visibility, independent of Access. Keep the share tab open while it works. Each file must be at most 25 MiB and the bundle at most 20,000 files. Compact and Minimal omit video.

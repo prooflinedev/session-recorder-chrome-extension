@@ -481,6 +481,13 @@ function AdvancedReport({ share }: { share: ShareModel }) {
             >
               Copy issue Markdown
             </button>
+            <button
+              className="btn btn--sm"
+              disabled={busy || !ready}
+              onClick={() => void actions.openInLinear()}
+            >
+              Open in Linear
+            </button>
             <details>
               <summary>GitHub Markdown</summary>
               <textarea

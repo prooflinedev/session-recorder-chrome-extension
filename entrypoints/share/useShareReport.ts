@@ -33,6 +33,7 @@ import {
 } from '@/lib/sharing/summary';
 import { fileIssue } from '@/lib/sharing/file-issue';
 import { issueBody, repositoryPath } from '@/lib/sharing/github';
+import { linearIssueLink } from '@/lib/sharing/linear';
 import { initialShareState, shareReducer, type ShareState } from './reducer';
 
 type Recording = Omit<BuildBundleInput, 'level'>;
@@ -333,6 +334,18 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       progress('Issue Markdown copied.');
     });
   }
+  function openInLinear() {
+    return run('copy', async () => {
+      const link = linearIssueLink(state.draft.title, finalBody);
+      if (link.needsPaste) await navigator.clipboard.writeText(finalBody);
+      await chrome.tabs.create({ url: link.url });
+      progress(
+        link.needsPaste
+          ? 'Linear opened. The summary is on the clipboard; paste it into the description.'
+          : 'Linear opened with the issue filled in.',
+      );
+    });
+  }
   let publishLimit = '';
   try {
     if (state.files.length) validateFiles(state.files);
@@ -361,6 +374,7 @@ export function useShareReport(sessionId: string, initialLevel: VerbosityLevel) 
       unpublish,
       submitIssue,
       copyIssue,
+      openInLinear,
       changeLevel: (level: VerbosityLevel) => {
         if (recording.current && !state.publication && !operation.current)
           void prepare(recording.current, level);
