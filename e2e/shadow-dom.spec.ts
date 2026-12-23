@@ -43,7 +43,7 @@ test('records clicks, typing and keys inside open shadow roots', async ({ contex
 
   const typed = events.find((e) => e.type === 'input' && e.payload.value === 'Proofline');
   expect(typed, 'the value typed into the shadow-root input is captured').toBeTruthy();
-  expect(typed!.payload.descriptor).toMatchObject({ tag: 'input', selector: '#wc-signup >> label > input' });
+  expect(typed!.payload.descriptor).toMatchObject({ tag: 'input', selector: '#wc-signup >> :scope > label > input' });
 
   const enter = events.find((e) => e.type === 'key' && e.payload.key === 'Enter');
   expect(enter?.payload.descriptor?.tag, 'key press names the focused inner input').toBe('input');
@@ -52,6 +52,11 @@ test('records clicks, typing and keys inside open shadow roots', async ({ contex
   expect(secret, 'the nested password field is captured and redacted').toBeTruthy();
   expect(secret!.payload.descriptor?.selector).toBe('#wc-signup >> demo-password-field >> label > input');
   expect(JSON.stringify(events)).not.toContain('hunter2');
+
+  // Each recorded selector finds the element it was recorded for, and only it.
+  await expect(page.locator(click!.payload.descriptor!.selector!)).toHaveText('Create team');
+  await expect(page.locator(typed!.payload.descriptor!.selector!)).toHaveAttribute('name', 'team');
+  await expect(page.locator(secret!.payload.descriptor!.selector!)).toHaveAttribute('type', 'password');
 
   // No interaction is attributed to a shadow host any more.
   const hostTags = events.map((e) => e.payload.descriptor?.tag).filter((t) => t?.startsWith('demo-'));

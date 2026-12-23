@@ -40,8 +40,10 @@ optional `at` (an explicit ms-epoch timestamp; the funnel defaults to now), and
   Interactions inside open shadow roots describe the element the user actually
   hit, not its shadow host; its `selector` is scoped to the shadow root and
   prefixed with the host's selector, joined by ` >> ` (Playwright's chaining
-  syntax), for example `#checkout > card-field >> #number`. Closed shadow roots
-  stay opaque and describe the host.
+  syntax), for example `#checkout > card-field >> #number`. When that would also
+  match in a nested shadow root, the path starts at the shadow root itself:
+  `#signup >> :scope > label > input`. Closed shadow roots stay opaque and
+  describe the host.
 - `NetHeader` is `{ name, value }` (both strings)
 - `NetBody` is described under [net-request](#net-request)
 

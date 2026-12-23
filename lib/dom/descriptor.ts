@@ -218,12 +218,42 @@ function segmentFor(el: Element, preferClasses: boolean): string {
  *   3. a short `tag.class` / `:nth-of-type` ancestor path (max depth ~4),
  *      anchored on an ancestor id when one is found along the way.
  * Inside an open shadow root, the selector is scoped to that root and prefixed
- * with its host's selector: `#checkout > card-field >> #number`.
+ * with its host's selector: `#checkout > card-field >> #number`. When that would
+ * also match elsewhere below the host, the path starts at the root itself:
+ * `#signup >> :scope > label > input`.
  */
 export function bestSelector(el: Element): string {
   const own = selectorInRoot(el);
   const host = shadowHosts(el)[0];
-  return host ? `${bestSelector(host)}${SHADOW_SEPARATOR}${own}` : own;
+  if (!host) return own;
+  const scoped = isUniqueBelow(host, own) ? own : pathFromShadowRoot(el);
+  return `${bestSelector(host)}${SHADOW_SEPARATOR}${scoped}`;
+}
+
+/**
+ * Whether `selector` matches one element below `host`. Playwright looks into
+ * every open shadow root there, not just the host's own, so this does too.
+ */
+function isUniqueBelow(host: Element, selector: string): boolean {
+  const roots: ParentNode[] = host.shadowRoot ? [host, host.shadowRoot] : [host];
+  let matches = 0;
+  for (let root = roots.pop(); root; root = roots.pop()) {
+    matches += root.querySelectorAll(selector).length;
+    if (matches > 1) return false;
+    for (const child of Array.from(root.querySelectorAll('*'))) {
+      if (child.shadowRoot) roots.push(child.shadowRoot);
+    }
+  }
+  return true;
+}
+
+/** Child-by-child path to `el` from its shadow root; `:scope` is the host. */
+function pathFromShadowRoot(el: Element): string {
+  const segments: string[] = [];
+  for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+    segments.unshift(segmentFor(cur, false));
+  }
+  return [':scope', ...segments].join(' > ');
 }
 
 /** `bestSelector` within `el`'s own document or shadow root. */
@@ -257,16 +287,19 @@ function selectorInRoot(el: Element): string {
 // nearestHeading
 // ----------------------------------------------------------------------------
 
-/** Resolve `aria-labelledby` id references to their combined visible text. */
+/**
+ * Resolve `aria-labelledby` id references to their combined visible text. Ids
+ * are looked up in the element's own document or shadow root, as browsers do.
+ */
 function resolveLabelledBy(el: Element): string | undefined {
   const ids = el.getAttribute('aria-labelledby');
   if (!ids) return undefined;
-  const doc = el.ownerDocument;
-  if (!doc) return undefined;
+  const root = el.getRootNode() as Partial<Document | ShadowRoot>;
+  if (!root.getElementById) return undefined; // not attached to a page
   const parts: string[] = [];
   for (const id of ids.split(/\s+/)) {
     if (!id) continue;
-    const ref = doc.getElementById(id);
+    const ref = root.getElementById(id);
     if (ref) {
       const text = collapseWhitespace(ref.textContent ?? '');
       if (text) parts.push(text);

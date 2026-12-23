@@ -157,6 +157,36 @@ describe('descriptors inside shadow roots', () => {
     expect(bestSelector(root.querySelectorAll('button')[1]!)).toBe('#pager >> button:nth-of-type(2)');
   });
 
+  it('starts at the shadow root when a nested shadow root holds the same path', () => {
+    const outer = component('demo-signup', '<label>Team <input name="team" /></label><p></p>');
+    outer.host.id = 'signup';
+    const inner = component('demo-password', '<label>Password <input /></label>', 'open', outer.root.querySelector('p')!);
+
+    expect(bestSelector(outer.root.querySelector('input')!)).toBe('#signup >> :scope > label > input');
+    expect(bestSelector(inner.root.querySelector('input')!)).toBe('#signup >> p > demo-password >> label > input');
+  });
+
+  it('starts at the shadow root when a nested shadow root reuses the id', () => {
+    const outer = component('card-list', '<div><b></b><b id="go"></b></div><p></p>');
+    outer.host.id = 'cards';
+    component('card-item', '<b id="go"></b>', 'open', outer.root.querySelector('p')!);
+
+    expect(bestSelector(outer.root.querySelector('#go')!)).toBe('#cards >> :scope > div > b:nth-of-type(2)');
+  });
+
+  it('resolves aria-labelledby in the shadow root, not in the page around it', () => {
+    document.body.innerHTML = '<span id="label">Page text</span><div id="slot"></div>';
+    const { root } = component(
+      'named-field',
+      '<span id="label">Card number</span><input aria-labelledby="label" /><button aria-labelledby="slot">x</button>',
+      'open',
+      document.getElementById('slot')!,
+    );
+
+    expect(buildDescriptor(root.querySelector('input')!).ariaLabel).toBe('Card number');
+    expect(buildDescriptor(root.querySelector('button')!).ariaLabel).toBeUndefined();
+  });
+
   it('treats an inner field as sensitive when its host is marked sensitive', () => {
     const { host, root } = component('secure-input', '<input />');
     host.setAttribute('type', 'password');
