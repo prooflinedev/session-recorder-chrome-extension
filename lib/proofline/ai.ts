@@ -42,25 +42,35 @@ interface AiJob {
   };
   error?: string;
 }
-/** Budget serialized UTF-8 bytes, matching the server's 64 KB evidence limit. */
+const OMITTED = '\n[...excerpt omitted...]\n';
+const encoder = new TextEncoder();
+/** Serialized UTF-8 bytes, without the enclosing JSON quotes. */
+const serializedBytes = (value: string) =>
+  encoder.encode(JSON.stringify(value)).length - 2;
+
+/** Keep both ends within serialized UTF-8 bytes, matching the server's 64 KB limit. */
 function evidenceExcerpt(text: string, byteLimit: number): string {
-  const encoder = new TextEncoder();
-  const bytes = (value: string) => encoder.encode(JSON.stringify(value)).length;
-  if (bytes(text) <= byteLimit) return text;
-  const suffix = '\n[...excerpt omitted...]';
-  let low = 0;
-  let high = text.length;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if (bytes(text.slice(0, middle) + suffix) <= byteLimit) low = middle;
-    else high = middle - 1;
-  }
-  // Do not split an emoji or another supplementary Unicode character.
-  if (low > 0 && /[\uD800-\uDBFF]/.test(text[low - 1]!)) low -= 1;
-  return text.slice(0, low) + suffix;
+  if (serializedBytes(text) + 2 <= byteLimit) return text;
+  const shared = byteLimit - 2 - serializedBytes(OMITTED);
+  // Whole code points, so a surrogate pair is never split.
+  const characters = Array.from(text);
+  const fitting = (from: string[], share: number) => {
+    const end = from.findIndex((character) => (share -= serializedBytes(character)) < 0);
+    return from.slice(0, end);
+  };
+  const prefix = fitting(characters, Math.ceil(shared / 2));
+  const suffix = fitting(characters.reverse(), Math.floor(shared / 2)).reverse();
+  return prefix.join('') + OMITTED + suffix.join('');
 }
 
-export function recordedEvidence(text: string): RecorderAiInput {
+/** The evidence fields a managed request sends, and the sections shortened to fit them. */
+export function managedEvidence(text: string) {
+  const shortened: string[] = [];
+  const fit = (name: string, section: string, byteLimit: number) => {
+    const sent = evidenceExcerpt(section, byteLimit);
+    if (sent !== section) shortened.push(name);
+    return sent;
+  };
   const headings = [
     'NOTES AND NARRATION — reporter context',
     'INTERACTION TIMELINE — reproduction context',
@@ -70,19 +80,25 @@ export function recordedEvidence(text: string): RecorderAiInput {
   let start = 0;
   for (const heading of headings) {
     const boundary = text.indexOf(`\n\n${heading}\n\n`, start);
-    if (boundary < 0) return { annotations: [evidenceExcerpt(text, 24_000)] };
+    if (boundary < 0)
+      return { input: { annotations: [fit('report', text, 24_000)] }, shortened };
     sections.push(text.slice(start, boundary));
     start = boundary + 2;
   }
   sections.push(text.slice(start));
   // Separate diagnostics even for short reports, so the server's diagnostic
   // ceiling applies without demoting narration or reproduction steps.
-  return {
-    annotations: [evidenceExcerpt(sections[0]!, 24_000)],
-    transcript: evidenceExcerpt(sections[1]!, 12_000),
-    page_text: evidenceExcerpt(sections[2]!, 14_000),
-    technical_details: evidenceExcerpt(sections[3]!, 6_000),
+  const input = {
+    annotations: [fit('annotations', sections[0]!, 24_000)],
+    transcript: fit('notes', sections[1]!, 12_000),
+    page_text: fit('timeline', sections[2]!, 14_000),
+    technical_details: fit('diagnostics', sections[3]!, 6_000),
   };
+  return { input, shortened };
+}
+
+export function recordedEvidence(text: string): RecorderAiInput {
+  return managedEvidence(text).input;
 }
 export async function runProoflineAi(
   settings: ProoflineSettings,

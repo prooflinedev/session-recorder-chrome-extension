@@ -372,6 +372,53 @@ test('files through Proofline with managed AI and private attachment uploads', a
   });
 });
 
+test('shows the evidence each summary service received and keeps the last note', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  const demo = await context.newPage();
+  await demo.goto('/');
+  const { session } = await dispatch<{ session: { id: string } }>(background, {
+    kind: 'session/start',
+    tabId: await tabIdForUrl(background, 'http://localhost:5319'),
+  });
+  const last = 'Show the selected date in the toolbar.';
+  for (const text of ['Open the calendar.', '달력 항목입니다. '.repeat(600), last])
+    await dispatch(background, { kind: 'note/add', text });
+  await dispatch(background, { kind: 'session/stop' });
+  await background.evaluate(() => chrome.storage.local.set({
+    sharingSettings: { provider: 'openai', models: { openai: { apiKey: 'test-key', model: 'test-model' } } },
+  }));
+  const result = { title: 'Calendar date', body: 'Show it.', markdown: 'Show it.' };
+  await context.route('https://api.openai.com/v1/chat/completions', (route) =>
+    route.fulfill({ json: { choices: [{ message: { content: JSON.stringify(result) } }] } }));
+  await context.route('https://proofline.sh/**/recorder/ai', (route) =>
+    route.fulfill({ json: { id: 'summary', status: 'completed', result } }));
+  const page = await context.newPage();
+  await page.goto(extUrl(extensionId, `share.html?session=${session.id}`));
+  await page.getByText('Report options', { exact: true }).click();
+  await page.getByText('Text sent to the model', { exact: true }).click();
+  const shown = page.locator('details', { hasText: /^Text sent to the model/ });
+  const send = async (url: string) => {
+    const request = page.waitForRequest((sent) => sent.url().includes(url));
+    await page.getByRole('button', { name: 'Regenerate summary', exact: true }).click();
+    return (await request).postDataJSON();
+  };
+
+  const personal = await send('api.openai.com');
+  expect(await shown.locator('pre').textContent()).toBe(personal.messages[1].content);
+  await expect(shown.getByText('Shortened for Proofline AI')).toHaveCount(0);
+
+  await background.evaluate((prooflineSettings) => chrome.storage.local.set({ prooflineSettings }), connected());
+  const { operation, input } = await send('proofline.sh');
+  expect(operation).toBe('summary');
+  expect(input.transcript).toContain(last);
+  await expect.poll(() => shown.locator('pre').textContent())
+    .toBe(Object.values(input).flat().join('\n\n'));
+  await expect(shown.getByText('Shortened for Proofline AI: notes', { exact: true })).toBeVisible();
+});
+
 test('changes the paying workspace only after matching browser approval', async ({
   context,
   background,

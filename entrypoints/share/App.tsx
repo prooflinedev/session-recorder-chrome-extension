@@ -17,6 +17,7 @@ import {
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { formatClock } from '@/lib/export/markdown';
+import { managedEvidence } from '@/lib/proofline/ai';
 import type { VerbosityLevel } from '@/lib/session/types';
 import {
   isProoflinePublication,
@@ -417,6 +418,11 @@ function ReportDetails({ share }: { share: ShareModel }) {
 }
 function AdvancedReport({ share }: { share: ShareModel }) {
   const { state, busy, actions, totalBytes, ready, finalBody } = share;
+  const isManaged = state.settings.proofline?.aiMode === 'proofline';
+  const managed = React.useMemo(
+    () => (isManaged ? managedEvidence(state.evidence) : undefined),
+    [isManaged, state.evidence],
+  );
   return (
     <details className="report-disclosure advanced-report">
       <summary>
@@ -450,7 +456,14 @@ function AdvancedReport({ share }: { share: ShareModel }) {
         </button>
         <details>
           <summary>Text sent to the model</summary>
-          <pre className="diagnostic-data">{state.evidence}</pre>
+          {!!managed?.shortened.length && (
+            <p className="muted">
+              Shortened for Proofline AI: {managed.shortened.join(', ')}
+            </p>
+          )}
+          <pre className="diagnostic-data">
+            {managed ? Object.values(managed.input).flat().join('\n\n') : state.evidence}
+          </pre>
         </details>
         <details>
           <summary>Files to publish</summary>
