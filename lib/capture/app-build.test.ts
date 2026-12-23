@@ -91,6 +91,15 @@ describe('detectAppBuild', () => {
     expect(r[0]!.values.map((v) => v.value)).toEqual(['t2']);
   });
 
+  it('ignores a build header whose URL was redacted and uses the next signal', () => {
+    const r = detect(
+      new SessionBuilder()
+        .net('GET', `${APP}/x`, { headers: { 'x-commit-sha': `https://ci.test/b?token=${REDACTED}` } })
+        .net('GET', `${APP}/y`, { headers: { 'x-build-id': 'next' } }),
+    );
+    expect(r[0]!.signal).toEqual({ source: 'header', name: 'x-build-id' });
+  });
+
   it('ignores responses served from cache', () => {
     const r = detect(
       new SessionBuilder().net('GET', `${APP}/x`, { headers: { 'x-git-sha': 'c' }, fromCache: true }),

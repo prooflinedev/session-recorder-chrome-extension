@@ -77,7 +77,10 @@ function buildUrlMatcher(rules: RedactionRules): (name: string) => boolean {
 
 /**
  * Return a new header array with blocklisted (and custom) header values masked.
- * Comparison is case-insensitive on the header name. Input is never mutated.
+ * Comparison is case-insensitive on the header name. Every other value has the
+ * sensitive query parameters of any absolute URL in it masked (`Location`,
+ * `Referer`, build headers), by the same rules as `redactUrl`. Input is never
+ * mutated.
  */
 export function redactHeaders(
   headers: NetHeader[],
@@ -90,7 +93,7 @@ export function redactHeaders(
   return headers.map((h) =>
     blocked.has(h.name.toLowerCase())
       ? { name: h.name, value: REDACTED }
-      : { name: h.name, value: h.value },
+      : { name: h.name, value: redactUrlsInText(h.value, rules) },
   );
 }
 

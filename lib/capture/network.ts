@@ -120,6 +120,13 @@ export class NetworkCapturer {
         case 'Network.requestWillBeSentExtraInfo':
           this.onRequestExtraInfo(params);
           break;
+        case 'Network.requestServedFromCache': {
+          // Memory-cache hit: reported apart from responseReceived's disk/SW flags.
+          const id = asString(params.requestId);
+          const cached = id ? this.pending.get(id) : undefined;
+          if (cached) cached.fromCache = true;
+          break;
+        }
         case 'Network.responseReceived':
           this.onResponseReceived(params);
           break;

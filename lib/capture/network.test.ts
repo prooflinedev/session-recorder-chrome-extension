@@ -651,3 +651,75 @@ describe('NetworkCapturer redirects', () => {
     expect(emitted).toHaveLength(0);
   });
 });
+
+describe('NetworkCapturer header URLs and memory cache', () => {
+  const respond = (cap: NetworkCapturer, id: string, headers: Record<string, string> = {}) => {
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: id,
+      request: { method: 'GET', url: `https://app.example/${id}`, headers: {} },
+    });
+    return () => {
+      cap.handle(1, 'Network.responseReceived', {
+        requestId: id,
+        response: { status: 200, headers, mimeType: 'text/plain' },
+      });
+      cap.handle(1, 'Network.loadingFinished', { requestId: id });
+    };
+  };
+  const release = { 'x-release': 'https://ci.test/b?token=SECRET' };
+
+  it.each([
+    [true, 'https://ci.test/b?token=«redacted»'],
+    [false, 'https://ci.test/b?token=SECRET'],
+  ])('with redaction %s the response header URL is %s', async (on, expected) => {
+    const { cap, emitted } = makeCapturer({
+      getSettings: () => ({ ...SETTINGS, redactionEnabled: on }),
+    });
+    respond(cap, 'h1', release)();
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    const v = payloadOf(emitted[0]!).responseHeaders.find((x) => x.name === 'x-release')?.value;
+    expect(v).toBe(expected);
+  });
+
+  it('marks a request served from the memory cache', async () => {
+    const { cap, emitted } = makeCapturer();
+    const finish = respond(cap, 'm1');
+    cap.handle(1, 'Network.requestServedFromCache', { requestId: 'm1' });
+    finish();
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    expect(payloadOf(emitted[0]!).fromCache).toBe(true);
+  });
+
+  it('ignores the event for an unknown requestId', async () => {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(1, 'Network.requestServedFromCache', { requestId: 'nope' });
+    await Promise.resolve();
+    expect(emitted).toHaveLength(0);
+    const finish = respond(cap, 'nope');
+    finish();
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    expect(payloadOf(emitted[0]!).fromCache).toBeUndefined();
+  });
+
+  it('marks only the redirect hop served from cache', async () => {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'r',
+      request: { method: 'GET', url: 'https://app.example/a', headers: {} },
+    });
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'r',
+      request: { method: 'GET', url: 'https://app.example/b', headers: {} },
+      redirectHasExtraInfo: false,
+      redirectResponse: { status: 302, headers: {} },
+    });
+    cap.handle(1, 'Network.requestServedFromCache', { requestId: 'r' });
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: 'r',
+      response: { status: 200, headers: {}, mimeType: 'text/plain' },
+    });
+    cap.handle(1, 'Network.loadingFinished', { requestId: 'r' });
+    await vi.waitFor(() => expect(emitted).toHaveLength(2));
+    expect(emitted.map((e) => payloadOf(e).fromCache)).toEqual([undefined, true]);
+  });
+});

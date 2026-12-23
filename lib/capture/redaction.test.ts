@@ -124,6 +124,32 @@ describe('buildKeyMatcher', () => {
   });
 });
 
+describe('redactHeaders URL values', () => {
+  const h = (value: string): NetHeader[] => [{ name: 'x-release', value }];
+
+  it('redacts a sensitive query parameter in an absolute URL', () => {
+    expect(redactHeaders(h('https://ci.test/b?token=SECRET&v=1'), EMPTY_RULES)).toEqual(
+      h(`https://ci.test/b?token=${REDACTED}&v=1`),
+    );
+  });
+
+  it('applies custom urlParamPatterns to header values', () => {
+    const out = redactHeaders(h('https://ci.test/b?build=77'), rules({ urlParamPatterns: ['^build$'] }));
+    expect(out).toEqual(h(`https://ci.test/b?build=${REDACTED}`));
+  });
+
+  it('leaves plain values and harmless URLs unchanged', () => {
+    expect(redactHeaders(h('3f9c2ab'), EMPTY_RULES)).toEqual(h('3f9c2ab'));
+    expect(redactHeaders(h('https://ci.test/b?v=1'), EMPTY_RULES)).toEqual(h('https://ci.test/b?v=1'));
+  });
+
+  it('does not mutate the input', () => {
+    const input = h('https://ci.test/b?token=SECRET');
+    redactHeaders(input, EMPTY_RULES);
+    expect(input).toEqual(h('https://ci.test/b?token=SECRET'));
+  });
+});
+
 describe('redactHeaders', () => {
   const headers: NetHeader[] = [
     { name: 'Authorization', value: 'Bearer abc' },
