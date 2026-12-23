@@ -171,6 +171,8 @@ class Orchestrator {
   private current: Session | null = null;
   private sessionStartEpoch = 0;
   private paused = false;
+  /** Tabs that changed page (nav / adopt) while paused; re-announced on resume. */
+  private readonly movedWhilePaused = new Set<number>();
   private micOn = false;
   private videoOn = false;
   private annotating = false;
@@ -409,6 +411,7 @@ class Orchestrator {
     this.lastStopped = null;
     this.sessionStartEpoch = now;
     this.paused = false;
+    this.movedWhilePaused.clear();
     this.micOn = false;
     this.videoOn = false;
     this.annotating = false;
@@ -567,6 +570,7 @@ class Orchestrator {
       }
 
       session.tabs.push(info);
+      if (this.paused) this.movedWhilePaused.add(tabId);
 
       await this.ensureContentScripts(tabId);
       await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
@@ -654,6 +658,7 @@ class Orchestrator {
     this.lastStopped = session;
     this.writer = null;
     this.paused = false;
+    this.movedWhilePaused.clear();
     this.micOn = false;
     this.videoOn = false;
     this.annotating = false;
@@ -703,7 +708,31 @@ class Orchestrator {
     if (!session) return { ok: false };
     this.paused = false;
     session.status = 'recording';
+    // Tabs that changed page during the pause: record one nav for the page each
+    // is on now (synchronously, so later requests order after it), then re-arm
+    // their content scripts, which were told "inactive" when the page loaded.
+    const moved = session.tabs.filter((t) => this.movedWhilePaused.has(t.tabId));
+    this.movedWhilePaused.clear();
+    for (const t of moved) {
+      this.recordEvent({ type: 'nav', tabId: t.tabId, payload: { url: t.url } });
+    }
     if (this.micOn) void this.sendToOffscreen({ kind: 'audio/resume' });
+    if (moved.length) {
+      // No open annotation is disturbed: one can't start while paused, and the
+      // page change closed any that was open. false first resets the build meta
+      // reader in case the page was activated during the pause and its events
+      // were dropped.
+      await Promise.all(
+        moved.map(async (t) => {
+          await sendToTab(t.tabId, { kind: 'content/setActive', active: false });
+          await sendToTab(t.tabId, {
+            kind: 'content/setActive',
+            active: true,
+            hoverDwellMs: session.settings.hoverDwellMs,
+          });
+        }),
+      );
+    }
     if (this.videoOn) await this.resumeVideo();
     await this.persistSession();
     this.broadcastState();
@@ -808,6 +837,7 @@ class Orchestrator {
 
     info.attached = false;
     info.detachedAt = Date.now();
+    this.movedWhilePaused.delete(tabId);
     this.recordEvent({
       type: 'tab-closed',
       tabId,
@@ -904,6 +934,7 @@ class Orchestrator {
     // only a hint URL, before the navigation commits).
     const info = this.current?.tabs.find((t) => t.tabId === details.tabId);
     if (info) info.url = details.url;
+    if (this.paused) this.movedWhilePaused.add(details.tabId);
     this.recordEvent({
       type: 'nav',
       tabId: details.tabId,

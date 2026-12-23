@@ -9,6 +9,7 @@
  * unavailable — but interaction capture and the whole export pipeline still work,
  * which is exactly what we assert.
  */
+import type { Worker } from '@playwright/test';
 import { unzipSync } from 'fflate';
 import { test, expect, extUrl, dispatch, tabIdForUrl, eventCount } from './support';
 
@@ -307,6 +308,7 @@ async function exportReport(
   const opened = context.waitForEvent('page');
   await workspace.getByRole('link', { name: 'Full timeline' }).click();
   const sp = await opened;
+  await expect(sp.getByRole('button', { name: /Download .zip/i })).toBeVisible();
   await sp.evaluate(() => {
     (window as any).__dl = null;
     chrome.downloads.download = (async (opts: { url: string; filename: string }) => {
@@ -396,4 +398,141 @@ test('reports the app build from same-origin response headers and ignores third 
   expect(report).toMatch(/> 🏷️ \[\d\d:\d\d\] App build `sha-bbb222` first seen/);
   const buildLines = report.split('\n').filter((l) => /App build/.test(l)).join('\n');
   expect(buildLines).not.toContain('sha-third999');
+});
+
+async function eventsOf(
+  background: Worker,
+  sessionId: string,
+  type: string,
+) {
+  const { events } = await dispatch<EventsRes>(background, { kind: 'events/get', sessionId });
+  return events.filter((e) => e.type === type);
+}
+
+test('keeps reading build headers after a paused move to another origin', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  await context.route('http://second-origin.test/**', (route) =>
+    route.request().url().includes('/api')
+      ? route.fulfill({ status: 200, headers: { 'x-commit-sha': 'sha-paused777' }, body: 'ok' })
+      : route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><h1>Second</h1>' }),
+  );
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  await dispatch(background, { kind: 'session/pause' });
+  await page.goto('http://second-origin.test/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Second');
+  await dispatch(background, { kind: 'session/resume' });
+
+  await page.evaluate(() => fetch('/api').then((r) => r.text()));
+  await expect
+    .poll(async () =>
+      (await eventsOf(background, sessionId, 'net-request')).some(
+        (e) => e.payload.url.includes('second-origin.test/api') && e.payload.status === 200,
+      ),
+    )
+    .toBe(true);
+  await dispatch(background, { kind: 'session/stop' });
+
+  const report = await exportReport(context, extensionId, sessionId);
+  const header = report.split('\n').find((l) => l.includes('**App build:**'));
+  expect(header, 'report header has an App build line').toBeTruthy();
+  expect(header).toContain('sha-paused777');
+});
+
+test('reads the meta tag and records interactions after a paused navigation', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  await dispatch(background, { kind: 'session/pause' });
+  await page.goto('/build.html');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Build demo');
+  await dispatch(background, { kind: 'session/resume' });
+
+  await expect.poll(() => eventCount(background, sessionId, 'app-build')).toBe(1);
+  await page.locator('h1').click();
+  await expect
+    .poll(async () => (await eventsOf(background, sessionId, 'click')).length)
+    .toBeGreaterThan(0);
+  await dispatch(background, { kind: 'session/stop' });
+
+  const report = await exportReport(context, extensionId, sessionId);
+  const header = report.split('\n').find((l) => l.includes('**App build:**'));
+  expect(header).toContain('1.0.0');
+});
+
+test('a plain pause and resume adds no nav event', async ({ context, background }) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  await dispatch(background, { kind: 'session/pause' });
+  await dispatch(background, { kind: 'session/resume' });
+  await page.locator('h1').click();
+  await expect
+    .poll(async () => (await eventsOf(background, sessionId, 'click')).length)
+    .toBeGreaterThan(0);
+  await dispatch(background, { kind: 'session/stop' }); // flushes buffered events
+  expect(await eventCount(background, sessionId, 'nav')).toBe(0);
+});
+
+test('a tab that moved and closed while paused adds no nav event', async ({ context, background }) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  await dispatch(background, { kind: 'session/pause' });
+  await page.goto('/build.html');
+  await page.close();
+  await expect
+    .poll(() => background.evaluate((id) => chrome.tabs.get(id).then(() => true, () => false), tabId))
+    .toBe(false);
+  await dispatch(background, { kind: 'session/resume' });
+  await dispatch(background, { kind: 'session/stop' }); // flushes buffered events
+  expect(await eventCount(background, sessionId, 'nav')).toBe(0);
+});
+
+test('records the new page when an annotation was open before a paused navigation', async ({
+  context,
+  background,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  const toggled = await dispatch<{ annotating: boolean }>(background, { kind: 'annotation/toggle' });
+  expect(toggled.annotating).toBe(true);
+  await dispatch(background, { kind: 'session/pause' });
+  await page.goto('/build.html');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Build demo');
+  await dispatch(background, { kind: 'session/resume' });
+
+  await expect.poll(() => eventCount(background, sessionId, 'app-build')).toBe(1);
+  await page.locator('h1').click();
+  await expect.poll(() => eventCount(background, sessionId, 'click')).toBeGreaterThan(0);
+  await dispatch(background, { kind: 'session/stop' });
 });
