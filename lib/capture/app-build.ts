@@ -232,6 +232,35 @@ export interface AppBuildFormatOptions {
   clock: (ms: number) => string;
   /** Wrap a value as code. Defaults to a Markdown code span; the page passes plain text. */
   code?: (text: string) => string;
+  /** Shorten long lists. Without it, every value of every origin is listed. */
+  limit?: AppBuildLimit;
+}
+
+export interface AppBuildLimit {
+  /** Most values listed for one origin; longer lists keep the first and last half. */
+  maxValues: number;
+  /** Most origins listed; the rest become one closing line. */
+  maxOrigins: number;
+}
+
+/** Limits for the build text in a GitHub issue (the body is capped at 65,536 characters). */
+export const ISSUE_APP_BUILD_LIMIT: AppBuildLimit = { maxValues: 10, maxOrigins: 5 };
+
+/** Format values, keeping the first and last half with `… N more …` between when over the limit. */
+function listValues(
+  values: readonly AppBuildValue[],
+  format: (v: AppBuildValue) => string,
+  limit: AppBuildLimit | undefined,
+): string {
+  if (!limit || values.length <= limit.maxValues) return values.map(format).join(', ');
+  const tail = Math.floor(limit.maxValues / 2);
+  const head = limit.maxValues - tail;
+  const hidden = values.length - head - tail;
+  return [
+    ...values.slice(0, head).map(format),
+    `… ${hidden} more …`,
+    ...values.slice(values.length - tail).map(format),
+  ].join(', ');
 }
 
 const markdownCode = (s: string): string => `\`${s}\``;
@@ -259,11 +288,13 @@ function lineFor(r: AppBuildResult, opts: AppBuildFormatOptions): string {
     case 'single':
       return `${val(r.values[0]!)} (${signal})`;
     case 'changed':
-      return `changed during the recording: ${r.values
-        .map((v) => `${val(v)} first seen at ${opts.clock(v.t)}`)
-        .join(', ')} (${signal})`;
+      return `changed during the recording: ${listValues(
+        r.values,
+        (v) => `${val(v)} first seen at ${opts.clock(v.t)}`,
+        opts.limit,
+      )} (${signal})`;
     case 'multiple':
-      return `several builds serving the app: ${r.values.map(val).join(', ')} (${signal})`;
+      return `several builds serving the app: ${listValues(r.values, val, opts.limit)} (${signal})`;
   }
 }
 
@@ -279,7 +310,11 @@ export function appBuildLines(
   if (results.length === 0) return ['not detected'];
   const code = opts.code ?? markdownCode;
   if (results.length === 1) return [lineFor(results[0]!, opts)];
-  return results.map((r) => `${originLabel(r, code)}: ${lineFor(r, opts)}`);
+  const max = opts.limit?.maxOrigins ?? results.length;
+  const lines = results.slice(0, max).map((r) => `${originLabel(r, code)}: ${lineFor(r, opts)}`);
+  const hidden = results.length - max;
+  if (hidden > 0) lines.push(`${hidden} more ${hidden === 1 ? 'origin' : 'origins'} in the report`);
+  return lines;
 }
 
 /** Timeline entries for builds that changed: one per first-seen value. */
@@ -307,7 +342,7 @@ export function appBuildIssueLine(
   clock: (ms: number) => string,
 ): string | undefined {
   if (results.length === 0) return undefined;
-  const lines = appBuildLines(results, { clock });
+  const lines = appBuildLines(results, { clock, limit: ISSUE_APP_BUILD_LIMIT });
   return lines.length === 1
     ? `**App build:** ${lines[0]}`
     : `**App build:**\n${lines.map((l) => `- ${l}`).join('\n')}`;

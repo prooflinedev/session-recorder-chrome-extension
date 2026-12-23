@@ -380,10 +380,11 @@ protected.
 
 ### `app-build`
 `AppBuildPayload` records one build meta tag read from the live page, such as
-`<meta name="app-version" content="1.4.2">`. There is one event per tag. It is
-low importance and not protected. Detection of the deployed build reads it
-together with response headers on `net-request` events; renderers show nothing
-for the raw event.
+`<meta name="app-version" content="1.4.2">`. Each read of the page records at
+most one event per tag name: when several tags share a name, the first one in
+document order with content is used. It is low importance and not protected.
+Detection of the deployed build reads it together with response headers on
+`net-request` events; renderers show nothing for the raw event.
 
 | Field    | Type     | Meaning |
 | -------- | -------- | ------- |

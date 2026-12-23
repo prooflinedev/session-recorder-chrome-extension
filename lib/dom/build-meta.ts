@@ -30,11 +30,14 @@ export function createBuildMetaReader(opts: BuildMetaReaderOptions): { read: () 
 
   function scan(): void {
     const found: { rank: number; name: string; value: string }[] = [];
+    // One value per tag name: the first tag in document order with content.
+    const seenNames = new Set<string>();
     for (const el of Array.from(doc.querySelectorAll('meta[name]'))) {
       const name = (el.getAttribute('name') ?? '').trim().toLowerCase();
       const rank = DEFAULT_BUILD_META_NAMES.indexOf(name);
       const value = (el.getAttribute('content') ?? '').trim();
-      if (rank < 0 || !value) continue;
+      if (rank < 0 || !value || seenNames.has(name)) continue;
+      seenNames.add(name);
       found.push({ rank, name, value });
     }
     found.sort((a, b) => a.rank - b.rank);

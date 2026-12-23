@@ -133,4 +133,28 @@ describe('createBuildMetaReader', () => {
       delete (document as unknown as Record<string, unknown>).readyState;
     }
   });
+
+  it('posts only the first of several tags with one name', () => {
+    meta('version', '1.0');
+    meta('version', '2.0');
+    const { posted, reader } = setup();
+    reader.read();
+    expect(posted.map((p) => p.value)).toEqual(['1.0']);
+  });
+
+  it('skips an empty first tag in favour of the next with the same name', () => {
+    meta('version', '  ');
+    meta('version', '2.0');
+    const { posted, reader } = setup();
+    reader.read();
+    expect(posted.map((p) => p.value)).toEqual(['2.0']);
+  });
+
+  it('still posts tags with different names', () => {
+    meta('version', '1.0');
+    meta('build', 'b7');
+    const { posted, reader } = setup();
+    reader.read();
+    expect(posted.map((p) => p.name)).toEqual(['version', 'build']);
+  });
 });

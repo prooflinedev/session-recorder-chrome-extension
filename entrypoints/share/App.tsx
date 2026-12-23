@@ -17,7 +17,7 @@ import {
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { formatClock } from '@/lib/export/markdown';
-import { appBuildLines } from '@/lib/capture/app-build';
+import { ISSUE_APP_BUILD_LIMIT, appBuildLines } from '@/lib/capture/app-build';
 import type { VerbosityLevel } from '@/lib/session/types';
 import {
   isProoflinePublication,
@@ -383,7 +383,7 @@ function ReportDetails({ share }: { share: ShareModel }) {
           <div>
             <dt>App build</dt>
             <dd>
-              {appBuildLines(state.appBuild, { clock: formatClock, code: (t) => t }).map(
+              {appBuildLines(state.appBuild, { clock: formatClock, code: (t) => t, limit: ISSUE_APP_BUILD_LIMIT }).map(
                 (line) => (
                   <div key={line}>{line}</div>
                 ),

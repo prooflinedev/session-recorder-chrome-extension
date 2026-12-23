@@ -6,6 +6,10 @@ import { REDACTED } from './redaction';
 import {
   DEFAULT_BUILD_HEADER_NAMES,
   DEFAULT_BUILD_META_NAMES,
+  ISSUE_APP_BUILD_LIMIT,
+  appBuildIssueLine,
+  appBuildLines,
+  type AppBuildResult,
   cleanBuildValue,
   detectAppBuild,
   sanitizeAppBuildEvent,
@@ -241,5 +245,62 @@ describe('sanitizeRawAppBuild', () => {
     const v = 'https://ci.example.com/run?token=abc123';
     expect(sanitizeRawAppBuild(raw('build', v), on)).toBeUndefined();
     expect((sanitizeRawAppBuild(raw('build', v), off)!.payload as { value: string }).value).toBe(v);
+  });
+});
+
+describe('app build limits', () => {
+  const clock = (ms: number) => `t${ms}`;
+  const result = (n: number, outcome: 'changed' | 'multiple', origin = APP, len = 0): AppBuildResult => ({
+    origin,
+    signal: { source: 'header', name: 'x-commit-sha' },
+    values: Array.from({ length: n }, (_, i) => ({
+      value: `v${i + 1}`.padEnd(len, 'x'),
+      t: i,
+      url: origin,
+    })),
+    outcome,
+  });
+  const limit = ISSUE_APP_BUILD_LIMIT;
+
+  it('shows exactly 10 values in full', () => {
+    for (const outcome of ['changed', 'multiple'] as const) {
+      const [line] = appBuildLines([result(10, outcome)], { clock, limit });
+      expect(line).not.toContain('more');
+      expect(line).toContain('`v10`');
+    }
+  });
+
+  it('shows first 5, a count and last 5 for 11 values', () => {
+    for (const outcome of ['changed', 'multiple'] as const) {
+      const [line] = appBuildLines([result(11, outcome)], { clock, limit });
+      expect(line).toContain('`v5`');
+      expect(line).toContain('… 1 more …');
+      expect(line).not.toContain('`v6`');
+      expect(line).toContain('`v7`');
+      expect(line).toContain('`v11`');
+    }
+  });
+
+  it('shows 5 origins and a closing line for 6', () => {
+    const results = Array.from({ length: 7 }, (_, i) => result(2, 'changed', `https://o${i}.example.com`));
+    const lines = appBuildLines(results.slice(0, 6), { clock, limit });
+    expect(lines).toHaveLength(6);
+    expect(lines[5]).toBe('1 more origin in the report');
+    expect(lines[4]).toContain('o4.example.com');
+    expect(appBuildLines(results, { clock, limit })[5]).toBe('2 more origins in the report');
+  });
+
+  it('keeps a huge issue line under 20,000 characters', () => {
+    const results = Array.from({ length: 6 }, (_, i) =>
+      result(1000, i % 2 ? 'changed' : 'multiple', `https://o${i}.example.com`, 200),
+    );
+    expect(appBuildIssueLine(results, clock)!.length).toBeLessThan(20000);
+  });
+
+  it('lists every value without a limit', () => {
+    const [line] = appBuildLines([result(50, 'changed')], { clock });
+    expect(line).not.toContain('more');
+    expect(line).toContain('`v25`');
+    expect(line).toContain('`v50`');
   });
 });

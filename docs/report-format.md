@@ -45,7 +45,7 @@ Note the following:
 
 ## App build
 
-The report header has an `App build` line that names the deployed build of the recorded app and where it was read from, for example `` `a1b2c3d` (`x-commit-sha` response header) ``. The same line is added to GitHub issues filed from the report. We read response headers (`x-commit-sha`, `x-git-sha`, `x-git-commit`, `x-release`, `x-app-version`, `x-build-id`, `x-build-version`) and meta tags (`app-version`, `version`, `build`, `build-id`, `commit`, `commit-sha`, `git-sha`, `release`), and prefer headers. The line has these outcomes:
+The report header has an `App build` line that names the deployed build of the recorded app and where it was read from, for example `` `a1b2c3d` (`x-commit-sha` response header) ``. The same line is added to GitHub issues filed from the report. There, long lists are shortened to stay under GitHub's size limit: an origin with more than 10 values shows the first 5 and the last 5 with `… N more …` between them, and more than 5 origins show the first 5 and a closing line that counts the rest. `report.md` and the report page keep the full list. We read response headers (`x-commit-sha`, `x-git-sha`, `x-git-commit`, `x-release`, `x-app-version`, `x-build-id`, `x-build-version`) and meta tags (`app-version`, `version`, `build`, `build-id`, `commit`, `commit-sha`, `git-sha`, `release`), and prefer headers. The line has these outcomes:
 
 - one value: `` `a1b2c3d` (`x-commit-sha` response header) ``.
 - changed: ``changed during the recording: `a` first seen at 00:00, `b` first seen at 00:42 (…)``. The timeline gets a ``> 🏷️ [mm:ss] App build `b` first seen`` line for each value of a changed build, including the first, at the moment it appeared.
