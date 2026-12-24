@@ -38,6 +38,10 @@ pnpm test:e2e:headed
 
 The required CI check runs `pnpm test`, which runs Vitest, browser-test TypeScript, the extension build and the full Playwright suite. On Linux it installs Playwright Chromium and its system dependencies, then runs headed Chromium under Xvfb. Browser failures fail the same required check. No live provider credentials are used.
 
+Video tests need `ffmpeg` and `ffprobe` on the executable path. The rolling
+window test records three minutes across two local pages and checks the
+export for expired frames and visible private fields.
+
 Run focused suites while editing, then the checks affected by the change. Playwright loads the built extension into an isolated Chromium profile and serves `demo/` on port 5319. It uses synthetic audio/video devices. Tests cover capture and export, redaction, annotation, publishing, managed connection, permissions and failure recovery; network fixtures keep automated sharing tests from creating real issues or reports.
 
 To run a focused browser test after building:
@@ -62,6 +66,8 @@ Personal credentials belong in the extension settings. Local `.env*` and `local.
 | `entrypoints/mic-permission/` | Visible microphone-permission flow |
 | `lib/session/` | Session/event types, defaults, importance and protected signals |
 | `lib/capture/` | CDP, console, network, screenshots, tabs and redaction |
+| `lib/privacy/` | Finding the private parts of a page and planning the masks of each picture |
+| `lib/replay/` | Instant Replay buffer, timing of live pictures and video encoding |
 | `lib/annotations/` | Annotation state, overlay, dictation and page vocabulary |
 | `lib/storage/` | IndexedDB and batched event writes |
 | `lib/export/` | Trimming, Markdown/HTML, token estimates, OpenAPI and ZIP bundles |
@@ -78,6 +84,8 @@ Keep UI state in focused hooks and reducers. Effects synchronize browser lifecyc
 
 AI summaries prioritize annotations and narration. Filing persists operation identities and checkpoints so retries do not blindly duplicate uploads or GitHub issues. Personal keys are an explicit mode, never an automatic fallback from exhausted Proofline credits.
 
+Tab video is made of live pictures from the debugger. The page reports separately where its private parts are, so `lib/replay/feed-timeline.ts` shows a picture only when reports from before and after it are there, and `lib/privacy/mask-plan.ts` covers every place in between. A quick look at the page measures the private parts that are known. A full look also searches for sealed components, which takes long on large pages, so several pictures share one. The page also notes positions by itself when it scrolls, and when a script adds or removes a private part, because these moments decide what a picture can show. The first picture after Chrome is asked for pictures can show the page a step further than its scroll position says, so it is left out unless the page stood still. When any of this is uncertain, the picture is hidden; keep it that way.
+
 Changes to the Proofline API span this repository and [prooflinedev/proofline](https://github.com/prooflinedev/proofline). Keep workspace approval, credit accounting, report access, idempotency and cancellation contracts aligned. The server owns provider secrets and permission checks; client checks are not authorization.
 
 See [internal modules](docs/internal-api.md), [event schema](docs/event-schema.md) and [report format](docs/report-format.md).
@@ -88,7 +96,7 @@ The manifest is generated from `wxt.config.ts`.
 
 | Permission | Use |
 | --- | --- |
-| `debugger` | CDP network, console, exception and screenshot capture |
+| `debugger` | CDP network, console, exception, screenshot and live video picture capture |
 | `sidePanel` | Recorder UI |
 | `tabs`, `webNavigation` | Recorded tabs and navigation |
 | `scripting` | Activate content scripts |

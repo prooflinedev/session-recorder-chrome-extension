@@ -53,7 +53,7 @@ Record a web-app session and turn its evidence into a debugging report. Capture,
 
 | Permission | Purpose |
 | --- | --- |
-| `debugger` | Capture network request/response details, console messages, exceptions and screenshots through CDP. Chrome shows its debugger banner while attached. |
+| `debugger` | Capture network request/response details, console messages, exceptions, screenshots and the pictures for tab video through CDP. Chrome shows its debugger banner while attached. |
 | `<all_urls>` | Record the web application the user selects; the application domain is not known in advance. |
 | `tabs`, `webNavigation` | Track recorded tabs and page/SPA navigation. |
 | `scripting` | Activate interaction, annotation and file capture content scripts. |

@@ -1,26 +1,19 @@
 /**
  * Best-effort DOM element description, produced inside ISOLATED-world content
  * scripts. Turns a live `Element` into a serializable `ElementDescriptor` plus
- * the small helpers (selector synthesis, visible-text extraction, sensitive
- * input detection, nearest-heading lookup) the interaction/annotation capture
- * scripts rely on. Pure DOM: no `chrome`, no network, no global mutable state.
+ * the small helpers (selector synthesis, visible-text extraction,
+ * nearest-heading lookup) the interaction/annotation capture scripts rely on. Pure DOM: no `chrome`, no network.
  */
 
+import { REDACTED } from '@/lib/capture/redaction';
+import { ariaLabelsOf, isSensitiveInput, TEXT_CONTROLS } from './private-fields';
+import { isInside, matches } from './shadow';
+import { holdsPrivateSuggestions, isPrivateSuggestion } from './suggestions';
 import type { ElementDescriptor, Rect } from '@/lib/session/types';
 
 // ----------------------------------------------------------------------------
 // Constants
 // ----------------------------------------------------------------------------
-
-/** Matches names/ids/autocomplete tokens/placeholders of secret-bearing fields. */
-const SENSITIVE_RE = /pass|secret|token|cc-|card|cvv|ssn/i;
-
-/**
- * Secret-bearing hints that must be whole words of the normalized hint (see
- * `hintWords`), so "keyword", "monkey", "spinner" and "author" stay unredacted.
- */
-const SENSITIVE_WORD_RE =
-  /\b(?:(?:api|secret|private|access)\s?)?key\b|\bone\s?time\s?(?:code|pin)\b|\botp\b|\bpin(?:\s?code)?\b|\bcvc\b|\bmnemonic|\bseed\s?phrase\b|\bauth(?:orization)?\b|\bcredentials?\b/i;
 
 /** Selector for heading-like elements used by `nearestHeading`. */
 const HEADING_SELECTOR = 'h1,h2,h3,h4,h5,h6,[role="heading"],legend';
@@ -71,6 +64,10 @@ function isElement(node: Node | null): node is Element {
  * value/placeholder and image alt text when there is no text content.
  */
 export function visibleText(el: Element, cap: number = DEFAULT_TEXT_CAP): string {
+  return hasPrivateText(el) ? REDACTED : publicText(el, cap);
+}
+
+function publicText(el: Element, cap: number): string {
   const html = el as HTMLElement & {
     value?: string;
     placeholder?: string;
@@ -109,46 +106,47 @@ export function visibleText(el: Element, cap: number = DEFAULT_TEXT_CAP): string
 }
 
 // ----------------------------------------------------------------------------
-// isSensitiveInput
+// Private text
 // ----------------------------------------------------------------------------
 
-/** Split camelCase, snake_case and kebab-case into space-separated words. */
-function hintWords(hint: string): string {
-  return hint
-    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .replace(/[^A-Za-z\d]+/g, ' ');
-}
+/** Parts that somebody masked by hand. The script that covers the picture knows them; both run in the same page. */
+const maskedByHand = () => (globalThis as { __prooflineMasked?: () => Element[] }).__prooflineMasked?.() ?? [];
 
-function isSensitiveHint(hint: string): boolean {
-  return SENSITIVE_RE.test(hint) || SENSITIVE_WORD_RE.test(hintWords(hint));
-}
-
-/** Text of the labels associated with a field (wrapping label or label[for]). */
-function labelTexts(el: Element): string[] {
-  const labels = (el as Partial<HTMLInputElement>).labels;
-  return labels ? Array.from(labels, (label) => label.textContent ?? '') : [];
+/**
+ * True when the element itself is private content: inside a marked region, a
+ * part masked by hand, a private suggestion list, or a private control. Its id,
+ * name and selector can repeat that content.
+ */
+export function isInsidePrivate(el: Element): boolean {
+  if (el.closest('[data-sr-redact]') || isPrivateSuggestion(el) || maskedByHand().some((part) => isInside(el, part))) return true;
+  let field = el.parentElement?.closest(TEXT_CONTROLS);
+  while (field) {
+    if (isSensitiveInput(field)) return true;
+    field = field.parentElement?.closest(TEXT_CONTROLS);
+  }
+  return false;
 }
 
 /**
- * True when an element is likely to hold a secret: `type=password`, or any of
- * its name/id/autocomplete/placeholder/aria-label attributes or associated
- * label text matching the sensitive patterns.
+ * Text can come from a child of the clicked element, or from a selection
+ * spanning several siblings. Check both directions before reading innerText.
+ * An input's value is separate from its DOM text and guarded in publicText.
  */
-export function isSensitiveInput(el: Element): boolean {
-  const type = (el.getAttribute('type') ?? '').toLowerCase();
-  if (type === 'password') return true;
-
-  for (const attr of ['name', 'id', 'autocomplete', 'placeholder', 'aria-label'] as const) {
-    const value = el.getAttribute(attr);
-    if (value && isSensitiveHint(value)) return true;
+export function hasPrivateText(el: Element, range?: Range): boolean {
+  if (isInsidePrivate(el) || (matches(el, TEXT_CONTROLS) && isSensitiveInput(el))) return true;
+  const included = (node: Element) => !range || range.intersectsNode(node);
+  for (const child of el.querySelectorAll(`${TEXT_CONTROLS},[data-sr-redact]`)) {
+    if (included(child) && (child.hasAttribute('data-sr-redact') || isSensitiveInput(child))) return true;
   }
-  return labelTexts(el).some(isSensitiveHint);
+  return maskedByHand().some((part) => isInside(part, el) && included(part)) || holdsPrivateSuggestions(el, included);
 }
 
 // ----------------------------------------------------------------------------
 // bestSelector
 // ----------------------------------------------------------------------------
+
+/** The id of an element. A form with a field named "id" has that field as its `id` property. */
+const idOf = (el: Element) => el.getAttribute('id');
 
 /** Meaningful class tokens for a `tag.class` segment (skip empties). */
 function classSegment(el: Element): string {
@@ -200,7 +198,8 @@ function segmentFor(el: Element, preferClasses: boolean): string {
  *      anchored on an ancestor id when one is found along the way.
  */
 export function bestSelector(el: Element): string {
-  if (el.id) return `#${cssEscape(el.id)}`;
+  const id = idOf(el);
+  if (id) return `#${cssEscape(id)}`;
 
   const testId = el.getAttribute('data-testid');
   if (testId) return `[data-testid="${cssEscape(testId)}"]`;
@@ -210,8 +209,9 @@ export function bestSelector(el: Element): string {
   let depth = 0;
 
   while (cur && depth < MAX_SELECTOR_DEPTH) {
-    if (cur.id) {
-      segments.unshift(`#${cssEscape(cur.id)}`);
+    const around = idOf(cur);
+    if (around) {
+      segments.unshift(`#${cssEscape(around)}`);
       return segments.join(' > ');
     }
     if (cur === cur.ownerDocument?.documentElement || cur.tagName === 'BODY') {
@@ -231,18 +231,11 @@ export function bestSelector(el: Element): string {
 
 /** Resolve `aria-labelledby` id references to their combined visible text. */
 function resolveLabelledBy(el: Element): string | undefined {
-  const ids = el.getAttribute('aria-labelledby');
-  if (!ids) return undefined;
-  const doc = el.ownerDocument;
-  if (!doc) return undefined;
   const parts: string[] = [];
-  for (const id of ids.split(/\s+/)) {
-    if (!id) continue;
-    const ref = doc.getElementById(id);
-    if (ref) {
-      const text = collapseWhitespace(ref.textContent ?? '');
-      if (text) parts.push(text);
-    }
+  for (const ref of ariaLabelsOf(el)) {
+    if (hasPrivateText(ref)) return REDACTED;
+    const text = collapseWhitespace(ref.textContent ?? '');
+    if (text) parts.push(text);
   }
   const joined = parts.join(' ');
   return joined ? capText(joined, DEFAULT_TEXT_CAP) : undefined;
@@ -258,7 +251,7 @@ function containerLabel(el: Element): string | undefined {
   const labelledBy = resolveLabelledBy(el);
   if (labelledBy) return labelledBy;
 
-  if (el.matches(LABELLED_CONTAINER_SELECTOR)) {
+  if (matches(el, LABELLED_CONTAINER_SELECTOR)) {
     const heading = el.querySelector(HEADING_SELECTOR);
     if (heading) {
       const text = visibleText(heading);
@@ -282,7 +275,7 @@ export function nearestHeading(el: Element): string | undefined {
       sib;
       sib = sib.previousElementSibling
     ) {
-      if (sib.matches(HEADING_SELECTOR)) {
+      if (matches(sib, HEADING_SELECTOR)) {
         const text = visibleText(sib);
         if (text) return text;
       }
@@ -290,7 +283,7 @@ export function nearestHeading(el: Element): string | undefined {
 
     // The ancestor itself may be (or contain) the labelling element.
     if (cur !== el) {
-      if (cur.matches(HEADING_SELECTOR)) {
+      if (matches(cur, HEADING_SELECTOR)) {
         const text = visibleText(cur);
         if (text) return text;
       }
@@ -326,26 +319,31 @@ export function buildDescriptor(el: Element): ElementDescriptor {
   const descriptor: ElementDescriptor = {
     tag: el.tagName.toLowerCase(),
   };
+  const rect = boundingRect(el);
+  if (rect) descriptor.rect = rect;
 
-  if (el.id) descriptor.id = el.id;
+  // IDs, names and selectors can repeat the contents of a private option.
+  if (isInsidePrivate(el)) return { ...descriptor, text: REDACTED };
+
+  const id = idOf(el);
+  if (id) descriptor.id = id;
 
   const role = el.getAttribute('role');
   if (role) descriptor.role = role;
 
-  const ariaLabel = el.getAttribute('aria-label') ?? resolveLabelledBy(el);
+  // A private control, or a container around one, is still named by the site.
+  const isPrivate = hasPrivateText(el);
+  const ariaLabel = isPrivate ? undefined : el.getAttribute('aria-label') ?? resolveLabelledBy(el);
   if (ariaLabel) descriptor.ariaLabel = ariaLabel;
 
   const name = el.getAttribute('name');
   if (name) descriptor.name = name;
 
-  const text = visibleText(el);
+  const text = isPrivate ? REDACTED : publicText(el, DEFAULT_TEXT_CAP);
   if (text) descriptor.text = text;
 
   const selector = bestSelector(el);
   if (selector) descriptor.selector = selector;
-
-  const rect = boundingRect(el);
-  if (rect) descriptor.rect = rect;
 
   return descriptor;
 }

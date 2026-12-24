@@ -107,6 +107,23 @@ describe('buildHar', () => {
   });
 });
 
+describe('buildHar for a request that was open when the recording stopped', () => {
+  it.each([
+    [undefined, 'No answer when the recording stopped.'],
+    [200, 'Not finished when the recording stopped.'],
+  ])('says so instead of reporting a failure (status %s)', (status, comment) => {
+    const { session, events } = new SessionBuilder()
+      .net('POST', 'https://api.example.com/save')
+      .build();
+    Object.assign(firstRequest(events), { status, statusText: undefined, unfinished: true });
+    const [entry] = (buildHar(session, events) as any).log.entries;
+
+    expect(entry.response.status).toBe(status ?? 0);
+    expect(entry.response._error).toBeUndefined();
+    expect(entry.comment).toBe(comment);
+  });
+});
+
 describe('network.har in the export bundle', () => {
   function session() {
     return new SessionBuilder()

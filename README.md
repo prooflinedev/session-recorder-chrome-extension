@@ -82,3 +82,29 @@ The source lives at [prooflinedev/session-recorder-chrome-extension](https://git
 ## License
 
 [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). Copyright © 2026 Mohsen Azimi.
+
+### Instant Replay
+
+Open the side panel on a website and select **Turn on Instant Replay**. Reproduce
+an issue, then choose **Save last 2 minutes** to inspect and export a normal local
+report. Shorter captures save the available history. Saving keeps capture on;
+**Stop Instant Replay** clears unsaved activity. Only one tab can be armed, and
+normal recording and replay cannot run together.
+
+Choose **Capture mode** before or during replay. The extension remembers your
+choice locally. Switching modes keeps the current buffer.
+
+- **Auto** uses smooth video when available and masked screenshots while it reconnects.
+- **Smooth video** targets 30 fps at up to 1080p. If Chrome refuses the live
+  feed at startup, choose another mode or try again. If the feed drops during
+  capture, the panel warns you and the video goes black until it reconnects.
+- **Screenshots** makes a video from up to 12 masked screenshots per second.
+
+Chrome shows a debugger warning during capture. Replay captures supported
+interactions, console messages, network metadata and silent tab video.
+Recognized private fields are covered before encoding. Unsafe frames are
+omitted or shown black. Preview the report for missed sensitive content.
+Replay follows tabs opened by the captured page automatically and returns to
+the earlier tab when such a tab is closed. Full and Standard exports
+include the video. Memory limits may shorten history. Interrupted
+capture clears the unsaved buffer and must be enabled again.

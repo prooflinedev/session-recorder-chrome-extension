@@ -15,6 +15,22 @@ import { test, expect, extUrl, dispatch, tabIdForUrl } from './support';
 type StartRes = { ok: boolean; session?: { id: string; name: string }; error?: string };
 type EventsRes = { events: Array<{ type: string; payload: any }> };
 
+test('normal recording redacts private query values on start and navigation', async ({ context, background }) => {
+  const page = await context.newPage();
+  await page.goto('/?token=private-start-value');
+  const tabId = await tabIdForUrl(background, page.url());
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  await page.goto('/?token=private-page-value');
+  await page.evaluate(() => history.pushState({}, '', '/?token=private-route-value'));
+  const events = () => dispatch<EventsRes>(background, { kind: 'events/get', sessionId: started.session!.id });
+  await expect.poll(async () => (await events()).events.map(e => e.type)).toContain('spa-route');
+  await dispatch(background, { kind: 'session/stop' });
+  const sessions = await dispatch(background, { kind: 'session/list' });
+  const navigation = (await events()).events.filter(e => ['nav', 'spa-route'].includes(e.type));
+  expect(JSON.stringify({ started, sessions, navigation })).not.toMatch(/private-(start|page|route)-value/);
+});
+
 test('records interactions and exports a readable, valid zip', async ({
   context,
   background,
@@ -236,7 +252,8 @@ test('records a value once, before the Tab that leaves the field', async ({
     events: Array<{ type: string; t: number; payload: any }>;
   }>(background, { kind: 'events/get', sessionId });
   const inputs = events.filter((e) => e.type === 'input');
-  expect(inputs.map((e) => e.payload?.value)).toEqual(['ada']);
+  // A username is a sign-in name, so its text is hidden like the video hides it.
+  expect(inputs.map((e) => e.payload?.value)).toEqual(['«redacted»']);
   const tab = events.find((e) => e.type === 'key' && e.payload?.key === 'Tab');
   expect(tab).toBeTruthy();
   expect(inputs[0]!.t).toBeLessThanOrEqual(tab!.t);

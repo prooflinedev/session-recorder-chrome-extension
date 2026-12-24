@@ -11,7 +11,7 @@
  * the report, and changing the level in the side panel re-renders it too.
  */
 import { getSession, getEvents, getAssets } from '@/lib/storage';
-import { formatClock } from '@/lib/export/markdown';
+import { formatClock, unfinishedStatus } from '@/lib/export/markdown';
 import {
   applyLevel,
   collapseRepeatedRequests,
@@ -346,7 +346,11 @@ function netRow(p: NetRequestPayload, e: SessionEvent): HTMLElement {
   const line = el('div', 'r-netline');
   line.append(clockOf(e), tag('net'));
   line.appendChild(el('span', 'r-net__meth', `${p.method} ${pathOf(p.url)}`));
-  const status = p.failed ? 'failed' : netMeta(p.status, p.timing?.durationMs);
+  const status = p.failed
+    ? 'failed'
+    : p.unfinished
+      ? unfinishedStatus(p)
+      : netMeta(p.status, p.timing?.durationMs);
   if (status) line.appendChild(el('span', 'r-net__status', status));
   row.appendChild(line);
   if (p.collapsed) {

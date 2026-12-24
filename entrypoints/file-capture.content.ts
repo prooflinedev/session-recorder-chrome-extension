@@ -29,6 +29,8 @@ export default defineContentScript({
     w.__srFileCapture = true;
 
     let active = false;
+    /** How often the recording went on after a pause. */
+    let resumed = 0;
 
     /** Read a File as a data URL. */
     function readDataUrl(file: File): Promise<string> {
@@ -70,7 +72,10 @@ export default defineContentScript({
         };
 
         if (file.size <= MAX_INLINE_FILE_BYTES) {
+          const before = resumed;
           const dataUrl = await readDataUrl(file);
+          // Picked during a pause that is over now.
+          if (resumed !== before) return;
           await sendMessage({
             kind: 'capture/fileBlob',
             event: { type: 'file-captured', payload: base },
@@ -132,14 +137,15 @@ export default defineContentScript({
 
     onContentMessage((msg) => {
       if (msg.kind === 'content/setActive') {
-        active = msg.active;
+        active = msg.active && !msg.replay;
+        if (msg.resumed) resumed++;
       }
     });
 
     // Handshake: ask the background whether this tab is already recording.
     sendMessage({ kind: 'content/hello' })
       .then((res) => {
-        active = res.active;
+        active = res.active && !res.replay;
       })
       .catch(() => {
         /* background not ready / not recording — stay dormant */

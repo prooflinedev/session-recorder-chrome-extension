@@ -308,6 +308,8 @@ export interface NetRequestPayload {
   initiator?: string;
   failed?: boolean;
   failureReason?: string;
+  /** Still open when the recording stopped. Without a `status` there was no answer yet. */
+  unfinished?: boolean;
   fromCache?: boolean;
   mime?: string;
   // websocket

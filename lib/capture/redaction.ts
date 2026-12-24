@@ -10,9 +10,10 @@
  */
 
 import type { NetHeader, RedactionRules } from '@/lib/session/types';
+import { DEFAULT_KEY_PATTERN, isEmail, isPrivateValue, isUrlSecret, PrivateKeys, WEB_TOKEN } from './private-keys';
+import { REDACTED, redactJson } from './redact-json';
 
-/** Marker substituted for any redacted value. */
-export const REDACTED = '«redacted»';
+export { DEFAULT_KEY_PATTERN, REDACTED };
 
 /**
  * Header names always stripped, lowercased for case-insensitive comparison.
@@ -27,27 +28,10 @@ export const DEFAULT_HEADER_BLOCKLIST: string[] = [
   'www-authenticate',
 ];
 
-/**
- * Keys (JSON/form) whose values are considered sensitive by default.
- */
-export const DEFAULT_KEY_PATTERN: RegExp =
-  /token|secret|password|passwd|api[-_]?key|session|auth|credential|bearer/i;
-
-/**
- * Compile a set of extra regex source strings into predicates. Invalid patterns
- * are skipped rather than throwing, keeping the module robust to bad user input.
- */
-function compilePatterns(sources: readonly string[]): RegExp[] {
-  const out: RegExp[] = [];
-  for (const src of sources) {
-    try {
-      out.push(new RegExp(src, 'i'));
-    } catch {
-      /* ignore malformed user-supplied pattern */
-    }
-  }
-  return out;
-}
+/** Headers that carry an address: redacted like any other URL. */
+const URL_HEADER = /^(?:referer|refresh|:path)$|(?:^|-)(?:url|uri|location|redirect)$/;
+/** Their names sound private, but they hold names of headers, a host or permissions. */
+const ORDINARY_HEADER = /^access-control-|^:?authority$|-scopes$/;
 
 /** Decode a URL/form component for matching, tolerating malformed encodings. */
 function safeDecode(s: string): string {
@@ -58,26 +42,22 @@ function safeDecode(s: string): string {
   }
 }
 
+/** Encodes a value again that was cleaned. The marker stays readable. */
+const encode = (value: string) => encodeURIComponent(value).replaceAll(encodeURIComponent(REDACTED), REDACTED);
+
 /**
  * Build a predicate that matches a body key against the default key pattern plus
  * any custom `bodyKeyPatterns` from the rules.
  */
 export function buildKeyMatcher(rules: RedactionRules): (key: string) => boolean {
-  const extra = compilePatterns(rules.bodyKeyPatterns);
-  return (key: string): boolean =>
-    DEFAULT_KEY_PATTERN.test(key) || extra.some((re) => re.test(key));
-}
-
-/** Build a predicate for URL query-param names (default pattern + urlParamPatterns). */
-function buildUrlMatcher(rules: RedactionRules): (name: string) => boolean {
-  const extra = compilePatterns(rules.urlParamPatterns);
-  return (name: string): boolean =>
-    DEFAULT_KEY_PATTERN.test(name) || extra.some((re) => re.test(name));
+  const keys = new PrivateKeys(rules.bodyKeyPatterns);
+  return (key) => keys.kind(key) !== undefined;
 }
 
 /**
- * Return a new header array with blocklisted (and custom) header values masked.
- * Comparison is case-insensitive on the header name. Input is never mutated.
+ * Return a new header array with blocklisted (and custom) header values masked,
+ * and those whose name says that they are a secret. Comparison is
+ * case-insensitive on the header name. Input is never mutated.
  */
 export function redactHeaders(
   headers: NetHeader[],
@@ -87,43 +67,13 @@ export function redactHeaders(
     ...DEFAULT_HEADER_BLOCKLIST,
     ...rules.headerNames.map((n) => n.toLowerCase()),
   ]);
-  return headers.map((h) =>
-    blocked.has(h.name.toLowerCase())
-      ? { name: h.name, value: REDACTED }
-      : { name: h.name, value: h.value },
-  );
-}
-
-/** Recursively clone a parsed JSON value, masking values under matching keys. */
-function redactJsonValue(
-  value: unknown,
-  matcher: (key: string) => boolean,
-): { value: unknown; redacted: boolean } {
-  if (Array.isArray(value)) {
-    let redacted = false;
-    const arr = value.map((item) => {
-      const r = redactJsonValue(item, matcher);
-      if (r.redacted) redacted = true;
-      return r.value;
-    });
-    return { value: arr, redacted };
-  }
-  if (value !== null && typeof value === 'object') {
-    let redacted = false;
-    const obj: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (matcher(key)) {
-        obj[key] = REDACTED;
-        redacted = true;
-      } else {
-        const r = redactJsonValue(val, matcher);
-        if (r.redacted) redacted = true;
-        obj[key] = r.value;
-      }
-    }
-    return { value: obj, redacted };
-  }
-  return { value, redacted: false };
+  const keys = new PrivateKeys([]);
+  return headers.map(({ name, value }) => {
+    const lower = name.toLowerCase();
+    if (blocked.has(lower) || (!ORDINARY_HEADER.test(lower) && keys.kindOf(lower, value))) return { name, value: REDACTED };
+    if (lower === 'link') return { name, value: value.replace(/(?<=<)[^>]+(?=>)/g, (address) => redactUrl(address, rules)) };
+    return { name, value: URL_HEADER.test(lower) ? redactUrl(value, rules) : value };
+  });
 }
 
 /** True if `text` plausibly looks like a `k=v&k=v` form-urlencoded body. */
@@ -132,74 +82,221 @@ function looksLikeForm(text: string): boolean {
   return /^[^=&#\s]+=[^&#\s]*(?:&[^=&#\s]+=[^&#\s]*)*$/.test(text);
 }
 
-/** The `)]}'` anti-hijacking prefix some servers put before a JSON reply. */
-const XSSI_PREFIX = /^\s*\)\]\}',?\s*/;
+/** How deep a value inside a value is looked into: JSON in a string of JSON, an address in an address. */
+const MAX_DEPTH = 4;
 
-/** True if `text` plausibly looks like a JSON object or array. */
-function looksLikeJson(text: string): boolean {
-  const t = text.replace(XSSI_PREFIX, '').trimStart();
-  return t.startsWith('{') || t.startsWith('[');
+/** `data:image/png;base64,…` is no address but the thing itself, such as a picture. Only its kind is told. */
+function kindOfData(url: string): string {
+  const comma = url.indexOf(',');
+  if (comma === -1) return `data:${REDACTED}`;
+  const about = url.slice('data:'.length, comma);
+  return `data:${about.split(';')[0]}${/;\s*base64\s*$/i.test(about) ? ';base64' : ''},${comma < url.length - 1 ? REDACTED : ''}`;
 }
 
-/**
- * Redact JSON that doesn't parse as a whole: a reply behind the `)]}'` prefix,
- * or newline-delimited JSON (one value per line). The prefix is kept, and lines
- * that still don't parse are left as they are.
- */
-function redactLooseJson(
-  text: string,
-  matcher: (key: string) => boolean,
-): { text: string; redacted: boolean } {
-  const prefix = XSSI_PREFIX.exec(text)?.[0] ?? '';
-  const rest = text.slice(prefix.length);
-  const chunks = prefix && isJson(rest) ? [rest] : rest.split('\n');
-  let redacted = false;
-  const out = chunks.map((chunk) => {
-    if (!isJson(chunk)) return chunk;
-    const r = redactJsonValue(JSON.parse(chunk), matcher);
-    if (!r.redacted) return chunk;
-    redacted = true;
-    return chunks.length === 1 ? JSON.stringify(r.value, null, 2) : JSON.stringify(r.value);
-  });
-  return redacted ? { text: prefix + out.join('\n'), redacted: true } : { text, redacted: false };
-}
+/** Hides private values in texts of any kind, by one set of rules. */
+class Redactor {
+  private readonly keys: PrivateKeys;
+  private readonly urlKeys: PrivateKeys;
+  /** `lines`: the text can have one name and value in each line. In a program that means something else. */
+  constructor(rules: RedactionRules, private readonly lines = true) {
+    this.keys = new PrivateKeys(rules.bodyKeyPatterns);
+    this.urlKeys = new PrivateKeys(rules.urlParamPatterns);
+  }
 
-function isJson(text: string): boolean {
-  try {
-    JSON.parse(text);
-    return true;
-  } catch {
-    return false;
+  isPrivate = (key: string, value: string): boolean => this.keys.kindOf(key, value) !== undefined;
+
+  /** Private values in `key=value` pairs, whose layout stays as it is. */
+  private pairs(parts: string[], url: boolean, depth: number): string[] {
+    const names = parts.map((part) => safeDecode(part.slice(0, Math.max(0, part.indexOf('=')))));
+    const keys = url ? this.urlKeys : this.keys;
+    const signsIn = keys.signsIn(names);
+    return parts.map((part, i) => {
+      const eq = part.indexOf('=');
+      const name = names[i]!, value = part.slice(eq + 1), plain = safeDecode(value);
+      if (isPrivateValue(plain)) return part.slice(0, eq + 1) + REDACTED;
+      if (eq === -1) return part; // flag param or delimiter, no value to redact
+      if (keys.kindOf(name, plain) || signsIn(name) || (url && isUrlSecret(name, plain, names))) return `${part.slice(0, eq)}=${REDACTED}`;
+      const clean = this.value(plain, depth);
+      return clean === plain ? part : `${part.slice(0, eq)}=${encode(clean)}`;
+    });
+  }
+
+  form(text: string, depth = 0): string {
+    return this.pairs(text.split('&'), false, depth).join('&');
+  }
+
+  /** A single value that can itself hold an address, a form, JSON or other text with names in it. */
+  private value(text: string, depth: number): string {
+    if (depth >= MAX_DEPTH || !/[=:<]|eyJ/.test(text) || text.includes(REDACTED)) return text;
+    if (/^(?:[a-z][\w+.-]*:\/\/|[/?#])\S*$|^[^\s=&]*\?\S*$/i.test(text)) return this.url(text, depth + 1);
+    return looksLikeForm(text) ? this.form(text, depth + 1) : this.text(text, depth + 1);
+  }
+
+  url(url: string, depth = 0): string {
+    if (/^data:/i.test(url)) return kindOfData(url);
+    const hashIdx = url.indexOf('#');
+    const base = hashIdx === -1 ? url : url.slice(0, hashIdx);
+    const hash = hashIdx === -1 ? '' : url.slice(hashIdx + 1);
+    const qIdx = base.indexOf('?');
+    const query = qIdx === -1 ? '' : base.slice(qIdx + 1);
+    return (
+      this.path(qIdx === -1 ? base : base.slice(0, qIdx)) +
+      (qIdx === -1 ? '' : `?${this.pairs(query.split('&'), true, depth).join('&')}`) +
+      // Some sites keep their whole address behind the #.
+      (hashIdx === -1 ? '' : `#${this.pairs(hash.split(/([?&])/), true, depth).map((part, i) => (i || part.includes('=') ? part : this.path(part))).join('')}`)
+    ).replace(WEB_TOKEN, REDACTED);
+  }
+
+  /** What comes before the parameters: a name and password for the host, and parts that are an address. */
+  private path(text: string): string {
+    const host = /^(?:[a-z][\w+.-]*:)?\/\/[^/]*/i.exec(text)?.[0] ?? '';
+    return host.replace(/(?<=\/\/).+@/, `${REDACTED}@`) + text.slice(host.length)
+      .replace(/^(mailto:)\S+/i, `$1${REDACTED}`)
+      .split(/([/;])/).map((part) => (/@|%40/.test(part) && isAddressInPath(safeDecode(part)) ? REDACTED : part)).join('')
+      .replace(/(;[^/;=]+=)([^/;]+)/g, (all, name: string, value: string) => (this.urlKeys.kindOf(name.slice(1, -1), value) ? name + REDACTED : all));
+  }
+
+  /** JSON, also behind a short prefix or in several lines, and any other text with names and values in it. */
+  text(text: string, depth = 0): string {
+    const whole = this.json(text, depth, depth === 0);
+    if (whole !== undefined) return whole;
+    const out: string[] = [];
+    let rest = '';
+    const flush = () => {
+      if (rest) out.push(this.loose(rest));
+      rest = '';
+    };
+    // Lines, and the messages of SignalR.
+    for (const chunk of text.split(/(?<=[\n\x1e])/)) {
+      const json = this.json(chunk, depth, false);
+      if (json === undefined) rest += chunk;
+      else {
+        flush();
+        out.push(json);
+      }
+    }
+    flush();
+    return out.join('');
+  }
+
+  /** Undefined when it is not JSON. A prefix can be a packet number (42/chat,), `data: `, `)]}'` or `callback(`. */
+  private json(text: string, depth: number, pretty: boolean): string | undefined {
+    // Only what starts like JSON is tried: style sheets and programs are full of brackets.
+    const start = /^[^{[]{0,200}?(?=\{\s*["}]|\[\s*["{[\]\dtfn-])/.exec(text)?.[0].length;
+    if (start === undefined) return undefined;
+    const end = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']')) + 1;
+    if (!/^[\s\0\x1e);]*$/.test(text.slice(end))) return undefined;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text.slice(start, end));
+    } catch {
+      return undefined;
+    }
+    const { value, redacted } = redactJson(parsed, this.keys, (inner) => this.value(inner, depth));
+    if (!redacted) return text;
+    return this.loose(text.slice(0, start)) + JSON.stringify(value, null, pretty ? 2 : undefined) + text.slice(end);
+  }
+
+  /** Text that is no JSON as a whole: XML, GraphQL, programs, pages, messages, or JSON that was cut off. */
+  private loose(text: string): string {
+    if (!/[=:<]|eyJ/.test(text)) return text;
+    const out = this.quoted(text)
+      // Numbers: pin: 4711
+      .replace(/([\w$-]{2,64})(\s*[:=]\s*)(\d{3,})(?![\w.])/g, (all, name: string, sep: string, value: string) => (this.isPrivate(name, value) ? name + sep + REDACTED : all))
+      // XML: <Password>…</Password>
+      .replace(/<((?:[\w.-]+:)?([\w.-]{2,64}))((?:\s[^<>]*)?)>((?:[^<]|<!\[CDATA\[.*?\]\]>){1,4000}?)<\/\1>/gs, (all, tag: string, name: string, attributes: string, value: string) =>
+        (this.isPrivate(name, value) ? `<${tag}${attributes}>${REDACTED}</${tag}>` : all))
+      // Fields and settings of a page that say their name beside the value.
+      .replace(/<(?:input|meta)\b[^>]{0,4000}>/gi, (tag) => this.field(tag))
+      // Parameters of an address without a host.
+      .replace(/([?&;])([\w.%[\]-]{1,64})=(?!«)([^&\s"'<>#;\\]+)/g, (all, before: string, name: string, value: string) =>
+        (this.isPrivate(safeDecode(name), value) || isEmail(safeDecode(value)) ? `${before}${name}=${REDACTED}` : all))
+      .replace(WEB_TOKEN, REDACTED);
+    // passcode:hunter2
+    return !this.lines ? out : out.replace(/^([ \t]*[\w-][\w .-]{0,40}?[ \t]*[:=][ \t]*)(\S+)[ \t]*$/gm, (all, name: string, value: string) =>
+      (looksSecret(value) && this.isPrivate(name.replace(/[:=\s]+$/, ''), value) ? name + REDACTED : all));
+  }
+
+  /** `name: "value"` and `name="value"`, with any quotes, also when they are escaped themselves. */
+  private quoted(text: string): string {
+    const opening = /(?:(\\{0,15}["'`])|(?<![\w$-]))([\w$][\w$.:[\]-]{0,63})\1\s*(?:=>|[:=])\s*(\\{0,15})(["'`])/g;
+    let out = '';
+    let from = 0;
+    for (let found = opening.exec(text); found; found = opening.exec(text)) {
+      if (!this.isPrivate(found[2]!, '')) continue;
+      const start = opening.lastIndex;
+      const end = closingQuote(text, start, found[3]!.length, found[4]!);
+      // What follows an opening quote without an end was cut off.
+      out += text.slice(from, start) + (end > start ? REDACTED : '');
+      from = opening.lastIndex = end;
+    }
+    return out + text.slice(from);
+  }
+
+  private field(tag: string): string {
+    const attribute = (name: string) => new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i').exec(tag)?.slice(1).find((v) => v !== undefined) ?? '';
+    const isField = /^<input/i.test(tag);
+    if (![attribute('name'), attribute('id'), attribute('property'), isField ? attribute('type') : ''].some((name) => this.isPrivate(name, ''))) return tag;
+    return tag.replace(new RegExp(`(\\s${isField ? 'value' : 'content'}\\s*=\\s*)(?:"[^"]+"|'[^']+'|[^\\s"'>]+)`, 'i'), `$1"${REDACTED}"`);
   }
 }
 
-/** Redact matching keys' values in a form-urlencoded body, preserving structure. */
-function redactForm(
-  text: string,
-  matcher: (key: string) => boolean,
-): { text: string; redacted: boolean } {
-  let redacted = false;
-  const parts = text.split('&').map((part) => {
-    const eq = part.indexOf('=');
-    if (eq === -1) return part;
-    const rawKey = part.slice(0, eq);
-    if (matcher(safeDecode(rawKey))) {
-      redacted = true;
-      return `${rawKey}=${REDACTED}`;
-    }
-    return part;
+/** Where the text in quotes ends. The closing quote is escaped as often as the opening one. */
+function closingQuote(text: string, from: number, escapes: number, quote: string): number {
+  for (let at = text.indexOf(quote, from); at !== -1; at = text.indexOf(quote, at + 1)) {
+    let slashes = 0;
+    while (at - slashes > from && text[at - slashes - 1] === '\\') slashes++;
+    if (slashes === escapes || (escapes === 0 && slashes % 2 === 0)) return at - escapes;
+  }
+  return text.length;
+}
+
+/** `hunter2`, but not a word such as `expired`. */
+const looksSecret = (value: string) => value.length >= 4 && (/\d|[^\w.,;-]/.test(value) || /[a-z][A-Z]/.test(value)) && !/^["'`{[(<]/.test(value);
+
+/** An email address in the path. The @ in logo@2x.png and react@18.2.0 does not make one. */
+const isAddressInPath = (part: string) =>
+  isEmail(part) && /@(?:.*\.)?[^.]*[a-z][^.]*\.[a-z]+$/i.test(part) && !/@\dx\.|\.(?:png|jpe?g|gif|webp|avif|svg|js|css|json|html?|map|tgz|zip)$/i.test(part);
+
+/** The first lines of a multipart form: its separator, then a field. */
+const MULTIPART_START = /^--([^\r\n]+)\r?\ncontent-disposition:\s*form-data/i;
+
+/**
+ * Redact matching fields in a multipart form, keeping its layout readable.
+ * A form that cannot be read is hidden whole.
+ */
+function redactMultipart(text: string, mime: string, redactor: Redactor): string {
+  const declared = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(mime);
+  const separator = `--${declared?.[1] ?? declared?.[2] ?? MULTIPART_START.exec(text)?.[1] ?? ''}`;
+  if (separator === '--' || !text.includes(separator)) return REDACTED;
+  return text.split(separator).map((part) => {
+    const field = /^(\r?\n[\s\S]*?\r?\n\r?\n)([\s\S]*?)(\r?\n)?$/.exec(part);
+    const name = /[;\s]name[ \t]*=[ \t]*(?:"([^"]*)"|([^;\s]+))/i.exec(field?.[1] ?? '');
+    if (!field || !name) return part;
+    const value = field[2]!;
+    const hidden = redactor.isPrivate(safeDecode(name[1] ?? name[2] ?? ''), value) || isPrivateValue(value);
+    // GraphQL uploads send the whole request as JSON in one field.
+    const clean = hidden ? REDACTED : redactor.text(value);
+    return clean === value ? part : `${field[1]}${clean}${field[3] ?? ''}`;
+  }).join(separator);
+}
+
+/** Redact the data of each event in an event stream. It can go over several lines. */
+function redactEventStream(text: string, redactor: Redactor): string {
+  return text.replace(/(?<![^\r\n])data:[^\r\n]*(?:(?:\r\n?|\n)data:[^\r\n]*)*/g, (lines) => {
+    const data = lines.split(/\r\n?|\n/).map((line) => line.replace(/^data: ?/, '')).join('\n');
+    const clean = redactor.text(data, 1);
+    return clean === data ? lines : clean.split('\n').map((line) => `data: ${line}`).join('\n');
   });
-  return redacted ? { text: parts.join('&'), redacted: true } : { text, redacted: false };
 }
 
 /**
  * Redact secret-looking values inside a body.
- * - JSON (mime includes `json`, or the text looks like JSON): parse, recursively
- *   mask values under matching keys, re-stringify pretty (2-space).
+ * - multipart form (by mime, or its first lines): mask matching fields in place.
  * - form-urlencoded (mime includes `x-www-form-urlencoded`, or `k=v&k=v` shape):
  *   mask matching keys' values in place.
- * - JSON that doesn't parse whole: strip a `)]}'` prefix or go line by line.
- * - anything else: return the text unchanged.
+ * - event stream (by mime): the data of each event is a text of its own.
+ * - anything else: as in `redactText`. JSON as a whole becomes pretty (2-space).
  * Never throws. `redacted` is true iff a replacement actually happened.
  */
 export function redactBody(
@@ -207,63 +304,36 @@ export function redactBody(
   mime: string | undefined,
   rules: RedactionRules,
 ): { text: string; redacted: boolean } {
-  const matcher = buildKeyMatcher(rules);
   const m = (mime ?? '').toLowerCase();
-
-  const isJsonMime = m.includes('json');
-  const isFormMime = m.includes('x-www-form-urlencoded');
-
-  if (isFormMime || (!isJsonMime && !looksLikeJson(text) && looksLikeForm(text))) {
-    return redactForm(text, matcher);
-  }
-
-  if (isJsonMime || looksLikeJson(text)) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      return redactLooseJson(text, matcher);
-    }
-    const r = redactJsonValue(parsed, matcher);
-    if (!r.redacted) return { text, redacted: false };
-    return { text: JSON.stringify(r.value, null, 2), redacted: true };
-  }
-
-  return { text, redacted: false };
+  const redactor = new Redactor(rules, !/javascript|ecmascript|css|html/.test(m));
+  const isMultipart = m.includes('multipart/form-data') || (!m && MULTIPART_START.test(text));
+  const isForm = m.includes('x-www-form-urlencoded') || (!m.includes('json') && looksLikeForm(text));
+  const out = isMultipart ? redactMultipart(text, mime ?? '', redactor)
+    : m.includes('event-stream') ? redactEventStream(text, redactor)
+    : isForm ? redactor.form(text) : redactor.text(text);
+  return { text: out, redacted: out !== text };
 }
 
 /**
- * Redact matching query-param VALUES in a URL while preserving the rest of its
- * structure (scheme/host/path/hash/param order/encoding). Works on absolute and
- * relative URLs; a URL without a query string is returned unchanged.
+ * Hide private values in a message: in JSON (also behind a prefix, or one value
+ * in each line), in addresses, and wherever a private name stands before a
+ * value, as in XML, GraphQL or a page. Other text is returned unchanged.
+ */
+export function redactText(text: string, rules: RedactionRules): string {
+  return new Redactor(rules).text(redactUrlsInText(text, rules), 1);
+}
+
+/**
+ * Redact matching param VALUES in a URL while preserving the rest of its
+ * structure (scheme/host/path/param order/encoding). Works on absolute and
+ * relative URLs. Params after the `#` count too: sign-in redirects put tokens
+ * there and some sites keep their whole address there. A plain `#section` and
+ * a URL without params are returned unchanged. An address or JSON inside a param
+ * is redacted the same way, and so are the parts of a path that are an email
+ * address, and a name and password before the host.
  */
 export function redactUrl(url: string, rules: RedactionRules): string {
-  const matcher = buildUrlMatcher(rules);
-
-  const hashIdx = url.indexOf('#');
-  const hash = hashIdx === -1 ? '' : url.slice(hashIdx);
-  const base = hashIdx === -1 ? url : url.slice(0, hashIdx);
-
-  const qIdx = base.indexOf('?');
-  if (qIdx === -1) return url;
-
-  const head = base.slice(0, qIdx);
-  const query = base.slice(qIdx + 1);
-  if (query.length === 0) return url;
-
-  let changed = false;
-  const parts = query.split('&').map((part) => {
-    const eq = part.indexOf('=');
-    if (eq === -1) return part; // flag param, no value to redact
-    const rawKey = part.slice(0, eq);
-    if (matcher(safeDecode(rawKey))) {
-      changed = true;
-      return `${rawKey}=${REDACTED}`;
-    }
-    return part;
-  });
-
-  return changed ? `${head}?${parts.join('&')}${hash}` : url;
+  return new Redactor(rules).url(url);
 }
 
 /** Apply the same URL rules to web/socket URLs embedded in browser diagnostics. */

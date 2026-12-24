@@ -53,6 +53,10 @@ every verbosity level.
 
 ## Interaction events
 
+Text that was typed into a private field is replaced by the redaction marker in
+every event, also in later ones that contain it for another reason. Notes, markers
+and transcripts are what the recording person said, so they stay as they are.
+
 Annotation owns input while the comment overlay or screenshot markup is open:
 no interaction event is recorded then. Typing and scrolling that were still
 settling when annotation began are recorded at that moment; unsettled hovers
@@ -186,7 +190,7 @@ bodies before emit.
 | ---------------- | ----------------------- | ------- |
 | `requestId`      | `string`                | CDP request id, also the join key for `ErrorPayload.linkedRequestId`. |
 | `method`         | `string`                | HTTP method. Mutating methods (POST, PUT, DELETE, PATCH) score higher. |
-| `url`            | `string`                | Request URL. Query-param values may be redacted. |
+| `url`            | `string`                | Request URL. Query-param values may be redacted, and of a `data:` URL only the kind is kept then. |
 | `resourceType`   | `string` (optional)     | CDP resource type (`XHR`, `Fetch`, `Image`, `Font`, `Stylesheet`, and so on). `dropStaticAssets` uses it. |
 | `status`         | `number` (optional)     | Response status. A status of `>= 400` scores higher and is never dropped as a static asset. |
 | `statusText`     | `string` (optional)     | Response status text. |
@@ -198,6 +202,7 @@ bodies before emit.
 | `initiator`      | `string` (optional)     | Initiator type or description. |
 | `failed`         | `boolean` (optional)    | True when the request failed with a network error. Scores highest. |
 | `failureReason`  | `string` (optional)     | CDP failure reason when `failed`. |
+| `unfinished`     | `boolean` (optional)    | True when the request was still open when the recording stopped. Without a `status` there was no answer yet. The event has the time the request was sent. |
 | `fromCache`      | `boolean` (optional)    | Served from cache. |
 | `mime`           | `string` (optional)     | Response MIME type. |
 | `websocket`      | `boolean` (optional)    | True for WebSocket connections. |
@@ -206,9 +211,9 @@ bodies before emit.
 | `bodyShape`      | `{ request?: string; response?: string }` (optional) | The trimmer sets this when it reduces a body to a JSON shape summary. |
 
 `NetBody` is `{ present, mime?, text?, truncated?, originalSize?, assetId?, base64? }`:
-- `present` is whether a body exists. It is false when the CDP body was evicted.
+- `present` is whether a body exists. It is false when the CDP body was evicted, when a part of it may have come while the recording was paused, and for a `data:` address, of which only the kind is kept.
 - `mime` is the body MIME type
-- `text` is the body text, possibly truncated or redacted
+- `text` is the body text, possibly truncated or redacted. For a body that is neither text nor media it is a short note with the size. Of suggestions for a private field only the structure is kept
 - `truncated` is true when `text` was cut to the inline cap
 - `originalSize` is the original size in bytes, before truncation
 - `assetId` is the id of the full body, stored as a `net-body` asset when it overflowed the inline cap
@@ -224,7 +229,7 @@ bodies before emit.
 | `level` | `ConsoleLevel`        | One of `log \| info \| warn \| error \| debug \| trace`. `error` and `warn` score higher. |
 | `text`  | `string`              | Stringified, space-joined args, capped at about 2 KB. |
 | `args`  | `string[]` (optional) | Individual stringified arguments. |
-| `repeat`| `number` (optional)   | Count of collapsed consecutive duplicates (same level and text within 1000 ms). |
+| `repeat`| `number` (optional)   | Count of collapsed consecutive duplicates (same level and text within 1000 ms, for up to a minute). The event has the time of the first one. |
 | `stack` | `string` (optional)   | Stack trace, when present. |
 | `source`| `string` (optional)   | Origin as `url:line`, from the first stack frame. |
 

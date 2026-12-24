@@ -10,7 +10,7 @@
  * Consecutive identical `console` events (same level+text) within 1s are
  * coalesced into a single pending event whose `payload.repeat` is bumped, rather
  * than emitting a duplicate. The pending event flushes when a different message
- * arrives or after 1000ms of quiet.
+ * arrives or after 1000ms of quiet. It carries the time of its first message.
  */
 
 import type {
@@ -20,13 +20,19 @@ import type {
   ErrorPayload,
   RawEvent,
 } from '@/lib/session/types';
-import { redactUrl, redactUrlsInText } from './redaction';
+import { redactText, redactUrl } from './redaction';
 
 /** Max size (bytes/chars) of a joined console message before truncation. */
 const TEXT_CAP = 2048;
 
 /** Milliseconds of quiet after which a pending console event is flushed. */
 const COALESCE_MS = 1000;
+
+/**
+ * Longest time that duplicates are counted into one event. Instant Replay drops
+ * what is older than two minutes, so an event must not wait until then.
+ */
+const MAX_COALESCE_MS = 60_000;
 
 /** Minimal shape of a CDP RemoteObject (only the fields we read). */
 interface RemoteObjectLike {
@@ -206,7 +212,7 @@ export class ConsoleCapturer {
   private pushConsole(tabId: number, payload: ConsolePayload): void {
     const key = `${payload.level}\u0000${payload.text}`;
 
-    if (this.pending && this.pending.key === key) {
+    if (this.pending?.key === key && Date.now() - this.pending.raw.at! < MAX_COALESCE_MS) {
       // Duplicate within the quiet window: bump repeat, extend the window.
       const prev = this.pending.raw.payload.repeat ?? 1;
       this.pending.raw.payload.repeat = prev + 1;
@@ -214,7 +220,7 @@ export class ConsoleCapturer {
       return;
     }
 
-    // Different message: flush the previous one, then start a new pending.
+    // Otherwise flush the previous one, then start a new pending.
     this.flush();
     this.pending = { key, raw: this.raw('console', tabId, payload) };
     this.arm();
@@ -230,7 +236,7 @@ export class ConsoleCapturer {
   }
 
   /** Emit the pending console event (if any) and clear the timer. */
-  private flush(): void {
+  flush(): void {
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -247,13 +253,13 @@ export class ConsoleCapturer {
     tabId: number,
     payload: RawEvent<T>['payload'],
   ): RawEvent<T> {
-    return { type, tabId, payload };
+    return { type, tabId, at: Date.now(), payload };
   }
 
   private redactText(text: string): string {
     const settings = this.getSettings();
     return settings.redactionEnabled
-      ? redactUrlsInText(text, settings.customRedaction)
+      ? redactText(text, settings.customRedaction)
       : text;
   }
 

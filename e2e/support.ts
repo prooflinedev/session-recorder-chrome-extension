@@ -91,6 +91,9 @@ export const test = base.extend<Fixtures>({
         channel: 'chromium',
         headless: !headed,
         ignoreHTTPSErrors: true,
+        // Use the real window size. An emulated page size does not match what
+        // Chrome screenshots show, and the replay rightly refuses such pictures.
+        viewport: null,
         args: [
           `--disable-extensions-except=${EXT_PATH}`,
           `--load-extension=${EXT_PATH}`,

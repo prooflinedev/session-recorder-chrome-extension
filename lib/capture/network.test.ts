@@ -5,6 +5,7 @@ import type {
   RawEvent,
 } from '@/lib/session/types';
 import { NetworkCapturer, type NetworkDeps } from './network';
+import { TypedValues } from './typed';
 
 const SETTINGS: CaptureSettings = {
   screenshotPolicy: 'key-moments',
@@ -82,7 +83,7 @@ describe('NetworkCapturer WebSockets', () => {
     expect(p.wsFrames![2]).toMatchObject({
       dir: 'recv',
       opcode: 2,
-      text: 'AAECAwQF',
+      text: '«binary body — 6 bytes, not shown»',
     });
   });
 
@@ -114,16 +115,136 @@ describe('NetworkCapturer WebSockets', () => {
     expect(text).not.toContain('WS_SECRET');
     expect(JSON.parse(text)).toEqual({ token: '«redacted»', n: 1 });
   });
+});
 
-  it('flushOpen leaves in-flight normal requests untouched', () => {
-    const { cap, emitted } = makeCapturer();
+describe('NetworkCapturer requests that are open when the recording stops', () => {
+  const send = (cap: NetworkCapturer, requestId: string, more: object = {}) =>
     cap.handle(1, 'Network.requestWillBeSent', {
-      requestId: 'req-1',
-      request: { method: 'GET', url: 'https://x/data', headers: {} },
-      type: 'XHR',
+      requestId,
+      request: { method: 'POST', url: `https://x/${requestId}`, headers: {} },
+      wallTime: 1000,
+      ...more,
     });
+  const answer = (cap: NetworkCapturer, requestId: string, more: object = {}) =>
+    cap.handle(1, 'Network.responseReceived', { requestId, response: { status: 200 }, ...more });
+
+  it('keeps a request without an answer once, at the time it was sent', async () => {
+    const { cap, emitted } = makeCapturer({ send: vi.fn(async () => ({ body: 'too late' })) });
+    send(cap, 'save');
+    await cap.flushOpen();
+    answer(cap, 'save');
+    cap.handle(1, 'Network.loadingFinished', { requestId: 'save' });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(emitted).toMatchObject([
+      { type: 'net-request', tabId: 1, at: 1_000_000, payload: { url: 'https://x/save', unfinished: true } },
+    ]);
+    expect(payloadOf(emitted[0]!)).not.toHaveProperty('status');
+  });
+
+  it('keeps a reply that is still coming in, also when its real headers never came', () => {
+    const { cap, emitted } = makeCapturer();
+    send(cap, 'stream');
+    answer(cap, 'stream', { hasExtraInfo: true });
     cap.flushOpen();
-    expect(emitted).toHaveLength(0);
+    expect(emitted.map((raw) => payloadOf(raw))).toMatchObject([{ status: 200, unfinished: true }]);
+  });
+
+  it('marks only the last step of a redirected request', () => {
+    const { cap, emitted } = makeCapturer();
+    send(cap, 'login');
+    send(cap, 'login', { redirectResponse: { status: 302 } });
+    cap.flushOpen();
+    expect(emitted.map((raw) => [payloadOf(raw).status, payloadOf(raw).unfinished])).toEqual([
+      [302, undefined],
+      [undefined, true],
+    ]);
+  });
+
+  it('waits until a large request body is stored', async () => {
+    const { cap, emitted } = makeCapturer({
+      getSettings: () => ({ ...SETTINGS, captureApiSpec: true, inlineBodyCapBytes: 4 }),
+    });
+    const request = { method: 'POST', url: 'https://x/save', headers: {}, postData: 'a long text' };
+    send(cap, 'save', { request, type: 'XHR' });
+    await cap.flushOpen();
+    expect(emitted.map((raw) => payloadOf(raw).requestBody?.assetId)).toEqual(['asset-1']);
+  });
+
+  it('leaves out a request of which only the reply was seen, and one sent during a pause', () => {
+    const { cap, emitted } = makeCapturer();
+    answer(cap, 'from before the recording');
+    cap.setPaused(true);
+    send(cap, 'private');
+    cap.flushOpen();
+    expect(emitted).toEqual([]);
+  });
+});
+
+describe('NetworkCapturer while the recording is paused', () => {
+  const start = (cap: NetworkCapturer, requestId: string, redirectResponse?: object) =>
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId,
+      request: { method: 'GET', url: `https://x/${requestId}`, headers: {} },
+      redirectResponse,
+    });
+  const answer = (cap: NetworkCapturer, requestId: string) =>
+    cap.handle(1, 'Network.responseReceived', { requestId, response: { status: 200 } });
+  const finish = (cap: NetworkCapturer, requestId: string) =>
+    cap.handle(1, 'Network.loadingFinished', { requestId });
+
+  it('leaves out a socket that is opened then, until a message comes after the pause', () => {
+    const { cap, emitted } = makeCapturer();
+    const message = (payloadData: string) =>
+      cap.handle(1, 'Network.webSocketFrameReceived', {
+        requestId: 'chat',
+        response: { opcode: 1, payloadData },
+      });
+    cap.setPaused(true);
+    for (const requestId of ['silent', 'closed', 'chat']) {
+      cap.handle(1, 'Network.webSocketCreated', { requestId, url: `wss://x/${requestId}` });
+    }
+    cap.handle(1, 'Network.webSocketClosed', { requestId: 'closed' });
+    message('during');
+    cap.setPaused(false);
+    message('after');
+    cap.flushOpen();
+    expect(emitted.map((raw) => payloadOf(raw).url)).toEqual(['wss://x/chat']);
+    expect(payloadOf(emitted[0]!).wsFrames!.map((frame) => frame.text)).toEqual(['after']);
+  });
+
+  it('leaves out every step of a request that is redirected during or after the pause', async () => {
+    const { cap, emitted } = makeCapturer();
+    start(cap, 'during');
+    cap.setPaused(true);
+    start(cap, 'during', { status: 302 });
+    start(cap, 'after');
+    cap.setPaused(false);
+    start(cap, 'after', { status: 302 });
+    start(cap, 'home');
+    for (const id of ['during', 'after', 'home']) finish(cap, id);
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    expect(payloadOf(emitted[0]!).url).toBe('https://x/home');
+  });
+
+  it('keeps no text of a reply that began before the pause was over', async () => {
+    const { cap, emitted } = makeCapturer({
+      send: vi.fn(async () => ({ body: 'text', base64Encoded: false })),
+    });
+    for (const id of ['began before', 'began during', 'began after']) start(cap, id);
+    answer(cap, 'began before');
+    cap.setPaused(true);
+    answer(cap, 'began during');
+    cap.setPaused(false);
+    answer(cap, 'began after');
+    for (const id of ['began before', 'began during', 'began after']) finish(cap, id);
+    await vi.waitFor(() => expect(emitted).toHaveLength(3));
+    expect(emitted.map((raw) => payloadOf(raw)).map((p) => [p.requestId, p.status, p.responseBody])).toEqual(
+      expect.arrayContaining([
+        ['began before', 200, { present: false }],
+        ['began during', 200, { present: false }],
+        ['began after', 200, { present: true, text: 'text' }],
+      ]),
+    );
   });
 });
 
@@ -280,12 +401,16 @@ describe('NetworkCapturer API-spec full-body capture', () => {
 });
 
 describe('NetworkCapturer binary bodies', () => {
-  it('replaces a gzip-encoded response body with a short marker', async () => {
-    const gzipGarbage = 'garbage-that-should-not-appear';
+  it.each([
+    ['gzip', 'application/json', '{"error":"Card declined"}'],
+    ['br', 'application/json', '{"error":"Card declined"}'],
+    ['zstd', 'application/json', '{"error":"Card declined"}'],
+    ['', 'text/event-stream', 'data: {"delta":"Hello"}\n\n'],
+  ])('keeps the text of a reply, which Chrome has unpacked (%s %s)', async (encoding, mimeType, text) => {
     const { cap, emitted } = makeCapturer({
-      send: vi.fn(async () => ({ body: gzipGarbage, base64Encoded: false })),
+      send: vi.fn(async () => ({ body: text, base64Encoded: false })),
     });
-    const rid = 'r-gzip';
+    const rid = 'r-reply';
     cap.handle(2, 'Network.requestWillBeSent', {
       requestId: rid,
       request: { method: 'GET', url: 'https://x/data', headers: {} },
@@ -295,14 +420,32 @@ describe('NetworkCapturer binary bodies', () => {
       requestId: rid,
       response: {
         status: 200,
-        headers: { 'content-type': 'text/plain', 'content-encoding': 'gzip' },
-        mimeType: 'text/plain',
+        headers: { 'content-type': mimeType, 'content-encoding': encoding },
+        mimeType,
       },
     });
     cap.handle(2, 'Network.loadingFinished', { requestId: rid });
     await vi.waitFor(() => expect(emitted).toHaveLength(1));
 
-    const body = payloadOf(emitted[0]!).responseBody!;
+    expect(payloadOf(emitted[0]!).responseBody!.text).toBe(text);
+  });
+
+  it('replaces a gzip-encoded request body with a short marker', () => {
+    const { cap, emitted } = makeCapturer();
+    const rid = 'r-gzip';
+    cap.handle(2, 'Network.requestWillBeSent', {
+      requestId: rid,
+      request: {
+        method: 'POST',
+        url: 'https://x/data',
+        headers: { 'content-type': 'text/plain', 'content-encoding': 'gzip' },
+        postData: 'garbage-that-should-not-appear',
+      },
+      type: 'XHR',
+    });
+    cap.handle(2, 'Network.loadingFailed', { requestId: rid, errorText: 'net::ERR' });
+
+    const body = payloadOf(emitted[0]!).requestBody!;
     expect(body.present).toBe(true);
     expect(body.base64).toBe(false);
     expect(body.truncated).toBe(false);
@@ -649,5 +792,128 @@ describe('NetworkCapturer redirects', () => {
     finishStore('asset-old');
     await new Promise((r) => setTimeout(r, 0));
     expect(emitted).toHaveLength(0);
+  });
+});
+
+describe('NetworkCapturer and what was typed into private fields', () => {
+  /** One request at `at`, with its answer. */
+  async function request(typed: TypedValues, { url = 'https://a.test/find', sent = undefined as string | undefined, answer = '', at = 1_000_000 }) {
+    const storeBodyAsset = vi.fn(async (_text: string) => 'asset-1');
+    const { cap, emitted } = makeCapturer({
+      send: vi.fn(async () => ({ body: answer })), getSettings: () => ({ ...SETTINGS, inlineBodyCapBytes: 40 }), storeBodyAsset, typed,
+    });
+    cap.handle(1, 'Network.requestWillBeSent', { requestId: 'r', wallTime: at / 1000, request: { method: 'POST', url, postData: sent } });
+    cap.handle(1, 'Network.responseReceived', { requestId: 'r', hasExtraInfo: false, response: { status: 200, mimeType: 'application/json' } });
+    cap.handle(1, 'Network.loadingFinished', { requestId: 'r' });
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    return { payload: payloadOf(emitted[0]!), stored: storeBodyAsset.mock.calls[0]?.[0] };
+  }
+
+  it('takes it out of bodies before they are cut or stored', async () => {
+    const typed = new TypedValues();
+    typed.add([{ value: 'demo-person.example', settled: true }], 0);
+    const answer = JSON.stringify({ note: 'xxxxxxxxxxxxxxxxx', who: 'demo-person.example', more: 'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyy' });
+    const { payload, stored } = await request(typed, { sent: '{"h":"demo-person.example"}', answer });
+    expect(payload.requestBody!.text).toBe('{"h":"«redacted»"}');
+    expect(payload.responseBody!.text).not.toContain('demo');
+    expect(stored).toBe(answer.replace('demo-person.example', '«redacted»'));
+  });
+
+  it('hides suggestions for a text that is still being typed', async () => {
+    const typed = new TypedValues();
+    typed.add([{ value: 'ali', settled: false }], 1_000_000);
+    const answer = '{"actors":[{"handle":"alicia.example","n":12,"new":true}]}';
+    const { payload, stored } = await request(typed, { url: 'https://a.test/find?q=ali', answer, at: 1_000_300 });
+    expect(JSON.parse(stored!)).toEqual({ actors: [{ handle: '«redacted»', n: '«redacted»', new: true }] });
+    expect(payload.responseBody!.text).not.toContain('alicia');
+    expect((await request(typed, { url: 'https://a.test/find?q=bob', answer, at: 1_000_300 })).stored).toBe(answer);
+  });
+
+  it('hides suggestions that come over a socket', () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const typed = new TypedValues();
+    const { cap, emitted } = makeCapturer({ typed });
+    const frame = (kind: 'Sent' | 'Received', payloadData: string, requestId = 'w') =>
+      cap.handle(1, `Network.webSocketFrame${kind}`, { requestId, response: { opcode: 1, payloadData } });
+    for (const requestId of ['w', 'other']) cap.handle(1, 'Network.webSocketCreated', { requestId, url: 'wss://a.test/' });
+    frame('Received', '["hello"]');
+    typed.add([{ value: 'd', settled: false }], Date.now());
+    frame('Sent', '["find","d"]');
+    vi.advanceTimersByTime(400);
+    frame('Received', '["found","demo-person.example"]');
+    frame('Received', '["price",12]', 'other');
+    vi.advanceTimersByTime(5000);
+    frame('Received', '["bye"]');
+    cap.flushOpen();
+    vi.useRealTimers();
+    expect(emitted.map((raw) => payloadOf(raw).wsFrames!.map(({ text }) => text))).toEqual([
+      ['["hello"]', '["find","d"]', '["«redacted»","«redacted»"]', '["bye"]'], ['["price",12]'],
+    ]);
+  });
+
+  it('closes the suggestions once the person went on', async () => {
+    const typed = new TypedValues();
+    for (const [i, value] of ['demo-person.exampl', 'demo-person.example'].entries()) typed.add([{ value, settled: false }], 1_000_000 + i * 100);
+    typed.add([{ value: 'demo-person.example', settled: true }], 1_000_500);
+    const answer = '{"message":"Could not resolve demo-person.example, sorry"}';
+    const { stored } = await request(typed, { url: 'https://a.test/resolve?h=demo-person.example', answer, at: 1_000_600 });
+    expect(stored).toBe('{"message":"Could not resolve «redacted», sorry"}');
+  });
+
+  it('takes it out of socket messages', () => {
+    const typed = new TypedValues();
+    typed.add([{ value: 'demo-person.example', settled: true }], 0);
+    const { cap, emitted } = makeCapturer({ typed });
+    cap.handle(1, 'Network.webSocketCreated', { requestId: 'w', url: 'wss://a.test/' });
+    cap.handle(1, 'Network.webSocketFrameSent', { requestId: 'w', response: { opcode: 1, payloadData: '["join","demo-person.example"]' } });
+    cap.flushOpen();
+    expect(payloadOf(emitted[0]!).wsFrames![0]!.text).toBe('["join","«redacted»"]');
+  });
+});
+
+it('does not keep what is in a data: address as its answer either', async () => {
+  const send = vi.fn(async () => ({ body: 'cGFzc3BvcnQ=', base64Encoded: true }));
+  const { cap, emitted } = makeCapturer({ send });
+  cap.handle(1, 'Network.requestWillBeSent', { requestId: 'r', request: { method: 'GET', url: 'data:image/png;base64,cGFzc3BvcnQ=' } });
+  cap.handle(1, 'Network.responseReceived', { requestId: 'r', hasExtraInfo: false, response: { status: 200, mimeType: 'image/png' } });
+  cap.handle(1, 'Network.loadingFinished', { requestId: 'r' });
+  await vi.waitFor(() => expect(emitted).toHaveLength(1));
+  expect(payloadOf(emitted[0]!)).toMatchObject({ url: 'data:image/png;base64,«redacted»', responseBody: { present: false } });
+});
+
+describe('NetworkCapturer and answers that Chrome gives in base64', () => {
+  async function answer(bytes: Uint8Array, mimeType: string) {
+    const { cap, emitted } = makeCapturer({ send: vi.fn(async () => ({ body: btoa(String.fromCharCode(...bytes)), base64Encoded: true })) });
+    cap.handle(1, 'Network.requestWillBeSent', { requestId: 'r', request: { method: 'GET', url: 'https://a.test/' } });
+    cap.handle(1, 'Network.responseReceived', { requestId: 'r', hasExtraInfo: false, response: { status: 200, mimeType } });
+    cap.handle(1, 'Network.loadingFinished', { requestId: 'r' });
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    return payloadOf(emitted[0]!).responseBody!;
+  }
+  const picture = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10);
+
+  it('reads the ones that are text, and cleans them', async () => {
+    const body = await answer(new TextEncoder().encode('{"token":"abc123","city":"Zürich"}'), 'application/dns-json');
+    expect(JSON.parse(body.text!)).toEqual({ token: '«redacted»', city: 'Zürich' });
+    expect(body.base64).toBeUndefined();
+  });
+
+  it('keeps a picture', async () => {
+    expect(await answer(picture, 'image/png')).toMatchObject({ base64: true, text: btoa(String.fromCharCode(...picture)) });
+  });
+
+  it('does not keep what nobody can read or check', async () => {
+    const body = await answer(Uint8Array.of(0xff, 10, 7, ...new TextEncoder().encode('hunter2')), 'application/x-msgpack');
+    expect(body).toMatchObject({ base64: false, originalSize: 10, text: '«binary body — 10 bytes, not shown»' });
+  });
+
+  it('does the same with binary socket messages', () => {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(1, 'Network.webSocketCreated', { requestId: 'w', url: 'wss://a.test/' });
+    for (const bytes of [new TextEncoder().encode('{"token":"abc123"}'), Uint8Array.of(0xff, 10, 7, ...new TextEncoder().encode('hunter2'))]) {
+      cap.handle(1, 'Network.webSocketFrameSent', { requestId: 'w', response: { opcode: 2, payloadData: btoa(String.fromCharCode(...bytes)) } });
+    }
+    cap.flushOpen();
+    expect(payloadOf(emitted[0]!).wsFrames!.map((frame) => frame.text)).toEqual([expect.stringContaining('"token": "«redacted»"'), '«binary body — 10 bytes, not shown»']);
   });
 });

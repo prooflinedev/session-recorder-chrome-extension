@@ -18,6 +18,7 @@ import type {
   AssetMeta,
   ElementDescriptor,
   NetBody,
+  NetRequestPayload,
   Session,
   SessionEvent,
   VerbosityLevel,
@@ -51,6 +52,11 @@ export function formatClock(ms: number): string {
     return `${hours}:${mm}:${ss}`;
   }
   return `${String(minutes).padStart(2, '0')}:${ss}`;
+}
+
+/** Stands in for the status of a request that was still open when the recording stopped. */
+export function unfinishedStatus(p: NetRequestPayload): string {
+  return p.status == null ? 'no answer yet' : `${p.status}, not finished`;
 }
 
 /** The full `report.md` for a session at the given verbosity level. */
@@ -462,9 +468,11 @@ function renderNetRequest(
   const p = e.payload;
   const status = p.failed
     ? `FAILED${p.failureReason ? ` (${p.failureReason})` : ''}`
-    : p.status != null
-      ? String(p.status)
-      : '—';
+    : p.unfinished
+      ? unfinishedStatus(p)
+      : p.status != null
+        ? String(p.status)
+        : '—';
   const path = urlPath(p.url);
   const ws = p.websocket ? ' [ws]' : '';
   lines.push('');
@@ -606,7 +614,13 @@ function renderAppendices(
     lines.push('');
     for (const e of nets) {
       const p = e.payload;
-      const status = p.failed ? 'FAIL' : p.status != null ? String(p.status) : '—';
+      const status = p.failed
+        ? 'FAIL'
+        : p.unfinished
+          ? unfinishedStatus(p)
+          : p.status != null
+            ? String(p.status)
+            : '—';
       lines.push(
         `- [${formatClock(e.t)}] ${status} ${p.method} ${escapeInline(p.url)}`,
       );

@@ -34,7 +34,7 @@ import {
   ChevronRight,
   type LucideIcon,
 } from 'lucide-react';
-import { formatClock } from '@/lib/export/markdown';
+import { formatClock, unfinishedStatus } from '@/lib/export/markdown';
 import { assertNever } from '@/lib/session/events';
 import type { SessionEvent } from '@/lib/session/types';
 import { useSidepanel } from '../store';
@@ -305,7 +305,11 @@ function visualFor(e: SessionEvent): Visual {
       return {
         Icon: Globe,
         label: truncate(`${p.method} ${pathOf(p.url)}`, 44),
-        meta: p.failed ? 'failed' : netMeta(p.status, p.timing?.durationMs),
+        meta: p.failed
+          ? 'failed'
+          : p.unfinished
+            ? unfinishedStatus(p)
+            : netMeta(p.status, p.timing?.durationMs),
         tone: bad ? 'error' : 'default',
       };
     }

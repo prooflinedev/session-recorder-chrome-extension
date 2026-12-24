@@ -15,12 +15,14 @@ import { normalizeKeyterms } from '@/lib/transcription/keyterms';
  * messages dispatched at the bottom of this file.
  */
 import { sendMessage } from '@/lib/messaging';
+import { saveReplayVideo, setReplayVideoPreference, setReplayVideoTab, startReplayVideo, stopReplayVideo } from './replay-video';
 import type { RequestMessage, StreamTranscriptionConfig } from '@/lib/messaging';
 import {
   handleVideoPause,
   handleVideoResume,
   handleVideoStart,
   handleVideoStop,
+  videoState,
 } from './video';
 import {
   buildDeepgramLiveUrl,
@@ -148,6 +150,7 @@ async function handleStop(): Promise<void> {
     teardown();
     const resolve = stopFlushResolve;
     stopFlushResolve = null;
+    stopFlush = null;
     if (resolve) resolve();
   }
   // 'pause': stay stopped; recorder is left inactive until resume.
@@ -155,6 +158,7 @@ async function handleStop(): Promise<void> {
 
 /** Resolves the pending full-stop once its final segment has been delivered. */
 let stopFlushResolve: (() => void) | null = null;
+let stopFlush: Promise<void> | null = null;
 
 /** Restart the batch rotation timer at the cadence the current mode needs. */
 function scheduleRotation(): void {
@@ -532,6 +536,8 @@ async function handleStopControl(): Promise<void> {
     });
   }
   if (state === 'idle') {
+    // A second stop must not cut off the first one's final segment.
+    if (stopFlush) return stopFlush;
     teardown();
     return Promise.resolve();
   }
@@ -545,12 +551,13 @@ async function handleStopControl(): Promise<void> {
   const rec = recorder;
   if (rec && rec.state === 'recording') {
     // Resolve only once handleStop has emitted + delivered the final segment.
-    return new Promise<void>((resolve) => {
+    stopFlush = new Promise<void>((resolve) => {
       stopFlushResolve = resolve;
       state = 'idle';
       stopReason = 'stop';
       rec.stop();
     });
+    return stopFlush;
   }
   // Paused: recorder is already inactive, nothing left to flush.
   teardown();
@@ -597,25 +604,50 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
       return true; // async response
     case 'video/start': {
       const m = raw as Extract<RequestMessage, { kind: 'video/start' }>;
-      void handleVideoStart(m.sessionId, m.startedAt, m.streamId, m.audio === true).then((res) =>
+      void handleVideoStart(m.sessionId, m.startedAt, m.tabId, m.streamId, m.audio === true, m.size).then((res) =>
         sendResponse(res),
       );
       return true; // async response
     }
     case 'video/pause':
-      handleVideoPause();
-      sendResponse({ ok: true });
-      return false;
+      void handleVideoPause().then(() => sendResponse({ ok: true }));
+      return true; // async response
     case 'video/resume': {
       const m = raw as Extract<RequestMessage, { kind: 'video/resume' }>;
-      void handleVideoResume(m.streamId, m.audio === true).then((res) => sendResponse(res));
+      void handleVideoResume(m.tabId, m.streamId, m.audio === true, m.size).then((res) => sendResponse(res));
       return true; // async response
     }
+    case 'replayvideo/start': {
+      const m = raw as Extract<RequestMessage, { kind: 'replayvideo/start' }>;
+      void startReplayVideo(m.tabId, m.size, m.capturePreference).then((res) => sendResponse(res));
+      return true;
+    }
+    case 'replayvideo/preference': {
+      const m = raw as Extract<RequestMessage, { kind: 'replayvideo/preference' }>;
+      sendResponse({ ok: setReplayVideoPreference(m.capturePreference) });
+      return false;
+    }
+    case 'replayvideo/tab':
+      setReplayVideoTab((raw as Extract<RequestMessage, { kind: 'replayvideo/tab' }>).tabId);
+      sendResponse({ ok: true });
+      return false;
+    case 'replayvideo/save': {
+      const m = raw as Extract<RequestMessage, { kind: 'replayvideo/save' }>;
+      void saveReplayVideo(m.start, m.end).then((res) => sendResponse(res));
+      return true;
+    }
+    case 'replayvideo/stop':
+      stopReplayVideo();
+      sendResponse({ ok: true });
+      return false;
     case 'video/stop':
       // Same flush handshake as audio/stop: respond only after the final
       // segment has been delivered.
       void handleVideoStop().then(() => sendResponse({ ok: true }));
       return true; // async response
+    case 'recorder/state':
+      sendResponse({ mic: state, streaming, ...videoState() });
+      return false;
     default:
       return false; // not ours (broadcasts, other requests)
   }

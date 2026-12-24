@@ -92,6 +92,9 @@ export class ScreenshotScheduler {
   /** Last stored screenshot's average-hash per tab, for dedup. */
   private readonly lastHashByTab = new Map<number, string>();
 
+  /** How often automatic pictures were cancelled. */
+  private cancelled = 0;
+
   constructor(deps: ScreenshotDeps) {
     this.deps = deps;
   }
@@ -146,12 +149,19 @@ export class ScreenshotScheduler {
     trigger: ScreenshotTrigger,
     contextText?: string,
   ): Promise<void> {
+    // Explicit, user-driven captures are never cancelled or deduped: a manual
+    // shot is always wanted, and an annotation-exit shot MUST produce an asset so
+    // the annotation event has a backing image. Only automatic capture
+    // (interaction / nav / key-moment / error) is.
+    const explicit = trigger === 'manual' || trigger === 'annotation';
+    const { cancelled } = this;
     try {
       const settings = this.deps.getSettings();
       const { data } = await this.deps.captureScreenshot(
         tabId,
         settings.screenshotQuality,
       );
+      if (!explicit && cancelled !== this.cancelled) return;
 
       const originalBlob = base64ToBlob(data, 'image/jpeg');
       const bitmap = await createImageBitmap(originalBlob);
@@ -191,11 +201,6 @@ export class ScreenshotScheduler {
       // Hash the image we actually store so dedup compares like-for-like.
       const ahash = await averageHashFromBlob(storeBlob);
 
-      // Explicit, user-driven captures are never deduped: a manual shot is
-      // always wanted, and an annotation-exit shot MUST produce an asset so the
-      // annotation event has a backing image. Only automatic capture (interaction
-      // / nav / key-moment / error) is subject to near-duplicate suppression.
-      const explicit = trigger === 'manual' || trigger === 'annotation';
       const last = this.lastHashByTab.get(tabId);
       if (
         !explicit &&
@@ -224,12 +229,18 @@ export class ScreenshotScheduler {
     }
   }
 
-  /** Clear pending timers and dedup state (session end / tab teardown). */
-  reset(): void {
+  /** Drop the automatic pictures that are still to come: the recording is paused. */
+  cancel(): void {
+    this.cancelled++;
     for (const timer of this.debounceTimers.values()) {
       clearTimeout(timer);
     }
     this.debounceTimers.clear();
+  }
+
+  /** Clear pending timers and dedup state (session end / tab teardown). */
+  reset(): void {
+    this.cancel();
     this.lastHashByTab.clear();
   }
 }

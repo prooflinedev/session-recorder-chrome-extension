@@ -236,4 +236,18 @@ describe('trimmer', () => {
       expect(Array.isArray(marker.payload.collapsed.statuses)).toBe(true);
     }
   });
+
+  it('does not fold a request without an answer into the repeated ones', () => {
+    const { ctx } = buildFixture();
+    const b = new SessionBuilder();
+    for (let i = 0; i < 4; i += 1) b.net('POST', 'https://api.example.com/save');
+    const { events } = b.build();
+    const open = events.at(-1)!;
+    if (open.type === 'net-request') Object.assign(open.payload, { status: undefined, unfinished: true });
+
+    const out = collapseRepeatedRequests()(events, ctx);
+    expect(out).toHaveLength(3);
+    expect(out[1]!.payload).toMatchObject({ collapsed: { count: 2, statuses: [200] } });
+    expect(out[2]!.payload).toEqual(open.payload);
+  });
 });

@@ -66,6 +66,18 @@ export async function createSession(s: Session): Promise<void> {
   await (await db()).put('sessions', s);
 }
 
+/** Publish a replay and its media together, including on quota failure or worker shutdown. */
+export async function saveReplaySession(session: Session, events: SessionEvent[], video: Asset): Promise<void> {
+  const database = await db();
+  const tx = database.transaction(['sessions', 'assets', 'events'], 'readwrite');
+  await Promise.all([
+    tx.objectStore('sessions').add(session),
+    tx.objectStore('assets').add(video),
+    ...events.map(event => tx.objectStore('events').add(event)),
+    tx.done,
+  ]);
+}
+
 export async function updateSession(s: Session): Promise<void> {
   await (await db()).put('sessions', s);
 }

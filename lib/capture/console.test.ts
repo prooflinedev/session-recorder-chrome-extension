@@ -67,6 +67,26 @@ describe('ConsoleCapturer', () => {
     expect(p.repeat).toBe(3);
   });
 
+  it('carries the time a message was logged, not the time it is flushed', () => {
+    vi.setSystemTime(5000);
+    consoleApi(1, 'log', [{ type: 'string', value: 'late' }]);
+    vi.advanceTimersByTime(1000);
+    expect(emitted.map((e) => e.at)).toEqual([5000]);
+  });
+
+  it('starts again after a minute of duplicates, so that they are not all one old message', () => {
+    vi.setSystemTime(0);
+    for (let i = 0; i < 150; i += 1) {
+      consoleApi(1, 'error', [{ type: 'string', value: 'again' }]);
+      vi.advanceTimersByTime(500);
+    }
+    vi.advanceTimersByTime(1000);
+    expect(emitted.map((e) => [e.at, (e.payload as any).repeat])).toEqual([
+      [0, 120],
+      [60_000, 30],
+    ]);
+  });
+
   it('flushes pending when a different message arrives', () => {
     consoleApi(1, 'log', [{ type: 'string', value: 'a' }]);
     consoleApi(1, 'log', [{ type: 'string', value: 'b' }]);

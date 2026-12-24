@@ -1,4 +1,5 @@
-import { buildDescriptor, isSensitiveInput } from '@/lib/dom/descriptor';
+import { buildDescriptor } from '@/lib/dom/descriptor';
+import { isSensitiveInput } from '@/lib/dom/private-fields';
 import { POINT_ANNOTATION_HOST_ID } from '@/lib/dom/overlay';
 import { sendMessage } from '@/lib/messaging';
 import type { Point, Rect } from '@/lib/session/types';

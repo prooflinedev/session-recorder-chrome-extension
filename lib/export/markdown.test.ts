@@ -304,6 +304,31 @@ describe('renderReport', () => {
     expect(md).toContain('## Appendix: Network Index');
   });
 
+  it.each([
+    [undefined, 'no answer yet'],
+    [200, '200, not finished'],
+  ])('says that a request was still open when the recording stopped (status %s)', (status, text) => {
+    const events: SessionEvent[] = [
+      ev({
+        t: 5000,
+        tabId: 1,
+        type: 'net-request',
+        payload: {
+          requestId: 'req_open',
+          method: 'POST',
+          url: 'https://api.example.com/save',
+          status,
+          unfinished: true,
+          requestHeaders: [],
+          responseHeaders: [],
+        },
+      }),
+    ];
+    const md = renderReport({ ...buildSession(), events });
+    expect(md).toContain(`[00:05] 🌐 ${text} POST /save`);
+    expect(md).toContain(`- [00:05] ${text} POST https://api.example.com/save`);
+  });
+
   it('links included screenshots and annotations', () => {
     const md = renderReport(buildSession());
     expect(md).toContain('![error dialog visible](screenshots/001-0004.jpg)');

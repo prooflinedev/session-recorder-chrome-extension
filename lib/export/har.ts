@@ -34,10 +34,15 @@ function entry(session: Session, t: number, p: NetRequestPayload): object {
   const started = p.timing?.startedAt ?? session.startedAt + t - time;
   const request = body(p.requestBody, header(p.requestHeaders, 'content-type'));
   const response = body(p.responseBody, p.mime);
-  const collapsed =
+  const comment = [
     p.collapsed &&
-    `Shown once for ${p.collapsed.count} similar requests ` +
-      `(statuses: ${p.collapsed.statuses.join(', ')}).`;
+      `Shown once for ${p.collapsed.count} similar requests ` +
+        `(statuses: ${p.collapsed.statuses.join(', ')}).`,
+    p.unfinished &&
+      `${p.status == null ? 'No answer' : 'Not finished'} when the recording stopped.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return {
     startedDateTime: new Date(started).toISOString(),
@@ -89,7 +94,7 @@ function entry(session: Session, t: number, p: NetRequestPayload): object {
         data: f.text ?? '',
       })),
     }),
-    ...(collapsed && { comment: collapsed }),
+    ...(comment && { comment }),
   };
 }
 

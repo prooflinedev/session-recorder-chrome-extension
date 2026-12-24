@@ -10,6 +10,7 @@
  * Every later phase adds message kinds HERE and nowhere else.
  */
 
+import type { TypedValue } from '@/lib/capture/typed';
 import type {
   Asset,
   ElementDescriptor,
@@ -21,6 +22,8 @@ import type {
   VerbosityLevel,
 } from './session/types';
 import type { TranscriptionConfig } from './transcription/provider';
+import type { Regions } from './replay/feed-timeline';
+import type { CaptureMode, CapturePreference } from './replay/quality';
 
 /** Transcription config handed to the offscreen doc for live streaming. */
 export type StreamTranscriptionConfig = TranscriptionConfig;
@@ -30,6 +33,32 @@ export type StreamTranscriptionConfig = TranscriptionConfig;
 // ----------------------------------------------------------------------------
 
 export type RequestMessage =
+  | {kind:'privacy/videoFrame';tabId:number}
+  /**
+   * `hidden`: Chrome says the tab is not shown now. `since`: also asks for `Regions.notes` from this time on.
+   * `quick`: a report that does not search for private fields that nothing announced.
+   */
+  | { kind: 'privacy/regions'; tabId: number; hidden?: boolean; since?: number; quick?: boolean }
+  /** The user masked something on this page: no other page may be shown in the tab until masks are chosen again. */
+  | { kind: 'privacy/masked'; documentKey: string }
+  // Live pictures of the recorded tab (offscreen -> bg). They arrive on their own channel.
+  | { kind: 'feed/open'; tabId: number }
+  | { kind: 'feed/refresh'; tabId: number }
+  | { kind: 'feed/close'; tabId: number }
+  | { kind: 'replayvideo/start'; tabId: number; size: { width: number; height: number }; capturePreference: CapturePreference }
+  | { kind: 'replayvideo/preference'; capturePreference: CapturePreference }
+  | { kind: 'replayvideo/tab'; tabId: number }
+  | { kind: 'replayvideo/save'; start: number; end: number }
+  | { kind: 'replayvideo/stop' }
+  | { kind: 'replayvideo/failed'; error: string }
+  | { kind: 'replay/picture'; tabId: number }
+  | { kind: 'replay/start'; tabId: number; capturePreference?: CapturePreference }
+  | { kind: 'replay/preference'; capturePreference: CapturePreference }
+  | { kind: 'replay/stop' }
+  | { kind: 'replay/save' }
+  | { kind: 'replay/follow' }
+  | { kind: 'replay/stay' }
+  | { kind: 'replay/state' }
   // --- session lifecycle (sidepanel -> bg) ---
   | { kind: 'session/start'; tabId: number; settings?: Partial<CaptureSettings> }
   | { kind: 'session/stop' }
@@ -42,6 +71,8 @@ export type RequestMessage =
   | { kind: 'session/rename'; sessionId: string; name: string }
   // --- capture (content -> bg) ---
   | { kind: 'capture/event'; event: RawEvent }
+  /** What somebody types into private fields. It is taken out of everything recorded, and never stored. */
+  | { kind: 'capture/typed'; values: TypedValue[]; at: number }
   | { kind: 'capture/fileBlob'; event: RawEvent; dataUrl: string }
   // --- content handshake / annotation results (content -> bg) ---
   | { kind: 'content/hello' }
@@ -85,10 +116,13 @@ export type RequestMessage =
   // Tab-video controls (bg -> offscreen). `video/resume` carries a FRESH
   // streamId: tabCapture stream ids are single-use and the paused stream is
   // dead once its recorder stopped.
-  | { kind: 'video/start'; sessionId: string; startedAt: number; streamId: string; audio?: boolean }
+  // `size`: the tab video size (the page's screen pixels, fitted inside 1080p).
+  | { kind: 'video/start'; tabId:number; sessionId: string; startedAt: number; streamId: string; audio?: boolean; size?: { width: number; height: number } }
   | { kind: 'video/pause' }
-  | { kind: 'video/resume'; streamId: string; audio?: boolean }
+  | { kind: 'video/resume'; tabId:number; streamId: string; audio?: boolean; size?: { width: number; height: number } }
   | { kind: 'video/stop' }
+  /** What the offscreen document records right now. */
+  | { kind: 'recorder/state' }
   // --- offscreen -> bg ---
   | { kind: 'audio/segment'; sessionId: string; tStart: number; tEnd: number; dataUrl: string; mime: string }
   | { kind: 'audio/level'; level: number }
@@ -128,7 +162,39 @@ export interface TokenEstimate {
   omitted: string[];
 }
 
+export type RecorderState = 'idle' | 'recording' | 'paused';
+
 export type ResponseFor = {
+  'privacy/videoFrame': {data?:string; reason?:string};
+  'privacy/regions': Regions;
+  'privacy/masked': { ok: boolean };
+  'feed/open': { ok: boolean };
+  'feed/refresh': { ok: boolean };
+  'feed/close': { ok: boolean };
+  'replayvideo/start': { ok: boolean; error?: string };
+  'replayvideo/preference': { ok: boolean };
+  'replayvideo/tab': { ok: boolean };
+  /** `url`: a blob address of the WebM file, readable inside the extension. */
+  'replayvideo/save': { url?: string; origin?: number; summary?: string; error?: string };
+  'replayvideo/stop': { ok: boolean };
+  'replayvideo/failed': { ok: boolean };
+  /** A masked JPEG (base64) of the recorded tab, or why none can be shown. */
+  'replay/picture': { data?: string; reason?: string };
+  'replay/start': { ok: boolean; error?: string };
+  'replay/preference': { ok: boolean; error?: string };
+  'replay/stop': { ok: boolean };
+  'replay/save': { ok: boolean; session?: Session; error?: string };
+  'replay/follow': {ok:boolean; error?:string};
+  'replay/stay': {ok:boolean};
+  'replay/state': {
+    active: boolean;
+    videoOn: boolean;
+    capturePreference: CapturePreference;
+    captureMode?: CaptureMode;
+    pendingTabId?: number;
+    tabId?: number;
+    error?: string;
+  };
   'session/start': { ok: boolean; session?: Session; error?: string };
   'session/stop': { ok: boolean };
   'session/pause': { ok: boolean };
@@ -139,8 +205,10 @@ export type ResponseFor = {
   'session/delete': { ok: boolean };
   'session/rename': { ok: boolean };
   'capture/event': { ok: boolean };
+  'capture/typed': { ok: boolean };
   'capture/fileBlob': { ok: boolean };
-  'content/hello': { active: boolean; annotating: boolean; pointing: boolean; micOn: boolean };
+  /** `recorded`: the tab belongs to a recording, which can be paused. */
+  'content/hello': { replay?: boolean; active: boolean; recorded: boolean; annotating: boolean; pointing: boolean; micOn: boolean; hoverDwellMs?: number };
   'dictation/focus': { ok: boolean; micOn: boolean };
   'dictation/blur': { ok: boolean };
   'dictation/mic': { ok: boolean; micOn: boolean; error?: string };
@@ -168,6 +236,8 @@ export type ResponseFor = {
   'video/pause': { ok: boolean };
   'video/resume': { ok: boolean; error?: string };
   'video/stop': { ok: boolean };
+  /** `streaming`: speech is transcribed live. `videoTabId`: the tab the video shows. */
+  'recorder/state': { mic: RecorderState; streaming: boolean; video: RecorderState; videoTabId?: number };
   'audio/segment': { ok: boolean };
   'audio/level': { ok: boolean };
   'video/segment': { ok: boolean };
@@ -208,7 +278,8 @@ export type ContentMessage =
   /** Speech for this composer is awaiting transcription, or transcription failed. */
   | { kind: 'content/dictation-status'; id: string; pending: boolean; error?: string }
   | {kind: 'content/point-annotate'; on: boolean}
-  | { kind: 'content/setActive'; active: boolean; hoverDwellMs?: number }
+  /** `resumed`: after a pause. What the page has not sent yet is from the pause, so it is dropped. */
+  | { kind: 'content/setActive'; replay?: boolean; active: boolean; resumed?: boolean; hoverDwellMs?: number }
   | {
       kind: 'content/annotate';
       on: boolean;
@@ -227,15 +298,33 @@ const CONTENT_MARKER = '__sr_content__';
  */
 export const OFFSCREEN_MARKER = '__sr_offscreen__';
 
+/** How long a page may take to do what it is asked. A frozen page never does it. */
+const PAGE_WAIT_MS = 2000;
+
+/** Waits for a page, but not longer than that. Rejects when the time is over. */
+export async function inTime<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('The page does not answer.')), PAGE_WAIT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Send a content-directed message to a specific tab (all frames). */
 export async function sendToTab(
   tabId: number,
   msg: ContentMessage,
 ): Promise<void> {
   try {
-    await chrome.tabs.sendMessage(tabId, { ...msg, [CONTENT_MARKER]: true });
+    await inTime(chrome.tabs.sendMessage(tabId, { ...msg, [CONTENT_MARKER]: true }));
   } catch {
-    /* no content script in that tab yet — fine */
+    /* no content script in that tab yet, or a frozen page — fine */
   }
 }
 

@@ -1,3 +1,5 @@
+import { VisualMasks } from './components/VisualMasks';
+import { InstantReplay } from './components/InstantReplay';
 import { useProoflineSettings } from './components/useProoflineSettings';
 import { ProoflineMark } from '@/lib/ui/ProoflineMark';
 import { PRODUCT_WEBSITE, PRODUCT_REPOSITORY } from '@/lib/proofline/settings';
@@ -48,6 +50,7 @@ export function App(): React.JSX.Element {
         ) : live ? (
           <div className="view view--recording">
             <RecordingControls />
+            <VisualMasks />
             <TabChips />
             <Timeline />
             <CaptureBar />
@@ -55,6 +58,8 @@ export function App(): React.JSX.Element {
         ) : (
           <div className="view view--idle">
             <RecordButton />
+            <InstantReplay />
+            <VisualMasks />
             <SessionList onOpen={openReport} />
             <IdleFooter />
           </div>

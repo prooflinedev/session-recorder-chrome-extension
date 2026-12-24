@@ -1,3 +1,13 @@
+import { askRegions, forgetTab, isVisibleTab, protectedFrame, regionsFor, expectedDocumentKey } from '@/lib/privacy/frame';
+import type { Regions } from '@/lib/replay/feed-timeline';
+import { captureSize, isCapturePreference, SCREENSHOT_FPS, type CaptureMode, type CapturePreference } from '@/lib/replay/quality';
+import { TabHandoff } from '@/lib/replay/tab-handoff';
+import { ReplayTabHistory } from '@/lib/replay/tab-history';
+import { ReplayCapture } from '@/lib/replay/capture';
+import { REPLAY_WINDOW_MS } from '@/lib/replay/buffer';
+import { EMAIL_IN_TEXT } from '@/lib/capture/private-keys';
+import { REDACTED, redactUrl } from '@/lib/capture/redaction';
+import { TypedValues } from '@/lib/capture/typed';
 import {
   prepareTranscriptionRetry,
   transcriptionFailure,
@@ -25,9 +35,12 @@ import {
   broadcast,
   onMessage,
   OFFSCREEN_MARKER,
+  inTime,
   sendToTab,
   type AppState,
+  type RecorderState,
   type RequestMessage,
+  type ResponseFor,
 } from '@/lib/messaging';
 import type {
   AnnotationPayload,
@@ -52,6 +65,7 @@ import {
 import {
   appendEvents,
   createSession,
+  saveReplaySession,
   deleteSession,
   EventWriter,
   getAsset,
@@ -64,6 +78,7 @@ import {
   updateSession,
 } from '@/lib/storage';
 import { DebuggerManager } from '@/lib/capture/debugger';
+import { FEED_CHANNEL, LiveFeed } from '@/lib/capture/live-feed';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
 import { ScreenshotScheduler } from '@/lib/capture/screenshots';
@@ -81,6 +96,20 @@ import { nameRecordedSession } from '@/lib/sharing/session-title';
 const HEARTBEAT_ALARM = 'sr-heartbeat';
 const OFFSCREEN_PATH = 'offscreen.html';
 const MIC_PERMISSION_PATH = 'mic-permission.html';
+/** A page can hang this long before its live pictures are given up. Meanwhile they wait. */
+const HANGING_PAGE_MS = 3000;
+/**
+ * On a Mac, a page moves further and springs back when it, or a box on it, is
+ * pulled past its end. Chrome does not say how far, so masks would slip.
+ * Recorded pages do not do this up and down. Sideways it also leads back to the
+ * page before, so there the masks follow the wheel (see `Pulls`), except over
+ * an embedded page: nobody hears its wheel.
+ */
+const NO_BOUNCE = {
+  css: 'html{overscroll-behavior-y:none!important}' +
+    'html:has(:is(iframe,frame,object,embed,fencedframe):hover){overscroll-behavior-x:none!important}',
+  origin: 'USER',
+} as const;
 
 /**
  * Event types still accepted while paused: the user's explicit signals, plus
@@ -104,6 +133,9 @@ const ALLOWED_WHILE_PAUSED: ReadonlySet<EventType> = new Set<EventType>([
   'annotation-start',
   'file-captured',
   'file-attached',
+  // The network capturer leaves out what happens during the pause by itself.
+  // What it still reports then is from before.
+  'net-request',
 ]);
 
 /** Console methods routed to the console capturer (everything else is Network.*). */
@@ -112,6 +144,10 @@ const CONSOLE_METHODS = new Set<string>([
   'Runtime.exceptionThrown',
   'Log.entryAdded',
 ]);
+
+/** Said when no tab is attached any more, for example after Cancel on Chrome's debugging bar. */
+const NOTHING_ATTACHED =
+  'Network requests and console messages will not be recorded until you start a new recording.';
 
 // ----------------------------------------------------------------------------
 // Small pure helpers (module scope)
@@ -140,7 +176,7 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
 }
 
 /** Name a session after the page it started on: the tab title, else its host. */
-function sessionNameFor(tab: chrome.tabs.Tab, now: number): string {
+function sessionNameFor(tab: Pick<chrome.tabs.Tab, 'title' | 'url'>, now: number): string {
   const title = (tab.title ?? '').replace(/\s+/g, ' ').trim();
   if (title) return title.length > 70 ? `${title.slice(0, 69)}…` : title;
   try {
@@ -165,14 +201,393 @@ interface DictationTarget {
   sessionId: string;
 }
 
+/** What was typed into private fields during this recording or replay. Everything recorded is searched for it. */
+const typed = new TypedValues();
+/** Chrome keeps this in memory only. It is needed when Chrome restarts the worker. */
+const TYPED_KEY = 'typedPrivateText';
+
+function forgetTyped(): void {
+  typed.clear();
+  void chrome.storage.session.remove(TYPED_KEY);
+}
+
+/** An address as it is stored. */
+function sessionUrl(url: string, settings: CaptureSettings): string {
+  return settings.redactionEnabled ? typed.clean(redactUrl(url, settings.customRedaction), Date.now()) : url;
+}
+
+/** A title as it is stored: a page without one has its address there, and a mailbox says whose it is. */
+function sessionTitle(title: string, settings: CaptureSettings): string {
+  return settings.redactionEnabled ? sessionUrl(title, settings).replace(EMAIL_IN_TEXT, REDACTED) : title;
+}
+
+type ArrivingTab = { capture: ReplayCapture; consoleToo: boolean };
+
 class Orchestrator {
+  private replay: ReplayCapture | null = null;
+  /** The offscreen document is encoding replay video. */
+  private replayVideoOn = false;
+  private replayPreference: CapturePreference = 'auto';
+  /** When the last masked screenshot for replay was taken. */
+  private replayShotAt = 0;
+  private handoff?: TabHandoff;
+  /** The tab replay is switching to, with what it reported before the switch is done. */
+  private arriving?: ArrivingTab;
+  private readonly replayTabs = new ReplayTabHistory();
+  private replayStartedAt = 0;
+  private replayBusy = false;
+  private replayStopping?: Promise<{ ok: true }>;
+  private replayError: string | undefined;
+  private replayReady: Promise<void> = Promise.resolve();
+
+  private async recoverReplay(): Promise<void> {
+    const preference = await chrome.storage.local.get('replayCaptureMode').then((s) => s.replayCaptureMode).catch(() => undefined);
+    if (isCapturePreference(preference)) this.replayPreference = preference;
+    const stored = await chrome.storage.session.get('instantReplayTab');
+    if (typeof stored.instantReplayTab === 'number') {
+      // The offscreen document can outlive a service worker and keep encoding.
+      await this.releaseReplayVideo();
+      await this.release(stored.instantReplayTab);
+      await sendToTab(stored.instantReplayTab, { kind: 'content/setActive', active: false });
+      await chrome.storage.session.remove('instantReplayTab');
+      this.replayError = 'Instant Replay was interrupted. Unsaved activity was cleared. Turn it on again to capture.';
+    }
+  }
+
+  /** Whether the recorder page asks about a tab that is being recorded. */
+  private isRecording(tabId: number, sender: chrome.runtime.MessageSender): boolean {
+    if (sender.url !== chrome.runtime.getURL('offscreen.html')) return false;
+    return this.current ? this.isSessionTab(tabId) : this.replay?.tabId === tabId;
+  }
+
+  /** What the page and Chrome say about a recorded tab now, to mask its live pictures. */
+  private async regionsNow({ tabId, hidden, since, quick }: Extract<RequestMessage, { kind: 'privacy/regions' }>): Promise<Regions> {
+    const [answer, browserZoom, covered] = await Promise.all([
+      askRegions(tabId, HANGING_PAGE_MS, { since, quick }),
+      chrome.tabs.getZoom(tabId).catch(() => undefined),
+      // Still the open tab of its window: only another window hides it.
+      hidden ? isVisibleTab(tabId) : undefined,
+    ]);
+    return {
+      report: answer?.report && { ...answer.report, browserZoom },
+      notes: answer?.notes?.map((report) => ({ ...report, browserZoom })),
+      refused: answer?.refused,
+      took: answer?.took,
+      expectedDocumentKey: await expectedDocumentKey(tabId),
+      covered,
+      live: this.feed.isOpen(tabId),
+    };
+  }
+
+  /** Starts live pictures of a tab. */
+  private async openFeed(tabId: number): Promise<{ ok: boolean }> {
+    try {
+      await inTime(chrome.scripting.insertCSS({ target: { tabId }, ...NO_BOUNCE }));
+      await inTime(this.feed.open(tabId));
+      return { ok: true };
+    } catch {
+      // Restore scrolling without making the recorder wait on a frozen tab.
+      void this.closeFeed(tabId);
+      return { ok: false };
+    }
+  }
+
+  /** Ends live pictures of a tab, also after Chrome ended them, and leaves the page as it was. */
+  private async closeFeed(tabId: number): Promise<void> {
+    const style = { target: { tabId }, ...NO_BOUNCE };
+    await inTime(Promise.all([this.feed.close(tabId), chrome.scripting.removeCSS(style)])).catch(() => {});
+    // They were started again meanwhile.
+    if (this.feed.isOpen(tabId)) await inTime(chrome.scripting.insertCSS(style)).catch(() => {});
+  }
+
+  /** Detaches the debugger, which also ends the tab's live pictures. */
+  private async release(tabId: number): Promise<void> {
+    await this.closeFeed(tabId);
+    await this.dbg.detach(tabId);
+  }
+
+  /**
+   * Size of the tab video: the page's own screen pixels (viewport times its
+   * pixel ratio), fitted inside 1080p. The page reports its viewport; Chrome's
+   * tab size can differ from it, which gave the picture the wrong shape.
+   */
+  private async tabCaptureSize(tabId: number): Promise<{ width: number; height: number } | undefined> {
+    // Chrome's "started debugging this browser" bar slides in just after the
+    // debugger attaches and makes the page shorter. Measure once the page has
+    // kept one size for a moment, or the whole take is letterboxed.
+    const read = async () => {
+      const report = await regionsFor(tabId).catch(() => undefined);
+      if (report) return captureSize(report.viewport, report.pixelRatio);
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      return captureSize({ width: tab?.width ?? 0, height: tab?.height ?? 0 });
+    };
+    const QUIET_MS = 250, MAX_MS = 1500, STEP_MS = 50;
+    const started = Date.now();
+    let size = await read();
+    let stableSince = Date.now();
+    while (Date.now() - stableSince < QUIET_MS && Date.now() - started < MAX_MS) {
+      await new Promise((resolve) => setTimeout(resolve, STEP_MS));
+      const next = await read();
+      if (next?.width !== size?.width || next?.height !== size?.height) {
+        size = next;
+        stableSince = Date.now();
+      }
+    }
+    return size;
+  }
+
+  /**
+   * One masked screenshot of the recorded tab (base64 JPEG) for the replay
+   * encoder, used when Chrome refuses live pictures. Never an unmasked picture.
+   */
+  private async replayPicture(replay: ReplayCapture): Promise<{ data?: string; reason?: string }> {
+    const { tabId } = replay;
+    const wait = this.replayShotAt + 1000 / SCREENSHOT_FPS - Date.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    this.replayShotAt = Date.now();
+    if (!(await isVisibleTab(tabId))) return { reason: 'Recorded tab not visible' };
+    if (this.replay !== replay || tabId !== replay.tabId || this.replayPreference === 'stream') return { reason: 'Capture changed' };
+    const { data, reason } = await protectedFrame(tabId, 85, { retries: 0, shot: this.debuggerShot });
+    return reason ? { reason } : { data };
+  }
+
+  /**
+   * The tab's viewport from its attached debugger. Chrome limits its normal
+   * screenshots to 2 per second; this one has no such limit. Masked by the caller.
+   */
+  private readonly debuggerShot = async (tabId: number): Promise<string | undefined> => {
+    if (!this.dbg.isAttached(tabId)) return undefined;
+    const { data } = await this.dbg.send<{ data: string }>(tabId, 'Page.captureScreenshot', {
+      format: 'jpeg',
+      quality: 90,
+      optimizeForSpeed: true,
+    });
+    return data;
+  };
+
+  private offscreenRequest<
+    K extends 'replayvideo/start' | 'replayvideo/preference' | 'replayvideo/tab' | 'replayvideo/save' | 'replayvideo/stop' | 'recorder/state',
+  >(
+    msg: Extract<RequestMessage, { kind: K }>,
+  ): Promise<ResponseFor[K] | undefined> {
+    return chrome.runtime.sendMessage({ ...msg, [OFFSCREEN_MARKER]: true }).catch(() => undefined);
+  }
+
+  private followTab(tabId: number): void {
+    // Unfollowed or not-yet-loaded tabs leave replay on the current tab; frames
+    // stay black while that tab is hidden.
+    void this.handoff?.tabActivated(tabId).catch(() => {});
+  }
+
+  /** Follows a tab only when its window is the one the user is in. */
+  private async followIfInFront(tab: chrome.tabs.Tab): Promise<void> {
+    const front = await chrome.windows.getLastFocused().catch(() => undefined);
+    if (tab.id !== undefined && (!front || front.id === tab.windowId)) this.followTab(tab.id);
+  }
+
+  private async attachForReplay(tabId: number): Promise<void> {
+    await this.dbg.attach(tabId);
+    // Replay never retrieves bodies. Keep Chrome's own network buffers small too.
+    await this.dbg.send(tabId, 'Network.enable', { maxTotalBufferSize: 1_048_576, maxResourceBufferSize: 65_536 });
+  }
+
+  private async addReplayScripts(tabId: number): Promise<void> {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ['content-scripts/privacy.js', 'content-scripts/interactions.js'],
+      // Otherwise Chrome waits for the page to finish loading.
+      injectImmediately: true,
+    });
+  }
+
+  private replayMode(): CaptureMode | undefined {
+    if (!this.replayVideoOn || !this.replay) return undefined;
+    if (this.replayPreference === 'screenshot') return 'screenshot';
+    if (this.feed.isReady(this.replay.tabId)) return 'stream';
+    return this.replayPreference === 'stream' ? 'waiting' : 'screenshot';
+  }
+
+  private async setReplayPreference(capturePreference: CapturePreference) {
+    await this.replayReady;
+    if (!isCapturePreference(capturePreference)) return { ok: false, error: 'Unknown capture mode.' };
+    if (this.replayBusy || this.replayStopping) return { ok: false, error: 'Replay is busy. Try again.' };
+    this.replayBusy = true;
+    try {
+      if (this.replay) {
+        const changed = await this.offscreenRequest({ kind: 'replayvideo/preference', capturePreference });
+        if (!changed?.ok) return { ok: false, error: 'Could not change the capture mode. Try again.' };
+      }
+      this.replayPreference = capturePreference;
+      await chrome.storage.local.set({ replayCaptureMode: capturePreference });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errMessage(error) };
+    } finally { this.replayBusy = false; }
+  }
+
+  private async startReplay(tabId: number, preference?: CapturePreference) {
+    await this.replayReady;
+    if (this.current || this.replay || this.replayBusy || this.replayStopping) return { ok: false, error: 'Stop the current capture first.' };
+    this.replayBusy = true;
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (!/^https?:/.test(tab.url ?? '')) throw new Error('Instant Replay requires an HTTP or HTTPS page.');
+      if (preference !== undefined) {
+        if (!isCapturePreference(preference)) throw new Error('Unknown capture mode.');
+        this.replayPreference = preference;
+      }
+      const settings = { ...makeDefaultSettings(), ...await this.loadDefaultSettings(), redactionEnabled: true };
+      if (this.current) throw new Error('A recording started. Stop it before enabling replay.');
+      const replay = new ReplayCapture(tabId, settings);
+      this.replay = replay;
+      this.replayStartedAt = Date.now();
+      this.replayTabs.visit(tabId, sessionUrl(tab.url ?? '', settings), this.replayStartedAt);
+      this.replayError = undefined;
+      await chrome.storage.session.set({ instantReplayTab: tabId });
+      await this.attachForReplay(tabId);
+      await this.addReplayScripts(tabId);
+      // Stopping already told the page to stop; do not switch it on again.
+      if (this.replay !== replay) throw new Error('Replay was interrupted.');
+      await sendToTab(tabId, { kind: 'content/setActive', active: true, replay: true, hoverDwellMs: settings.hoverDwellMs });
+      if (this.replay !== replay) throw new Error('Replay was interrupted.');
+      await this.ensureOffscreen();
+      // The video takes the shape of the page's own viewport, so it has no bars.
+      const size = await this.tabCaptureSize(tabId);
+      if (this.replay !== replay) throw new Error('Replay was interrupted.');
+      const started = await this.offscreenRequest({
+        kind: 'replayvideo/start',
+        tabId,
+        capturePreference: this.replayPreference,
+        size: size ?? { width: tab.width ?? 0, height: tab.height ?? 0 },
+      });
+      if (this.replay !== replay) throw new Error('Replay was interrupted.');
+      if (!started?.ok) throw new Error(started?.error ?? 'Replay video could not start.');
+      this.replayVideoOn = true;
+      const visited = new Set([tabId]);
+      this.handoff = new TabHandoff(tabId, async target => {
+        const tab = await chrome.tabs.get(target);
+        if (!tab.active || !/^https?:/.test(tab.url ?? '')) throw new Error('Open a website in the linked tab first.');
+        if (this.replay !== replay) throw new Error('Replay was interrupted.');
+        // Chrome repeats a tab's old console messages when the debugger attaches.
+        // They are new only the first time replay sees the tab.
+        const arriving: ArrivingTab = { capture: replay.prepareTab(target), consoleToo: !visited.has(target) };
+        this.arriving = arriving;
+        try {
+          await this.attachForReplay(target);
+          await this.addReplayScripts(target);
+          const latest = await chrome.tabs.get(target);
+          if (!latest.active || !/^https?:/.test(latest.url ?? '')) throw new Error('Linked tab is no longer active.');
+          if (this.replay !== replay) throw new Error('Replay was interrupted.');
+          const previous = replay.tabId;
+          await chrome.storage.session.set({instantReplayTab:target});
+          if (this.replay !== replay) throw new Error('Replay was interrupted.');
+          replay.switchTab(arriving.capture);
+          // Replay did not see this page load, or the user is back on it.
+          this.replayTabs.visit(target, sessionUrl(latest.url ?? '', settings), Date.now());
+          replay.add({ type: 'nav', tabId: target, payload: { url: latest.url ?? '' } });
+          this.arriving = undefined;
+          visited.add(target);
+          void this.offscreenRequest({ kind: 'replayvideo/tab', tabId: target });
+          await sendToTab(target,{kind:'content/setActive',active:true,replay:true,hoverDwellMs:settings.hoverDwellMs});
+          await sendToTab(previous,{kind:'content/setActive',active:false});
+          await this.release(previous);
+        } catch (error) {
+          this.arriving = undefined;
+          arriving.capture.clear();
+          await this.release(target);
+          throw error;
+        }
+      });
+      this.startHeartbeat();
+      return { ok: true };
+    } catch (error) {
+      await this.stopReplay();
+      return { ok: false, error: errMessage(error) };
+    } finally { this.replayBusy = false; }
+  }
+
+  private async releaseReplayVideo(): Promise<void> {
+    await this.offscreenCreating?.catch(() => {});
+    await this.offscreenRequest({ kind: 'replayvideo/stop' });
+    if (!this.current && !this.micOn && !this.videoOn) await this.closeOffscreen().catch(() => {});
+  }
+
+  private stopReplay(): Promise<{ ok: true }> {
+    if (this.replayStopping) return this.replayStopping;
+    const replay = this.replay;
+    if (!replay) return Promise.resolve({ ok: true });
+    this.replay = null;
+    this.replayVideoOn = false;
+    const drained = this.handoff?.dispose();
+    this.handoff = undefined;
+    this.replayTabs.clear();
+    this.arriving?.capture.clear();
+    this.arriving = undefined;
+    replay.clear();
+    forgetTyped();
+    if (!this.current) this.stopHeartbeat();
+    this.replayStopping = (async () => {
+      await Promise.all([this.releaseReplayVideo(), drained]);
+      await sendToTab(replay.tabId, { kind: 'content/setActive', active: false });
+      await this.release(replay.tabId);
+      await chrome.storage.session.remove('instantReplayTab');
+      return { ok: true as const };
+    })().finally(() => { this.replayStopping = undefined; });
+    return this.replayStopping;
+  }
+
+  private async saveReplay() {
+    if (!this.replay || this.replayBusy) return { ok: false, error: 'Instant Replay is not ready.' };
+    this.replayBusy = true;
+    try {
+      const replay = this.replay;
+      replay.flush();
+      const now = Date.now();
+      const startedAt = Math.max(this.replayStartedAt, now - REPLAY_WINDOW_MS);
+      const id = newId('ses');
+      // Something typed can become known after a request that sent it.
+      const events = replay.buffer.snapshot(id, startedAt, now).map((event) =>
+        ({ ...event, payload: typed.cleanEvent(event.type, event.payload, event.t + startedAt) }) as SessionEvent);
+      const tabs = this.replayTabs.snapshot(startedAt, now);
+      const session: Session = { id, name: 'Instant Replay', startedAt, endedAt: now,
+        initialUrl: this.replayTabs.initialUrl(startedAt), tabs,
+        settings: replay.settings, status: 'stopped', counts: {}, assetBytes: 0 };
+      const saved = await this.offscreenRequest({ kind: 'replayvideo/save', start: startedAt, end: now });
+      if (!saved?.url || saved.origin === undefined) throw new Error(saved?.error ?? 'Replay video is still starting.');
+      const origin = saved.origin;
+      // The offscreen document holds the file; a blob address is readable here.
+      const blob = await (await fetch(saved.url)).blob();
+      const assetId = newId('asset');
+      session.assetBytes = blob.size;
+      events.push({ id:newId('evt'), sessionId:id, t:origin-startedAt, type:'video-segment', importance:60,
+        payload:{assetId,tStart:origin-startedAt,tEnd:now-startedAt} });
+      events.push({ id: newId('evt'), sessionId: id, t: now - startedAt, type: 'session-note', importance: 70, protected: true,
+        payload: { kind: 'info', text: 'Instant Replay: network metadata only; unfinished requests may have no status. Includes silent tab video. Network headers and bodies are excluded.' + (replay.buffer.dropped ? ` Memory limits dropped ${replay.buffer.dropped} events during capture.` : '') + (saved.summary ? ' ' + saved.summary : '') } });
+      for (const event of events) session.counts[event.type] = (session.counts[event.type] ?? 0) + 1;
+      await saveReplaySession(session, events, {
+        id: assetId, sessionId: id, kind: 'video', mime: blob.type, size: blob.size, blob,
+      });
+      broadcast({ kind: 'session/updated', session });
+      return { ok: true, session };
+    } catch (error) { return { ok: false, error: errMessage(error) }; }
+    finally { this.replayBusy = false; }
+  }
+
   // --- session state ---
   private current: Session | null = null;
   private sessionStartEpoch = 0;
   private paused = false;
   private micOn = false;
   private videoOn = false;
+  /** Videos being started now. */
+  private videoStarting = 0;
+  /** Microphones being started now. */
+  private micStarting = 0;
+  /** The tab the video shows. */
+  private videoTabId?: number;
   private annotating = false;
+  /** The tab with the markup editor. */
+  private annotatingTabId?: number;
   private pointing = false;
 
   private writer: EventWriter | null = null;
@@ -189,6 +604,9 @@ class Orchestrator {
   private lastStopped: Session | null = null;
   /** Synchronous guard so concurrent rehydrate() calls don't double-run. */
   private rehydrating = false;
+  /** Done when a recording from before the worker's start was looked for. */
+  private found: Promise<unknown> = Promise.resolve();
+  private stopping: Promise<{ ok: boolean }> | undefined;
   /** True while the mic is streaming live transcripts (vs batch segments). */
   private micStreaming = false;
   private dictationTarget?: DictationTarget;
@@ -212,6 +630,8 @@ class Orchestrator {
 
   // --- capture modules ---
   private readonly dbg: DebuggerManager;
+  /** Live pictures of the recorded tab, for the recorder page. */
+  private readonly feed: LiveFeed;
   private readonly network: NetworkCapturer;
   private readonly console: ConsoleCapturer;
   private readonly screenshots: ScreenshotScheduler;
@@ -219,6 +639,11 @@ class Orchestrator {
 
   constructor() {
     this.dbg = new DebuggerManager();
+    const pictures = new BroadcastChannel(FEED_CHANNEL);
+    this.feed = new LiveFeed({
+      send: (tabId, method, params) => this.dbg.send(tabId, method, params),
+      deliver: (message) => pictures.postMessage(message),
+    });
 
     this.network = new NetworkCapturer({
       send: (tabId, method, params) => this.dbg.send(tabId, method, params),
@@ -226,6 +651,7 @@ class Orchestrator {
       emit: (raw) => this.recordEvent(raw),
       storeBodyAsset: this.storeBodyAsset,
       sessionStart: () => this.sessionStartEpoch,
+      typed,
     });
 
     this.console = new ConsoleCapturer(
@@ -235,7 +661,7 @@ class Orchestrator {
 
     this.screenshots = new ScreenshotScheduler({
       captureScreenshot: (tabId, quality) =>
-        this.dbg.captureScreenshot(tabId, quality),
+        protectedFrame(tabId, quality),
       getSettings: () => this.activeSettings(),
       emit: (raw) => this.recordEvent(raw),
       storeScreenshot: this.storeScreenshot,
@@ -254,15 +680,89 @@ class Orchestrator {
   // --------------------------------------------------------------------------
 
   init(): void {
+    chrome.tabs.onRemoved.addListener(id => { forgetTab(id); void chrome.storage.session.remove('privacy-document-' + id); });
+    // Only tabs a page opens itself (links, window.open) count as linked.
+    // tabs.onCreated's openerTabId is also set for ordinary new tabs.
+    chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => {
+      this.handoff?.tabOpened({ id: tabId, openerTabId: sourceTabId });
+      this.followTab(tabId);
+    });
+    chrome.tabs.onRemoved.addListener(id => {
+      if (!this.handoff) return;
+      this.replayTabs.close(id, Date.now());
+      // A linked tab can close in the background while the debugger has
+      // already detached from the previous tab. No further detach will fire.
+      if (!this.handoff.tabClosed(id)) {
+        this.replayError = 'Instant Replay was interrupted. Unsaved activity was cleared.';
+        void this.stopReplay();
+      }
+    });
+    // Replay follows the user between linked tabs automatically. A tab that is
+    // still loading is followed once it has a website address.
+    chrome.tabs.onActivated.addListener(({ tabId }) => this.followTab(tabId));
+    chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+      if (this.replay?.tabId === tabId && change.url && /^https?:/.test(change.url)) {
+        this.replayTabs.visit(tabId, sessionUrl(change.url, this.replay.settings), Date.now());
+      }
+      if (this.handoff && tab.active && (change.status === 'complete' || change.url)) void this.followIfInFront(tab);
+    });
+    // Page changes of the replayed tab. A recording listens for its own, see registerNavListeners.
+    const addPage = ({ frameId, url }: { frameId: number; url: string }, change: RawEvent) => {
+      if (frameId === 0 && /^https?:/.test(url)) this.replay?.add(change);
+    };
+    const { onCommitted, onHistoryStateUpdated, onReferenceFragmentUpdated } = chrome.webNavigation;
+    onCommitted.addListener((page) =>
+      addPage(page, { type: 'nav', tabId: page.tabId, payload: { url: page.url, transitionType: page.transitionType } }));
+    onHistoryStateUpdated.addListener((page) =>
+      addPage(page, { type: 'spa-route', tabId: page.tabId, payload: { url: page.url, method: 'pushState' } }));
+    onReferenceFragmentUpdated.addListener((page) =>
+      addPage(page, { type: 'spa-route', tabId: page.tabId, payload: { url: page.url, method: 'replaceState' } }));
+    // Moving between windows activates no tab.
+    chrome.windows.onFocusChanged.addListener((windowId) => {
+      if (!this.handoff || windowId === chrome.windows.WINDOW_ID_NONE) return;
+      void chrome.tabs.query({ active: true, windowId }).then(([tab]) => {
+        if (tab?.id !== undefined) this.followTab(tab.id);
+      }, () => {});
+    });
+    // A new page has none of the styles added to the one before.
+    chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
+      if (frameId === 0 && this.feed.isOpen(tabId)) void chrome.scripting.insertCSS({ target: { tabId }, ...NO_BOUNCE }).catch(() => {});
+    });
+    this.replayReady = this.recoverReplay();
     // CDP fan-out: one shared listener in DebuggerManager, routed here.
     this.dbg.onEvent((tabId, method, params) => {
+      if (this.feed.handle(tabId, method, params)) return;
+      if (this.replay) {
+        const arriving = this.arriving;
+        if (this.replay.tabId === tabId) this.replay.handle(method, params);
+        else if (arriving?.capture.tabId === tabId && (arriving.consoleToo || method.startsWith('Network.'))) {
+          arriving.capture.handle(method, params);
+        }
+        return;
+      }
       if (method.startsWith('Network.')) {
         this.network.handle(tabId, method, params);
-      } else if (CONSOLE_METHODS.has(method)) {
+      } else if (CONSOLE_METHODS.has(method) && !this.paused) {
         this.console.handle(tabId, method, params);
       }
     });
-    this.dbg.onDetach((tabId, reason) => this.onDebuggerDetach(tabId, reason));
+    this.dbg.onDetach((tabId, reason) => {
+      this.feed.lost(tabId);
+      void this.closeFeed(tabId);
+      if (this.replay?.tabId === tabId) {
+        // The followed linked tab was closed: the last two minutes are kept and
+        // replay goes on when the user is back on another linked tab.
+        if (reason === 'target_closed' && this.handoff?.tabClosed(tabId)) {
+          this.replayTabs.close(tabId, Date.now());
+          void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([tab]) => {
+            if (tab?.id !== undefined) this.followTab(tab.id);
+          }, () => {});
+          return;
+        }
+        this.replayError = 'Instant Replay was interrupted. Unsaved activity was cleared.';
+        void this.stopReplay();
+      } else this.onDebuggerDetach(tabId, reason);
+    });
 
     // Typed request/response messaging.
     onMessage((msg, sender) => this.handleMessage(msg, sender));
@@ -275,14 +775,14 @@ class Orchestrator {
     // Heartbeat: flush the event buffer + persist counts while recording.
     chrome.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name !== HEARTBEAT_ALARM) return;
+      this.replay?.prune();
+      this.replayTabs.prune(Date.now() - REPLAY_WINDOW_MS);
       void this.writer?.flush().catch(() => {});
       void this.persistSession();
     });
 
-    // Toolbar click opens the side panel for that tab.
     chrome.action.onClicked.addListener((tab) => {
-      if (tab.id === undefined) return;
-      void chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+      if (tab.id !== undefined) this.onToolbarClick(tab.id);
     });
 
     // Service-worker lifecycle: recover a live session.
@@ -312,7 +812,7 @@ class Orchestrator {
       t: at - this.sessionStartEpoch,
       tabId: raw.tabId,
       type,
-      payload: raw.payload,
+      payload: session.settings.redactionEnabled ? typed.cleanEvent(type, raw.payload, at, Date.now()) : raw.payload,
       importance: scoreEvent(raw),
       protected: PROTECTED_TYPES.has(type),
     } as SessionEvent;
@@ -332,7 +832,7 @@ class Orchestrator {
     broadcast({ kind: 'event/tick', event, counts: session.counts });
 
     // Let the screenshot policy react to the just-recorded event.
-    this.screenshots.onEvent(event);
+    if (!this.paused && !this.hasEnded(session)) this.screenshots.onEvent(event);
 
     return event;
   }
@@ -364,8 +864,9 @@ class Orchestrator {
     tabId: number,
     settingsOverride?: Partial<CaptureSettings>,
   ): Promise<{ ok: boolean; session?: Session; error?: string }> {
-    if (this.current) {
-      return { ok: false, error: 'A session is already recording.' };
+    await this.replayReady;
+    if (this.current || this.replay || this.replayBusy || this.replayStopping) {
+      return { ok: false, error: 'Stop the current capture before starting a recording.' };
     }
 
     const defaults = await this.loadDefaultSettings();
@@ -381,21 +882,23 @@ class Orchestrator {
     } catch (e) {
       return { ok: false, error: `Cannot access tab ${tabId}: ${errMessage(e)}` };
     }
+    // A tab has no address until its first page is there.
+    const url = tab.url || tab.pendingUrl || '';
 
     const now = Date.now();
     const primary: TabInfo = {
       tabId,
-      url: tab.url ?? '',
-      title: tab.title ?? '',
+      url: sessionUrl(url, settings),
+      title: sessionTitle(tab.title ?? '', settings),
       role: 'primary',
       attached: false,
       attachedAt: now,
     };
     const session: Session = {
       id: newId('ses'),
-      name: sessionNameFor(tab, now),
+      name: sessionNameFor({ url, title: primary.title }, now),
       startedAt: now,
-      initialUrl: tab.url ?? '',
+      initialUrl: primary.url,
       tabs: [primary],
       settings,
       status: 'recording',
@@ -403,7 +906,12 @@ class Orchestrator {
       assetBytes: 0,
     };
 
+    // Another start can have come first.
+    if (this.current) return { ok: false, error: 'Stop the current capture before starting a recording.' };
+    if (this.replay || this.replayBusy || this.replayStopping) return { ok: false, error: 'Stop Instant Replay before recording.' };
+
     // Prime in-memory state before capture can fire.
+    forgetTyped();
     this.current = session;
     this.lastStopped = null;
     this.sessionStartEpoch = now;
@@ -421,7 +929,13 @@ class Orchestrator {
     this.console.reset();
     this.screenshots.reset();
 
-    await createSession(session);
+    try {
+      await createSession(session);
+    } catch (e) {
+      // There is no recording, so it must not block the next one.
+      if (this.current === session) this.current = this.writer = null;
+      throw e;
+    }
 
     // Attach the debugger for deep capture (network / console / screenshots).
     // A failure here (DevTools open on the tab, another debugger such as an
@@ -437,14 +951,22 @@ class Orchestrator {
       primary.attachedAt = Date.now();
     } catch (e) {
       degradedReason = errMessage(e);
-      this.lastError = degradedReason;
     }
+    if (this.hasEnded(session)) {
+      // Stop only detached what was attached by then.
+      await this.release(tabId);
+      return { ok: true, session };
+    }
+    this.lastError = degradedReason;
+    // What comes next can wait for a slow page.
+    this.broadcastState();
 
     this.multitab.start();
     this.registerNavListeners();
     this.startHeartbeat();
 
     await this.ensureContentScripts(tabId);
+    if (this.hasEnded(session)) return { ok: true, session };
     await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
     await this.persistSession();
     this.broadcastState();
@@ -478,6 +1000,8 @@ class Orchestrator {
 
   /** Turn on video and/or mic per the persisted from-start switches. */
   private async startOptionalCaptures(): Promise<void> {
+    const session = this.current;
+    if (!session) return;
     let prefs: Record<string, unknown> = {};
     try {
       prefs = await chrome.storage.local.get([
@@ -487,7 +1011,7 @@ class Orchestrator {
     } catch {
       return;
     }
-    if (prefs[STORAGE_KEYS.videoFromStart] === true && this.current) {
+    if (prefs[STORAGE_KEYS.videoFromStart] === true && !this.hasEnded(session)) {
       try {
         await this.setVideo(true);
       } catch (e) {
@@ -500,7 +1024,7 @@ class Orchestrator {
         });
       }
     }
-    if (prefs[STORAGE_KEYS.micFromStart] === true && this.current && !this.micOn) {
+    if (prefs[STORAGE_KEYS.micFromStart] === true && !this.hasEnded(session) && !this.micOn) {
       try {
         await this.setMic(true);
       } catch (e) {
@@ -545,8 +1069,8 @@ class Orchestrator {
       const now = Date.now();
       const info: TabInfo = {
         tabId,
-        url,
-        title: tab?.title ?? '',
+        url: '',
+        title: '',
         openerTabId,
         role: 'adopted',
         attached: false,
@@ -564,10 +1088,15 @@ class Orchestrator {
       } catch (e) {
         degradedReason = errMessage(e);
       }
+      // As in start().
+      if (this.hasEnded(session)) return this.release(tabId);
 
+      // What is opened during a pause is not part of the recording: see noteWhereTabsAre().
+      if (!this.paused) Object.assign(info, { url: sessionUrl(url, session.settings), title: sessionTitle(tab?.title ?? '', session.settings) });
       session.tabs.push(info);
 
       await this.ensureContentScripts(tabId);
+      if (this.hasEnded(session)) return;
       await sendToTab(tabId, { kind: 'content/setActive', active: true, hoverDwellMs: session.settings.hoverDwellMs });
       if (this.pointing) await sendToTab(tabId, {kind:'content/point-annotate',on:true});
       this.recordEvent({
@@ -596,16 +1125,21 @@ class Orchestrator {
     }
   }
 
-  private async stop(): Promise<{ ok: boolean }> {
+  /** Stop can be pressed twice. */
+  private stop(): Promise<{ ok: boolean }> {
+    this.stopping ??= this.finish().finally(() => { this.stopping = undefined; });
+    return this.stopping;
+  }
+
+  private async finish(): Promise<{ ok: boolean }> {
     const session = this.current;
     if (!session) return { ok: false };
 
     session.status = 'stopping';
     this.broadcastState();
 
-    // Don't trust the in-memory flags: rehydrate() forces micOn/videoOn off
-    // after a SW restart while the offscreen document (which survives
-    // restarts) may still be recording. If it exists, flush both recorders
+    // Don't trust the in-memory flags: the offscreen document can still be
+    // recording. If it exists, flush both recorders
     // unconditionally — video BEFORE mic, and only close the document after
     // both stop handshakes, so no in-flight segment is killed.
     if (this.videoOn || this.micOn || (await this.hasOffscreen())) {
@@ -618,29 +1152,44 @@ class Orchestrator {
     }
 
     // Emit any still-open websockets (e.g. a chat socket) WITH their accumulated
-    // frames before we detach — otherwise the conversation is lost.
-    this.network.flushOpen();
+    // frames before we detach — otherwise the conversation is lost. The same for
+    // requests that never got an answer, and for the last console message.
+    this.console.flush();
+    await this.network.flushOpen().catch(() => {});
 
     await this.writer?.flush().catch(() => {});
-    this.writer?.dispose();
 
-    for (const t of this.dbg.attachedTabs()) {
-      await this.dbg.detach(t).catch(() => {});
-    }
+    // All tabs at once, because each frozen one takes a while.
+    await Promise.all(this.dbg.attachedTabs().map((t) => this.release(t).catch(() => {})));
+    // Requests whose body never came are stored without it when the debugger leaves.
+    await inTime(this.network.allFinished()).catch(() => {});
     this.multitab.stop();
     this.unregisterNavListeners();
     this.stopHeartbeat();
 
-    for (const t of session.tabs) {
-      await sendToTab(t.tabId, { kind: 'content/setActive', active: false });
-      t.attached = false;
-    }
+    await Promise.all(session.tabs.map((t) => sendToTab(t.tabId, { kind: 'content/setActive', active: false })));
+    // Without the tabs that were only there during a pause.
+    session.tabs = session.tabs.filter((t) => t.url || t.role === 'primary');
+    for (const t of session.tabs) t.attached = false;
+    // Pages can send something until then.
+    let saved = true;
+    await this.writer?.flush().catch(() => { saved = false; });
+    this.writer?.dispose();
 
     session.endedAt = Date.now();
     session.status = 'stopped';
-    await updateSession(session);
+    try {
+      // Once more when it fails, because no later write makes up for it.
+      await updateSession(session).catch(() => updateSession(session));
+    } catch {
+      saved = false;
+      // Keeps the recording from going on after a restart: see rehydrate().
+      const { id, status, endedAt } = session;
+      await chrome.storage.session.set({ unsavedEnd: { id, status, endedAt } }).catch(() => {});
+    }
 
     this.current = null;
+    forgetTyped();
     this.dictationTarget = undefined;
     this.closedDictation = undefined;
     this.dictationJobs.clear();
@@ -657,7 +1206,7 @@ class Orchestrator {
     this.videoOn = false;
     this.annotating = false;
     this.pointing = false;
-    this.lastError = undefined;
+    this.lastError = saved ? undefined : 'The end of this recording could not be saved. Your disk may be full.';
     this.broadcastState();
 
     // Open the rendered report in a new tab so the user sees the result.
@@ -682,15 +1231,19 @@ class Orchestrator {
   private async pause(): Promise<{ ok: boolean }> {
     const session = this.current;
     if (!session) return { ok: false };
+    this.console.flush();
     this.paused = true;
+    this.network.setPaused(true);
+    this.screenshots.cancel();
     await this.setPointing(false);
     session.status = 'paused';
-    // The offscreen doc may still be recording even when the flags are off
-    // (rehydrate() resets them after a SW restart); pause/resume no-op when
-    // the respective recorder is idle, so send unconditionally if it exists.
+    // The offscreen doc may still be recording even when the flags are off;
+    // pause/resume no-op when the respective recorder is idle, so send
+    // unconditionally if it exists.
     if (this.micOn || this.videoOn || (await this.hasOffscreen())) {
       void this.sendToOffscreen({ kind: 'audio/pause' });
-      void this.sendToOffscreen({ kind: 'video/pause' });
+      // A video that is still starting is paused by setVideo once it runs.
+      if (!this.videoStarting) void this.sendToOffscreen({ kind: 'video/pause' });
     }
     await this.persistSession();
     this.broadcastState();
@@ -700,13 +1253,45 @@ class Orchestrator {
   private async resume(): Promise<{ ok: boolean }> {
     const session = this.current;
     if (!session) return { ok: false };
+    // Pressed twice: with video, going on takes a moment.
+    if (!this.paused) return { ok: true };
     this.paused = false;
+    this.network.setPaused(false);
     session.status = 'recording';
+    // A page that loaded during the pause was told not to record.
+    for (const { tabId } of session.tabs) {
+      void sendToTab(tabId, { kind: 'content/setActive', active: true, resumed: true, hoverDwellMs: session.settings.hoverDwellMs });
+    }
     if (this.micOn) void this.sendToOffscreen({ kind: 'audio/resume' });
+    await this.noteWhereTabsAre(session);
     if (this.videoOn) await this.resumeVideo();
     await this.persistSession();
     this.broadcastState();
     return { ok: true };
+  }
+
+  /** Turns video off when the tab it shows is gone, also when it closed while the video was starting. */
+  private async endVideoOfClosedTab(tabId: number): Promise<void> {
+    const exists = await chrome.tabs.get(tabId).then(() => true, () => false);
+    if (exists || !this.videoOn || this.videoTabId !== tabId) return;
+    this.videoTabId = undefined;
+    this.recordEvent({
+      type: 'session-note',
+      payload: { kind: 'info', text: 'Video stopped because its tab was closed. Turn video on again to record another tab.' },
+    });
+    await this.setVideo(false);
+  }
+
+  /** After a pause or a gap. Where the tabs went during it is not part of the recording, but where they are now is. */
+  private async noteWhereTabsAre(session: Session): Promise<void> {
+    for (const info of session.tabs) {
+      const tab = await chrome.tabs.get(info.tabId).catch(() => undefined);
+      if (this.paused || this.hasEnded(session)) return;
+      const url = sessionUrl(tab?.url ?? '', session.settings);
+      if (!url || url === info.url) continue;
+      Object.assign(info, { url, title: sessionTitle(tab?.title ?? '', session.settings) });
+      this.recordEvent({ type: 'nav', tabId: info.tabId, payload: { url } });
+    }
   }
 
   /**
@@ -719,10 +1304,12 @@ class Orchestrator {
     try {
       const tabId = await this.activeSessionTabId();
       if (tabId < 0) throw new Error('No session tab to capture.');
-      const streamId = await this.getTabStreamId(tabId);
+      this.videoTabId = tabId;
+      const streamId = await this.getTabStreamId(tabId).catch(() => '');
       const res = await this.sendToOffscreen({
         kind: 'video/resume',
-        streamId,
+        tabId, streamId,
+        size: await this.tabCaptureSize(tabId),
         // Tab audio is captured by default; acquireStream falls back to
         // video-only when the tab has no capturable audio.
         audio: true,
@@ -730,6 +1317,9 @@ class Orchestrator {
       if (!res || !res.ok) {
         throw new Error((res && res.error) || 'Video capture did not resume.');
       }
+      // Paused again while the video was starting.
+      if (this.paused) await this.sendToOffscreen({ kind: 'video/pause' });
+      else await this.endVideoOfClosedTab(tabId);
     } catch (e) {
       this.videoOn = false;
       this.recordEvent({
@@ -765,10 +1355,7 @@ class Orchestrator {
     if (!session.tabs.some((t) => t.attached)) {
       this.recordEvent({
         type: 'session-note',
-        payload: {
-          kind: 'warning',
-          text: 'All tabs are detached; recording continues but capture is paused until re-attach.',
-        },
+        payload: { kind: 'warning', text: NOTHING_ATTACHED },
       });
     }
     void this.persistSession();
@@ -812,6 +1399,8 @@ class Orchestrator {
       tabId,
       payload: { url: info.url, title: info.title },
     });
+    // A paused video picks another tab when recording resumes.
+    if (!this.paused) void this.endVideoOfClosedTab(tabId).catch(() => {});
     // Closing the tab manual actions target (screenshot/annotation) must re-point
     // that target, or those actions silently fail against a dead tab id.
     if (this.lastActiveSessionTab === tabId) {
@@ -893,21 +1482,33 @@ class Orchestrator {
   // Navigation (chrome.webNavigation) — nav + spa-route capture
   // --------------------------------------------------------------------------
 
+  /**
+   * Keep the registry current so tab-switch/tab-closed events report where the
+   * tab actually is, not where it was at adopt time (noopener tabs adopt with
+   * only a hint URL, before the navigation commits). Gives the address to record.
+   */
+  private moved({ tabId, url: address }: { tabId: number; url: string }): string {
+    const url = sessionUrl(address, this.current!.settings);
+    const info = this.current!.tabs.find((t) => t.tabId === tabId);
+    if (info && !this.paused) info.url = url;
+    return url;
+  }
+
   private readonly onNavCommitted = (
     details: chrome.webNavigation.WebNavigationTransitionCallbackDetails,
   ): void => {
     if (details.frameId !== 0) return;
     if (!this.isSessionTab(details.tabId)) return;
-    // Keep the registry current so tab-switch/tab-closed events report where the
-    // tab actually is, not where it was at adopt time (noopener tabs adopt with
-    // only a hint URL, before the navigation commits).
-    const info = this.current?.tabs.find((t) => t.tabId === details.tabId);
-    if (info) info.url = details.url;
     this.recordEvent({
       type: 'nav',
       tabId: details.tabId,
-      payload: { url: details.url, transitionType: details.transitionType },
+      payload: { url: this.moved(details), transitionType: details.transitionType },
     });
+    // The markup editor went away with the page it was on.
+    if (this.annotating && this.annotatingTabId === details.tabId) {
+      this.annotating = false;
+      this.broadcastState();
+    }
   };
 
   private readonly onHistoryStateUpdated = (
@@ -918,7 +1519,7 @@ class Orchestrator {
     this.recordEvent({
       type: 'spa-route',
       tabId: details.tabId,
-      payload: { url: details.url, method: 'pushState' },
+      payload: { url: this.moved(details), method: 'pushState' },
     });
   };
 
@@ -930,7 +1531,7 @@ class Orchestrator {
     this.recordEvent({
       type: 'spa-route',
       tabId: details.tabId,
-      payload: { url: details.url, method: 'replaceState' },
+      payload: { url: this.moved(details), method: 'replaceState' },
     });
   };
 
@@ -979,7 +1580,62 @@ class Orchestrator {
     msg: RequestMessage,
     sender: chrome.runtime.MessageSender,
   ): Promise<unknown> {
+    // Chrome can have started the worker for this very message.
+    await this.found;
     switch (msg.kind) {
+      case 'privacy/regions':
+        if (!this.isRecording(msg.tabId, sender)) return { live: false } satisfies Regions;
+        return this.regionsNow(msg);
+      case 'feed/open':
+        if (!this.isRecording(msg.tabId, sender) || !this.dbg.isAttached(msg.tabId)) return { ok: false };
+        return this.openFeed(msg.tabId);
+      case 'feed/refresh':
+        if (sender.url === chrome.runtime.getURL('offscreen.html')) void this.feed.refresh(msg.tabId);
+        return { ok: true };
+      case 'feed/close':
+        if (sender.url === chrome.runtime.getURL('offscreen.html')) await this.closeFeed(msg.tabId);
+        return { ok: true };
+      case 'privacy/masked':
+        if (sender.tab?.id === undefined || sender.frameId !== 0) return { ok: false };
+        await chrome.storage.session.set({ ['privacy-document-' + sender.tab.id]: msg.documentKey });
+        return { ok: true };
+      case 'replay/picture':
+        if (!this.replay || !this.isRecording(msg.tabId, sender) || this.replayPreference === 'stream') return { reason: 'Capture error' };
+        return this.replayPicture(this.replay);
+      case 'replayvideo/failed':
+        if (sender.url === chrome.runtime.getURL('offscreen.html') && this.replay) {
+          this.replayError = 'Replay video interrupted: ' + msg.error;
+          void this.stopReplay();
+        }
+        return { ok: true };
+      case 'privacy/videoFrame':
+        if (sender.url !== chrome.runtime.getURL('offscreen.html') || !this.current || !this.isSessionTab(msg.tabId))
+          return {};
+        return protectedFrame(msg.tabId, 80, { shot: this.debuggerShot });
+      case 'replay/state':
+        await this.replayReady;
+        return {
+          active: !!this.replay,
+          videoOn: this.replayVideoOn,
+          capturePreference: this.replayPreference,
+          captureMode: this.replayMode(),
+          pendingTabId: this.handoff?.pendingTabId,
+          tabId: this.replay?.tabId,
+          error: this.replayError,
+        };
+      case 'replay/follow':
+        if (!this.handoff || this.replayBusy) return {ok:false,error:'Replay is busy.'};
+        this.replayBusy = true;
+        try { await this.handoff.accept(); return {ok:true}; }
+        catch(error) { return {ok:false,error:errMessage(error)}; }
+        finally { this.replayBusy = false; }
+      case 'replay/stay': this.handoff?.decline(); return {ok:true};
+      case 'replay/preference': return this.setReplayPreference(msg.capturePreference);
+      case 'replay/start': return this.startReplay(msg.tabId, msg.capturePreference);
+      case 'replay/stop':
+        if (this.replayBusy) return { ok: false };
+        return this.stopReplay();
+      case 'replay/save': return this.saveReplay();
       // --- session lifecycle ---
       case 'session/start':
         return this.start(msg.tabId, msg.settings);
@@ -1020,19 +1676,39 @@ class Orchestrator {
 
       // --- capture (content -> bg) ---
       case 'capture/event': {
+        if (this.replay) {
+          this.replay.add({ ...msg.event, tabId: sender.tab?.id });
+          return { ok: true };
+        }
+        if (this.paused) return { ok: true };
+        // A page left switched on by an interrupted replay is not part of the recording.
+        // Neither is a page outside of any tab, as in another extension's side panel.
+        if (sender.tab?.id === undefined || !this.isSessionTab(sender.tab.id)) return { ok: true };
         const raw = { ...msg.event, tabId: msg.event.tabId ?? sender.tab?.id };
         this.recordEvent(raw);
         return { ok: true };
       }
+      case 'capture/typed': {
+        const tabId = sender.tab?.id;
+        const isRecorded = tabId !== undefined && (this.replay ? this.replay.tabId === tabId : !!this.current && this.isSessionTab(tabId));
+        if (!isRecorded || !this.activeSettings().redactionEnabled) return { ok: true };
+        if (typed.add(msg.values, msg.at) && this.current) await chrome.storage.session.set({ [TYPED_KEY]: typed.settled });
+        return { ok: true };
+      }
       case 'capture/fileBlob':
+        if (this.paused) return { ok: true };
         return this.handleFileBlob(msg.event, msg.dataUrl, sender);
 
       // --- content handshake / annotation ---
       case 'content/hello': {
         const tabId = sender.tab?.id;
-        const active =
+        const hoverDwellMs = (this.replay ?? this.current)?.settings.hoverDwellMs;
+        if (this.replay && this.replay.tabId === tabId) return { active: true, recorded: true, replay: true, annotating: false, pointing: false, micOn: false, hoverDwellMs };
+        const recorded =
           !!this.current && tabId !== undefined && this.isSessionTab(tabId);
-        return { active: active && !this.paused, annotating: this.annotating, pointing: this.pointing && !this.paused, micOn: this.micOn };
+        // The markup editor also covers the frames of its page, but a new page has none.
+        const annotating = this.annotating && this.annotatingTabId === tabId && sender.frameId !== 0;
+        return { active: recorded && !this.paused, recorded, annotating, pointing: this.pointing && !this.paused, micOn: this.micOn, hoverDwellMs };
       }
       case 'dictation/focus': {
         const tabId = sender.tab?.id;
@@ -1353,7 +2029,7 @@ class Orchestrator {
     size: number;
   }): Promise<{ ok: boolean }> {
     const session = this.current;
-    if (!session) return { ok: false };
+    if (!session || msg.sessionId !== session.id) return { ok: false };
     // The offscreen document already wrote the blob to IndexedDB (a take is
     // unbounded in size and cannot cross runtime messaging); only book the
     // bytes and record the event here.
@@ -1423,7 +2099,16 @@ class Orchestrator {
   // Commands (keyboard shortcuts)
   // --------------------------------------------------------------------------
 
+  /**
+   * Toolbar click: opens the side panel for that tab. The click is also what
+   * lets Chrome grant the sound of that tab to a recording.
+   */
+  private onToolbarClick(tabId: number): void {
+    void chrome.sidePanel.open({ tabId }).catch(() => {});
+  }
+
   private async onCommand(command: string): Promise<void> {
+    await this.found;
     if (!this.current) return;
     if (command === 'toggle-annotation') {
       await this.toggleAnnotation();
@@ -1481,12 +2166,15 @@ class Orchestrator {
     if (this.pointing) await this.setPointing(false);
     this.annotating = !this.annotating;
     const tabId = await this.activeSessionTabId();
+    this.annotatingTabId = tabId;
     if (tabId >= 0) {
       if (this.annotating) {
         // Freeze the current view and hand it to the editor to annotate. This
         // avoids drawing on a moving page and lets the editor work on a stable
         // image.
         const image = await this.captureTabImage(tabId).catch(() => undefined);
+        // Meanwhile the page can be another one, or the editor closed again.
+        if (!this.annotating || this.annotatingTabId !== tabId) return this.annotating;
         await sendToTab(tabId, {
           kind: 'content/annotate',
           on: true,
@@ -1503,19 +2191,8 @@ class Orchestrator {
 
   /** Grab the current tab view as a JPEG data URL (debugger, else tabs API). */
   private async captureTabImage(tabId: number): Promise<string | undefined> {
-    if (this.dbg.isAttached(tabId)) {
-      const { data } = await this.dbg.captureScreenshot(tabId, 90);
-      return `data:image/jpeg;base64,${data}`;
-    }
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      return await chrome.tabs.captureVisibleTab(tab.windowId, {
-        format: 'jpeg',
-        quality: 90,
-      });
-    } catch {
-      return undefined;
-    }
+    const {data} = await protectedFrame(tabId,90);
+    return 'data:image/jpeg;base64,' + data;
   }
 
   // --------------------------------------------------------------------------
@@ -1572,6 +2249,17 @@ class Orchestrator {
     void sendToTab(target.tabId, { kind: 'content/dictation', id: target.id, segment: `${sessionId}:${tStart}`, text, final });
   }
 
+  /** Whether a recording was stopped, or replaced, while something for it was starting. */
+  private hasEnded(session: Session): boolean {
+    return this.current !== session || session.status === 'stopping';
+  }
+
+  /** The offscreen document is shared: close it only when neither video nor microphone needs it. */
+  private async closeUnusedOffscreen(): Promise<void> {
+    if (this.videoOn || this.videoStarting || this.micOn || this.micStarting) return;
+    await this.closeOffscreen().catch(() => {});
+  }
+
   private async setMic(on: boolean): Promise<void> {
     if (on === this.micOn) return;
     if (on) {
@@ -1580,18 +2268,30 @@ class Orchestrator {
       if (!(await this.isMicGranted())) {
         await this.requestMicPermission();
       }
-      await this.ensureOffscreen();
-      // Hand the transcription config to the offscreen doc so it can stream live
-      // (Deepgram). Await the getUserMedia result: only claim the mic is on if
-      // recording actually started.
-      const config = await this.loadTranscriptionConfig();
-      const res = await this.sendToOffscreen({
-        kind: 'audio/start',
-        sessionId: session.id,
-        startedAt: this.sessionStartEpoch,
-        transcription: config ? { ...config, keyterms: this.pageKeyterms } : null,
-        dictating: !!this.dictationTarget,
-      });
+      if (this.hasEnded(session)) return;
+      this.micStarting += 1;
+      const res = await (async () => {
+        await this.ensureOffscreen();
+        // Hand the transcription config to the offscreen doc so it can stream live
+        // (Deepgram). Await the getUserMedia result: only claim the mic is on if
+        // recording actually started.
+        const config = await this.loadTranscriptionConfig();
+        if (this.hasEnded(session)) return { ok: false, error: 'The recording has ended.' };
+        return this.sendToOffscreen({
+          kind: 'audio/start',
+          sessionId: session.id,
+          startedAt: this.sessionStartEpoch,
+          transcription: config ? { ...config, keyterms: this.pageKeyterms } : null,
+          dictating: !!this.dictationTarget,
+        });
+      })().finally(() => { this.micStarting -= 1; });
+      if (this.hasEnded(session)) {
+        // Stop can come before there was a microphone to stop. Leave a next recording's alone.
+        if (this.micOn || this.micStarting) return;
+        await this.sendToOffscreen({ kind: 'audio/stop' });
+        await this.closeUnusedOffscreen();
+        return;
+      }
       if (res && res.ok) {
         this.micOn = true;
         this.micStreaming = res.streaming === true;
@@ -1601,9 +2301,7 @@ class Orchestrator {
         this.micStreaming = false;
         this.lastError =
           (res && res.error) || 'Could not start the microphone.';
-        // The offscreen document is shared with video capture — only tear it
-        // down when video isn't using it.
-        if (!this.videoOn) await this.closeOffscreen().catch(() => {});
+        await this.closeUnusedOffscreen();
       }
     } else {
       // Await the stop handshake so the offscreen has emitted + delivered its
@@ -1612,15 +2310,16 @@ class Orchestrator {
       await this.sendToOffscreen({ kind: 'audio/stop' });
       this.micOn = false;
       this.micStreaming = false;
-      if (!this.videoOn) await this.closeOffscreen().catch(() => {});
+      await this.closeUnusedOffscreen();
     }
     this.broadcastState();
   }
 
   /**
    * Toggle tab video capture, mirroring `setMic`. Turning on resolves the
-   * active session tab, mints a tabCapture stream id in the SW, and hands it to
-   * the shared offscreen document. Turning off awaits the stop handshake so the
+   * active session tab and hands it to the shared offscreen document, with a
+   * tabCapture stream id for the tab's sound when Chrome grants one. Turning
+   * off awaits the stop handshake so the
    * final segment is delivered before the document may be torn down. Throws a
    * readable error on failure (surfaced by the `video/toggle` response) — a tab
    * that cannot be captured must not break the session.
@@ -1631,23 +2330,40 @@ class Orchestrator {
       if (!session) throw new Error('No active session to record video for.');
       const tabId = await this.activeSessionTabId();
       if (tabId < 0) throw new Error('No session tab to capture.');
-      const streamId = await this.getTabStreamId(tabId);
-      await this.ensureOffscreen();
-      const res = await this.sendToOffscreen({
-        kind: 'video/start',
-        sessionId: session.id,
-        startedAt: this.sessionStartEpoch,
-        streamId,
-        // Tab audio is captured by default; acquireStream falls back to
-        // video-only when the tab has no capturable audio.
-        audio: true,
-      });
+      const ended = () => this.hasEnded(session);
+      this.videoStarting += 1;
+      this.videoTabId = tabId;
+      const res = await (async () => {
+        const streamId = await this.getTabStreamId(tabId).catch(() => '');
+        const size = await this.tabCaptureSize(tabId);
+        if (!ended()) await this.ensureOffscreen();
+        if (ended()) return { ok: false, error: 'The recording has ended.' };
+        return this.sendToOffscreen({
+          kind: 'video/start',
+          tabId, sessionId: session.id,
+          size,
+          startedAt: this.sessionStartEpoch,
+          streamId,
+          // Tab audio is captured by default; acquireStream falls back to
+          // video-only when the tab has no capturable audio.
+          audio: true,
+        });
+      })().finally(() => { this.videoStarting -= 1; });
+      if (ended()) {
+        // Stop can come before there was a video to stop. Leave a next recording's video alone.
+        if (this.videoOn || this.videoStarting) return;
+        await this.sendToOffscreen({ kind: 'video/stop' });
+        await this.closeUnusedOffscreen();
+        return;
+      }
       if (res && res.ok) {
         this.videoOn = true;
         this.lastError = undefined;
+        if (this.paused) await this.sendToOffscreen({ kind: 'video/pause' });
+        else await this.endVideoOfClosedTab(tabId);
       } else {
         this.videoOn = false;
-        if (!this.micOn) await this.closeOffscreen().catch(() => {});
+        await this.closeUnusedOffscreen();
         throw new Error(
           (res && res.error) || 'Could not start tab video capture.',
         );
@@ -1657,7 +2373,7 @@ class Orchestrator {
       // segment before the document may be destroyed.
       await this.sendToOffscreen({ kind: 'video/stop' });
       this.videoOn = false;
-      if (!this.micOn) await this.closeOffscreen().catch(() => {});
+      await this.closeUnusedOffscreen();
     }
     this.broadcastState();
   }
@@ -1790,6 +2506,10 @@ class Orchestrator {
   }
 
   private async closeOffscreen(): Promise<void> {
+    // Instant Replay encodes its video in this document.
+    if (this.replay) return;
+    // Live pictures were only for this document.
+    await Promise.all(this.feed.openTabs().map((tabId) => this.closeFeed(tabId)));
     if (await this.hasOffscreen()) await chrome.offscreen.closeDocument();
   }
 
@@ -1985,9 +2705,11 @@ class Orchestrator {
     blob: Blob,
     mime?: string,
   ): Promise<Asset> {
+    // Nobody could see or delete an asset without a recording.
+    if (!this.current) throw new Error('The recording has ended.');
     const asset: Asset = {
       id: newId('ast'),
-      sessionId: this.current?.id ?? '',
+      sessionId: this.current.id,
       kind,
       mime: mime || blob.type || 'application/octet-stream',
       size: blob.size,
@@ -2012,23 +2734,76 @@ class Orchestrator {
    */
   private async ensureContentScripts(tabId: number): Promise<void> {
     try {
-      await chrome.scripting.executeScript({
+      await inTime(chrome.scripting.executeScript({
         target: { tabId, allFrames: true },
         files: [
+          'content-scripts/privacy.js',
           'content-scripts/interactions.js',
           'content-scripts/annotations.js',
           'content-scripts/point-annotations.js',
           'content-scripts/file-capture.js',
         ],
-      });
+        // Otherwise Chrome waits for the page to finish loading.
+        injectImmediately: true,
+      }));
     } catch {
-      /* restricted page or no host access — capture degrades, not fatal */
+      /* Restricted page, no host access, or no page yet, which gets the scripts when it comes. Capture degrades, not fatal. */
     }
   }
 
   // --------------------------------------------------------------------------
   // Rehydration after a service-worker restart
   // --------------------------------------------------------------------------
+
+  /** Takes over the recording that was running before the worker was started again. */
+  private async findRecording(): Promise<Session | undefined> {
+    const sessions = await listSessions();
+    // A recording whose end could not be saved only looks as if it were running.
+    const { unsavedEnd, [TYPED_KEY]: typedBefore } =
+      (await chrome.storage.session.get(['unsavedEnd', TYPED_KEY])) as { unsavedEnd?: Partial<Session>; [TYPED_KEY]?: string[] };
+    const ended = sessions.find((s) => s.id === unsavedEnd?.id && s.status !== 'stopped');
+    if (ended) await updateSession(Object.assign(ended, unsavedEnd)).catch(() => {});
+    const live = sessions.find(
+      (s) => s.status === 'recording' || s.status === 'paused',
+    );
+    if (!live) return;
+
+    typed.restore(typedBefore ?? []);
+    this.current = live;
+    this.sessionStartEpoch = live.startedAt;
+    this.paused = live.status === 'paused';
+    this.micOn = false;
+    this.videoOn = false;
+    this.annotating = false;
+    this.pointing = false;
+    this.recent = [];
+    this.lastError = undefined;
+    this.lastAnnotationShot = undefined;
+    this.writer = new EventWriter();
+    this.network.reset();
+    this.network.setPaused(this.paused);
+    this.console.reset();
+    this.screenshots.reset();
+
+    const primary =
+      live.tabs.find((t) => t.role === 'primary') ?? live.tabs[0];
+    this.lastActiveSessionTab = primary?.tabId;
+
+    // The offscreen doc survives SW restarts and may still be recording.
+    const recorder = (await this.hasOffscreen())
+      ? await this.offscreenRequest({ kind: 'recorder/state' })
+      : undefined;
+    if (recorder) {
+      // A take that is paused while the recording is not has ended by itself.
+      const isOn = (state: RecorderState) =>
+        state === 'recording' || (state === 'paused' && this.paused);
+      this.micOn = isOn(recorder.mic);
+      this.micStreaming = recorder.streaming;
+      this.videoOn = isOn(recorder.video);
+      this.videoTabId = recorder.videoTabId;
+    }
+    return live;
+  }
 
   private async rehydrate(): Promise<void> {
     if (this.current || this.rehydrating) return;
@@ -2037,48 +2812,30 @@ class Orchestrator {
     // and double-attach / emit duplicate rehydrate notes.
     this.rehydrating = true;
     try {
-      const sessions = await listSessions();
-      const live = sessions.find(
-        (s) => s.status === 'recording' || s.status === 'paused',
-      );
-      if (!live) return;
-
-      this.current = live;
-      this.sessionStartEpoch = live.startedAt;
-      this.paused = live.status === 'paused';
-      this.micOn = false;
-      // The offscreen doc survives SW restarts and may still be recording; its
-      // next video/segment still lands correctly, but the UI shows video off
-      // (mirrors micOn — the user re-toggles to resume control).
-      this.videoOn = false;
-      this.annotating = false;
-    this.pointing = false;
-      this.recent = [];
-      this.lastError = undefined;
-      this.lastAnnotationShot = undefined;
-      this.writer = new EventWriter();
-      this.network.reset();
-      this.console.reset();
-      this.screenshots.reset();
-
-      const primary =
-        live.tabs.find((t) => t.role === 'primary') ?? live.tabs[0];
-      this.lastActiveSessionTab = primary?.tabId;
+      const finding = this.findRecording();
+      this.found = finding.catch(() => {});
+      const live = await finding;
+      if (!live || this.hasEnded(live)) return;
 
       // Best-effort re-attach to any surviving tab.
       for (const t of live.tabs) {
         try {
           await chrome.tabs.get(t.tabId);
           await this.dbg.attach(t.tabId);
+          // As in start().
+          if (this.hasEnded(live)) return await this.release(t.tabId);
           t.attached = true;
           t.attachedAt = Date.now();
           delete t.detachedAt;
           await this.ensureContentScripts(t.tabId);
+          if (this.hasEnded(live)) return;
           await sendToTab(t.tabId, { kind: 'content/setActive', active: true, hoverDwellMs: live.settings.hoverDwellMs });
         } catch {
           t.attached = false;
+          t.detachedAt ??= Date.now();
         }
       }
+      if (this.hasEnded(live)) return;
 
       this.multitab.start();
       this.registerNavListeners();
@@ -2091,6 +2848,7 @@ class Orchestrator {
           text: 'Recorder restarted; a brief capture gap may have occurred.',
         },
       });
+      await this.noteWhereTabsAre(live);
       await this.persistSession();
       this.broadcastState();
     } catch {
@@ -2174,19 +2932,25 @@ class Orchestrator {
   private buildState(): AppState {
     // Fall back to the just-stopped session so the panel can show its review.
     const session = this.current ?? this.lastStopped;
+    const recording =
+      !!session &&
+      (session.status === 'recording' || session.status === 'paused');
+    // A recording that could not attach from the start has the reason in lastError.
+    const detached =
+      recording &&
+      session.tabs.some((t) => t.detachedAt) &&
+      !session.tabs.some((t) => t.attached);
     return {
       session,
       recentEvents: [...this.recent],
-      recording:
-        !!session &&
-        (session.status === 'recording' || session.status === 'paused'),
+      recording,
       paused: this.paused,
       micOn: this.micOn,
       videoOn: this.videoOn,
       annotating: this.annotating,
       pointing: this.pointing,
       attachedTabIds: this.dbg.attachedTabs(),
-      error: this.lastError,
+      error: detached ? NOTHING_ATTACHED : this.lastError,
     };
   }
 

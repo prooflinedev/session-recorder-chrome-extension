@@ -113,14 +113,14 @@ export class DebuggerManager {
   async attach(tabId: number): Promise<void> {
     if (this.attached.has(tabId)) return;
 
+    // Chrome keeps the debugger when it restarts the extension's worker, and then
+    // refuses a second one. The commands below tell whether it is our own.
+    let refused: string | undefined;
     await new Promise<void>((resolve, reject) => {
       chrome.debugger.attach({ tabId }, PROTOCOL_VERSION, () => {
-        const err = chrome.runtime.lastError;
-        if (err) {
-          reject(toReadableError(err.message, tabId));
-          return;
-        }
-        resolve();
+        refused = chrome.runtime.lastError?.message;
+        if (refused && !/already attached/i.test(refused)) reject(toReadableError(refused, tabId));
+        else resolve();
       });
     });
 
@@ -136,6 +136,7 @@ export class DebuggerManager {
       // Enabling failed after a successful attach — roll back so the tab isn't
       // left half-initialized, then surface the error.
       await this.detach(tabId);
+      if (refused) throw toReadableError(refused, tabId);
       throw e instanceof Error ? e : new Error(String(e));
     }
   }

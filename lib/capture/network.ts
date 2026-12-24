@@ -21,6 +21,7 @@ import type {
 import { API_SPEC_BODY_CAP_BYTES } from '@/lib/session/settings';
 import { isApiIsh } from '@/lib/export/openapi';
 import { redactBody, redactHeaders, redactUrl } from './redaction';
+import { hideAnswer, type TypedValues } from './typed';
 
 /** Injected collaborators; see docs/internal-api.md §lib/capture/network.ts. */
 export interface NetworkDeps {
@@ -41,12 +42,14 @@ export interface NetworkDeps {
   ) => Promise<string>;
   /** ms epoch of session start, used for WebSocket frame timestamps. */
   sessionStart: () => number;
+  /** What was typed into private fields, to take it out of bodies before they are cut or stored. */
+  typed?: Pick<TypedValues, 'clean' | 'typing'>;
 }
 
 /** In-flight accumulation for a single request or WebSocket. */
 interface PartialRequest {
   requestId: string;
-  /** Tab that owns this request; needed to emit still-open sockets on flush. */
+  /** Tab that owns this request; needed to emit what is still open on flush. */
   tabId?: number;
   method?: string;
   url?: string;
@@ -64,16 +67,26 @@ interface PartialRequest {
   startMonotonic?: number;
   websocket?: boolean;
   wsFrames?: WsFrame[];
+  /** Until then a socket brings suggestions for a private field. */
+  suggestsUntil?: number;
   hasExtraInfo?: boolean;
   requestExtraReceived?: boolean;
   responseExtraReceived?: boolean;
   completed?: { tabId: number; extra: RequestCompletion };
+  /**
+   * Sent or answered while the recording was paused, so it is not part of it. Also when nobody
+   * knows what was asked: then it was sent before the recording began, or perhaps during a pause.
+   */
+  leftOut?: boolean;
+  /** Part of the reply may have come while the recording was paused, so its text is not kept. */
+  bodyLeftOut?: boolean;
 }
 
 interface RequestCompletion {
   responseBody?: NetBody;
   failed?: boolean;
   failureReason?: string;
+  unfinished?: boolean;
 }
 
 interface HttpChain {
@@ -97,16 +110,21 @@ function applyResponse(p: PartialRequest, response: Record<string, unknown>): vo
 
 /** WebSocket frame text cap (bytes ~ chars). */
 const WS_FRAME_TEXT_CAP = 2 * 1024;
-/** Max WebSocket frames retained per socket. */
+/** Max WebSocket frames retained per socket: the first 100. */
 const WS_FRAME_CAP = 100;
+/** How long suggestions can take that a page asks for over a socket. */
+const WS_SUGGESTS_MS = 3000;
 
 export class NetworkCapturer {
   private readonly pending = new Map<string, PartialRequest>();
   private readonly httpChains = new Map<string, HttpChain>();
   /** Last in-flight emit per requestId, so redirect hops sharing one id emit in order. */
   private readonly emitQueue = new Map<string, Promise<void>>();
+  /** Requests that are over, while their answer is fetched and stored. */
+  private readonly finishing = new Set<Promise<void>>();
   /** Bumped on reset so deferred emits from a previous recording are dropped. */
   private generation = 0;
+  private paused = false;
 
   constructor(private readonly deps: NetworkDeps) {}
 
@@ -126,10 +144,13 @@ export class NetworkCapturer {
         case 'Network.responseReceivedExtraInfo':
           this.onResponseExtraInfo(params);
           break;
-        case 'Network.loadingFinished':
+        case 'Network.loadingFinished': {
           // Async: fetch the body NOW before CDP evicts it.
-          void this.onLoadingFinished(tabId, params);
+          const finished = this.onLoadingFinished(tabId, params);
+          this.finishing.add(finished);
+          void finished.then(() => this.finishing.delete(finished));
           break;
+        }
         case 'Network.loadingFailed':
           this.onLoadingFailed(tabId, params);
           break;
@@ -159,22 +180,48 @@ export class NetworkCapturer {
     this.httpChains.clear();
     this.emitQueue.clear();
     this.generation++;
+    this.paused = false;
+  }
+
+  /** While paused nothing is kept: no socket message, and no request sent or answered then. */
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    for (const p of this.pending.values()) {
+      if (p.status !== undefined) p.bodyLeftOut = true;
+    }
   }
 
   /**
-   * Emit every still-pending WebSocket record with its accumulated frames, then
-   * drop it from `pending`. Called by the background on session stop: a socket
-   * that never fired `webSocketClosed` would otherwise be lost entirely (with
-   * all of its frames). In-flight normal requests are left untouched — only
-   * WebSockets are flushed here. A record flushed this way is removed from
-   * `pending`, so a later `webSocketClosed` will not double-emit it.
+   * Emit every still-pending record, then drop it from `pending`. Called by the
+   * background on session stop: a socket that never fired `webSocketClosed` would
+   * otherwise be lost entirely (with all of its frames), and so would a request
+   * that never got an answer, which can be the very bug. A record flushed this
+   * way is removed from `pending`, so a later event will not double-emit it.
+   * What happens after this call is left out, as during a pause.
    */
-  flushOpen(): void {
+  async flushOpen(): Promise<void> {
+    this.paused = true;
     for (const [requestId, p] of Array.from(this.pending.entries())) {
-      if (p.websocket !== true) continue;
       this.pending.delete(requestId);
-      this.emitRequest(p.tabId ?? -1, p, {});
+      if (p.websocket) {
+        if (!p.leftOut) this.emitRequest(p.tabId ?? -1, p, {});
+        continue;
+      }
+      if (!p.url) p.leftOut = true;
+      p.completed = { tabId: p.tabId ?? -1, extra: { unfinished: true } };
     }
+    for (const [requestId, chain] of this.httpChains) {
+      // Do not wait for ExtraInfo that has not come by now.
+      for (const p of chain.hops) if (p.hasExtraInfo) p.hasExtraInfo = undefined;
+      this.drainHttp(requestId);
+    }
+    await Promise.all(this.emitQueue.values());
+  }
+
+  /** Waits until every request that is over is stored. A large answer is written before its request. */
+  async allFinished(): Promise<void> {
+    await Promise.all(this.finishing);
+    await Promise.all(this.emitQueue.values());
   }
 
   // --------------------------------------------------------------------------
@@ -197,9 +244,12 @@ export class NetworkCapturer {
       this.pending.delete(requestId);
       prev.hasExtraInfo = params.redirectHasExtraInfo === true;
       prev.completed = { tabId, extra: {} };
+      if (this.paused) prev.leftOut = true;
     }
 
     const p = this.ensureHttp(requestId);
+    p.tabId = tabId;
+    if (this.paused || prev?.leftOut) p.leftOut = true;
 
     const request = asRecord(params.request);
     if (request) {
@@ -268,6 +318,8 @@ export class NetworkCapturer {
       const p = this.pending.get(requestId);
       if (!p) return;
       this.pending.delete(requestId);
+      if (this.paused || !p.url) p.leftOut = true;
+      if (p.leftOut) return this.completeHttp(tabId, p, {});
 
       if (
         p.timing &&
@@ -279,8 +331,12 @@ export class NetworkCapturer {
           Math.round((params.timestamp - p.startMonotonic) * 1000),
         );
       }
-
       const settings = this.deps.getSettings();
+      // The answer to a data: address is what is in the address, and of that only the kind is kept.
+      if (p.bodyLeftOut || (settings.redactionEnabled && /^data:/i.test(p.url ?? ''))) {
+        return this.completeHttp(tabId, p, { responseBody: { present: false } });
+      }
+
       let responseBody: NetBody;
       try {
         const res = await this.deps.send(tabId, 'Network.getResponseBody', {
@@ -294,8 +350,7 @@ export class NetworkCapturer {
         responseBody = await this.buildResponseBody(
           rawText,
           base64,
-          p.respHeaders,
-          p.mime,
+          p,
           settings,
           this.wantsFullApiBody(p, settings),
         );
@@ -319,6 +374,7 @@ export class NetworkCapturer {
     const p = this.pending.get(requestId);
     if (!p) return;
     this.pending.delete(requestId);
+    if (this.paused || !p.url) p.leftOut = true;
     const failureReason = asString(params.errorText);
     this.completeHttp(tabId, p, { failed: true, failureReason });
   }
@@ -382,7 +438,7 @@ export class NetworkCapturer {
         (p.hasExtraInfo && (!p.requestExtraReceived || !p.responseExtraReceived))
       ) break;
       chain.hops.shift();
-      this.emitRequest(p.completed.tabId, p, p.completed.extra);
+      if (!p.leftOut) this.emitRequest(p.completed.tabId, p, p.completed.extra);
     }
     if (
       !chain.hops.length &&
@@ -407,6 +463,7 @@ export class NetworkCapturer {
     const p = this.ensure(requestId);
     p.tabId = tabId;
     p.websocket = true;
+    p.leftOut = this.paused;
     p.method = 'GET';
     p.resourceType = 'WebSocket';
     const url = asString(params.url);
@@ -424,10 +481,12 @@ export class NetworkCapturer {
     params: Record<string, unknown>,
   ): void {
     const requestId = asString(params.requestId);
-    if (!requestId) return;
+    if (!requestId || this.paused) return;
     const p = this.ensure(requestId);
     p.tabId = tabId;
     p.websocket = true;
+    // A socket opened during a pause belongs to the recording from here on.
+    p.leftOut = false;
     const frames = (p.wsFrames ??= []);
     if (frames.length >= WS_FRAME_CAP) return;
 
@@ -436,11 +495,15 @@ export class NetworkCapturer {
       response && typeof response.opcode === 'number' ? response.opcode : 0;
     const payload = (response && asString(response.payloadData)) ?? '';
     const settings = this.deps.getSettings();
-    // Text frames only (opcode 1); binary frames are base64 and have no keys.
-    let text =
-      settings.redactionEnabled && opcode === 1
-        ? redactBody(payload, undefined, settings.customRedaction).text
-        : payload;
+    // Anything but a text frame (opcode 1) comes in base64.
+    const plain = opcode === 1 ? payload : decodeText(payload);
+    let text = plain !== undefined ? this.redact(plain, undefined, settings)
+      : settings.redactionEnabled ? binaryNote(base64DecodedSize(payload)) : payload;
+    if (plain !== undefined && settings.redactionEnabled) {
+      const now = Date.now();
+      if (dir === 'sent' && this.deps.typed?.typing(plain, now)) p.suggestsUntil = now + WS_SUGGESTS_MS;
+      if (dir === 'recv' && now < (p.suggestsUntil ?? 0)) text = hideAnswer(text);
+    }
     let truncated = false;
     if (text.length > WS_FRAME_TEXT_CAP) {
       text = text.slice(0, WS_FRAME_TEXT_CAP);
@@ -462,7 +525,7 @@ export class NetworkCapturer {
     if (!p) return;
     this.pending.delete(requestId);
     p.websocket = true;
-    this.emitRequest(tabId, p, {});
+    if (!p.leftOut) this.emitRequest(tabId, p, {});
   }
 
   // --------------------------------------------------------------------------
@@ -494,26 +557,40 @@ export class NetworkCapturer {
       : settings.assetBodyCapBytes;
   }
 
+  /** A text without private values. `from`: when it was sent or asked for. */
+  private redact(text: string, mime: string | undefined, settings: CaptureSettings, from = Date.now()): string {
+    if (!settings.redactionEnabled) return text;
+    const clean = redactBody(text, mime, settings.customRedaction).text;
+    return this.deps.typed?.clean(clean, from, Date.now()) ?? clean;
+  }
+
   private async buildResponseBody(
     rawText: string,
     base64: boolean,
-    headers: Record<string, string>,
-    mime: string | undefined,
+    { respHeaders: headers, mime, url, requestBodyText, timing }: PartialRequest,
     settings: CaptureSettings,
     apiSpec: boolean,
   ): Promise<NetBody> {
-    // Binary / compressed textual bodies (gzip analytics beacons, protobuf, …)
-    // would otherwise be inlined as pages of mojibake. Replace them with a short
-    // human marker BEFORE redaction/truncation. base64 bodies are already binary
-    // and handled by the base64 path below.
+    if (base64 && !MEDIA_TYPES.test(mime ?? '')) {
+      // Chrome gives a text in base64 too when it does not know its type.
+      const plain = decodeText(rawText);
+      if (plain !== undefined) [rawText, base64] = [plain, false];
+      // Nobody can tell what is in the others.
+      else if (settings.redactionEnabled) return binaryBodyMarker(base64DecodedSize(rawText), mime, undefined);
+    }
+    // Binary textual bodies (protobuf, …) would otherwise be inlined as pages of
+    // mojibake. Replace them with a short human marker BEFORE redaction/truncation.
+    // base64 bodies are already binary and handled by the base64 path below.
+    // A content-encoding header says nothing here: Chrome has unpacked the reply.
     if (!base64 && isProbablyBinary(rawText, headers)) {
-      return binaryBodyMarker(rawText, mime, getHeader(headers, 'content-encoding'));
+      return binaryBodyMarker(byteLength(rawText), mime, getHeader(headers, 'content-encoding'));
     }
 
-    let text = rawText;
     // Redaction only applies to textual bodies (base64 payloads are binary).
-    if (!base64 && settings.redactionEnabled) {
-      text = redactBody(text, mime, settings.customRedaction).text;
+    let text = base64 ? rawText : this.redact(rawText, mime, settings, timing?.startedAt);
+    // Suggestions for a private field are as private as the field.
+    if (!base64 && settings.redactionEnabled && this.deps.typed?.typing(`${url}\n${requestBodyText ?? ''}`, timing?.startedAt ?? Date.now())) {
+      text = hideAnswer(text);
     }
 
     const trunc = base64
@@ -549,18 +626,16 @@ export class NetworkCapturer {
     headers: Record<string, string>,
     mime: string | undefined,
     settings: CaptureSettings,
+    from: number | undefined,
   ): { body: NetBody; overflowText?: string } {
-    // Same binary guard as responses (e.g. gzip-compressed request beacons).
-    if (isProbablyBinary(rawText, headers)) {
-      return {
-        body: binaryBodyMarker(rawText, mime, getHeader(headers, 'content-encoding')),
-      };
+    // Same binary guard as responses, also for what the page compressed itself
+    // (e.g. gzip-compressed request beacons).
+    const enc = getHeader(headers, 'content-encoding');
+    if ((enc && BINARY_CONTENT_ENCODINGS.test(enc)) || isProbablyBinary(rawText, headers)) {
+      return { body: binaryBodyMarker(byteLength(rawText), mime, enc) };
     }
 
-    let text = rawText;
-    if (settings.redactionEnabled) {
-      text = redactBody(text, mime, settings.customRedaction).text;
-    }
+    const text = this.redact(rawText, mime, settings, from);
     const trunc = truncateTextToBytes(text, settings.inlineBodyCapBytes);
     const body: NetBody = { present: true, text: trunc.text };
     if (mime) body.mime = mime;
@@ -614,6 +689,7 @@ export class NetworkCapturer {
         p.reqHeaders,
         reqContentType,
         settings,
+        p.timing?.startedAt,
       );
       payload.requestBody = body;
       if (
@@ -634,6 +710,7 @@ export class NetworkCapturer {
       payload.failed = true;
       if (extra.failureReason) payload.failureReason = extra.failureReason;
     }
+    if (extra.unfinished) payload.unfinished = true;
     if (p.fromCache) payload.fromCache = true;
     if (p.mime) payload.mime = p.mime;
     if (p.websocket) {
@@ -678,7 +755,9 @@ export class NetworkCapturer {
 
   private finishEmit(tabId: number, payload: NetRequestPayload): void {
     try {
-      this.deps.emit({ type: 'net-request', tabId, payload });
+      // An unfinished request has no end, so it stands where it was sent.
+      const at = payload.unfinished ? payload.timing?.startedAt : undefined;
+      this.deps.emit({ type: 'net-request', tabId, at, payload });
     } catch {
       /* funnel errors must not propagate back into the CDP listener */
     }
@@ -735,14 +814,29 @@ function getHeader(
 
 /** Content-encodings that mean the body bytes are compressed (binary). */
 const BINARY_CONTENT_ENCODINGS = /\b(?:gzip|br|deflate|zstd)\b/i;
-/** Content-types that are inherently binary/streaming, not readable text. */
-const BINARY_CONTENT_TYPES = /octet-stream|protobuf|grpc|event-stream/i;
+/** Content-types that are inherently binary, not readable text. */
+const BINARY_CONTENT_TYPES = /octet-stream|protobuf|grpc/i;
+
+/** Content-types that are kept as they are: pictures, sound and fonts, which a page shows or uses. */
+const MEDIA_TYPES = /^(?:image|audio|video|font)\/|\bfont\b|\/(?:pdf|wasm)$/i;
+
+const byteLength = (text: string) => new TextEncoder().encode(text).length;
+
+/** The text in a base64 string, unless it is something else. */
+function decodeText(base64: string): string | undefined {
+  try {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return isProbablyBinary(text, {}) ? undefined : text;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Heuristic: is this textual body actually binary/compressed and thus useless
- * (and huge) to inline? True when a content-encoding marks it compressed, the
- * content-type is a known binary/stream type, or the text has a high ratio of
- * characters that never occur in genuine text.
+ * (and huge) to inline? True when the content-type is a known binary type, or
+ * the text has a high ratio of characters that never occur in genuine text.
  *
  * "Never occurs in text": C0 control chars (minus tab/LF/CR), DEL, the C1
  * control block (U+0080–U+009F), and U+FFFD. The C1 block is the key signal for
@@ -757,8 +851,6 @@ function isProbablyBinary(
   text: string,
   headers: Record<string, string>,
 ): boolean {
-  const enc = getHeader(headers, 'content-encoding');
-  if (enc && BINARY_CONTENT_ENCODINGS.test(enc)) return true;
   const ct = getHeader(headers, 'content-type');
   if (ct && BINARY_CONTENT_TYPES.test(ct)) return true;
 
@@ -779,19 +871,20 @@ function isProbablyBinary(
   return nonPrintable / text.length > 0.15;
 }
 
+const binaryNote = (bytes: number, enc?: string) => `«binary body — ${bytes} bytes${enc ? ', ' + enc : ''}, not shown»`;
+
 /** Short human marker standing in for an un-shown binary body. */
 function binaryBodyMarker(
-  text: string,
+  bytes: number,
   mime: string | undefined,
   enc: string | undefined,
 ): NetBody {
-  const bytes = new TextEncoder().encode(text).length;
   const body: NetBody = {
     present: true,
     originalSize: bytes,
     truncated: false,
     base64: false,
-    text: `«binary body — ${bytes} bytes${enc ? ', ' + enc : ''}, not shown»`,
+    text: binaryNote(bytes, enc),
   };
   if (mime) body.mime = mime;
   return body;

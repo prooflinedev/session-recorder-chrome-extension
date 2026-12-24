@@ -10,8 +10,13 @@
 
 import { defineContentScript } from 'wxt/utils/define-content-script';
 
-import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descriptor';
+import { REDACTED } from '@/lib/capture/redaction';
+import { bestSelector, buildDescriptor, hasPrivateText, isInsidePrivate } from '@/lib/dom/descriptor';
+import { isSensitiveInput } from '@/lib/dom/private-fields';
+import { shadowOf } from '@/lib/dom/shadow';
+import { deepActiveElement, trackFocus } from '@/lib/dom/suggestions';
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
+import { watchTyping } from '@/lib/dom/typed-fields';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import type {
   EventPayloadMap,
@@ -19,9 +24,6 @@ import type {
   Point,
   RawEvent,
 } from '@/lib/session/types';
-
-/** Redaction marker for sensitive input values (mirrors REDACTED in lib/capture/redaction). */
-const REDACTED = '«redacted»';
 
 /** Per-element input debounce window. */
 const INPUT_DEBOUNCE_MS = 800;
@@ -54,6 +56,7 @@ export default defineContentScript({
     const w = window as unknown as { __srInteractions?: boolean };
     if (w.__srInteractions) return;
     w.__srInteractions = true;
+    trackFocus(document);
 
     let active = false;
     // Annotation owns input while the markup editor (`annotating`) or the
@@ -64,7 +67,7 @@ export default defineContentScript({
     const suspended = (): boolean => annotating || pointing;
 
     // Pending per-element input debounce timers.
-    const inputTimers = new Map<Element, ReturnType<typeof setTimeout>>();
+    const pendingInputs = new Map<Element, { timer: ReturnType<typeof setTimeout>; sensitive: boolean }>();
     // Fields whose value a flush already posted, with no input event since.
     let flushedInputs = new WeakSet<Element>();
     // Active scroll runs keyed by their scroll target (document or element).
@@ -72,9 +75,9 @@ export default defineContentScript({
 
     // -- posting -------------------------------------------------------------
 
-    async function safeSend(event: RawEvent): Promise<void> {
+    async function safeSend(message: Parameters<typeof sendMessage>[0]): Promise<void> {
       try {
-        await sendMessage({ kind: 'capture/event', event });
+        await sendMessage(message);
       } catch {
         /* background asleep / context gone — drop it */
       }
@@ -83,7 +86,7 @@ export default defineContentScript({
     function post<T extends EventType>(type: T, payload: EventPayloadMap[T]): void {
       if (suspended()) return;
       const event: RawEvent<T> = { type, at: Date.now(), payload };
-      void safeSend(event);
+      void safeSend({ kind: 'capture/event', event });
     }
 
     // -- helpers -------------------------------------------------------------
@@ -128,14 +131,14 @@ export default defineContentScript({
       return undefined;
     }
 
-    function scrollInfoOf(target: EventTarget): { container: string; pos: Point } {
+    function scrollInfoOf(target: EventTarget, container?: string): { container: string; pos: Point } {
       if (
         target instanceof Element &&
         target !== document.documentElement &&
         target !== document.body
       ) {
         return {
-          container: bestSelector(target),
+          container: container ?? (isInsidePrivate(target) ? REDACTED : bestSelector(target)),
           pos: { x: target.scrollLeft, y: target.scrollTop },
         };
       }
@@ -143,10 +146,15 @@ export default defineContentScript({
     }
 
     function postInput(el: Element): void {
-      inputTimers.delete(el);
-      const sensitive = isSensitiveInput(el);
+      // A page may remove or relabel the field during the debounce.
+      const wasSensitive = pendingInputs.get(el)?.sensitive;
+      pendingInputs.delete(el);
+      const stillSensitive = isSensitiveInput(el) || hasPrivateText(el);
+      const sensitive = stillSensitive || !!wasSensitive;
       post('input', {
-        descriptor: buildDescriptor(el),
+        descriptor: wasSensitive && !stillSensitive
+          ? { tag: el.tagName.toLowerCase(), text: REDACTED }
+          : buildDescriptor(el),
         value: sensitive ? REDACTED : readValue(el),
         redacted: sensitive,
         inputType: inputTypeOf(el),
@@ -157,11 +165,22 @@ export default defineContentScript({
     // clear it in their own handler, which runs after these capture-phase
     // listeners but before the debounce would fire. Record the value now.
     function flushPendingInputs(): void {
-      for (const [el, timer] of inputTimers) {
+      for (const [el, { timer }] of pendingInputs) {
         clearTimeout(timer);
         postInput(el);
         flushedInputs.add(el);
       }
+    }
+
+    /** Option (or Ctrl+Alt) with a key can type a character: that is text, not a shortcut. */
+    function typesCharacter(e: KeyboardEvent): boolean {
+      if (!e.altKey || e.metaKey || (e.key.length !== 1 && e.key !== 'Dead')) return false;
+      const field = deepActiveElement(document);
+      if (!field) return false;
+      // A component this browser does not let us look into can hold a private box.
+      if (field.localName.includes('-') && shadowOf(field) === undefined) return true;
+      if (!field.matches('input,textarea,[contenteditable]')) return false;
+      return !e.ctrlKey || isSensitiveInput(field) || hasPrivateText(field);
     }
 
     // -- capture handlers ----------------------------------------------------
@@ -194,10 +213,11 @@ export default defineContentScript({
         return;
       }
       flushedInputs.delete(el);
-      const existing = inputTimers.get(el);
-      if (existing) clearTimeout(existing);
+      const existing = pendingInputs.get(el);
+      if (existing) clearTimeout(existing.timer);
+      const sensitive = existing?.sensitive || isSensitiveInput(el) || hasPrivateText(el);
       const timer = setTimeout(() => postInput(el), INPUT_DEBOUNCE_MS);
-      inputTimers.set(el, timer);
+      pendingInputs.set(el, { timer, sensitive });
     };
 
     function postScroll(run: ScrollRun): void {
@@ -207,8 +227,8 @@ export default defineContentScript({
     const onScroll = (e: Event): void => {
       if (suspended()) return;
       const target: EventTarget = e.target ?? document;
-      const { container, pos } = scrollInfoOf(target);
       let run = scrollRuns.get(target);
+      const { container, pos } = scrollInfoOf(target, run?.container);
       if (!run) {
         run = { from: pos, to: pos, container, timer: undefined };
         scrollRuns.set(target, run);
@@ -228,6 +248,7 @@ export default defineContentScript({
       if (isAnnotationOverlay(e.target)) return; // typing an annotation label
       const chord = e.ctrlKey || e.metaKey || e.altKey;
       if (!chord && !NAMED_KEYS.has(e.key)) return;
+      if (typesCharacter(e)) return; // the input event covers it
       flushPendingInputs();
       const focused = document.activeElement;
       post('key', {
@@ -317,12 +338,19 @@ export default defineContentScript({
         }
         // Caret moves inside the same selection re-fire selectionchange.
         if (text === lastSelectionText) return;
-        const el = selectionElement(sel as Selection);
+        const range = sel?.rangeCount ? sel.getRangeAt(0) : undefined;
+        let el = selectionElement(sel as Selection);
+        if (range?.collapsed) {
+          // Text selected inside a box: Chrome gives the typed text, but an
+          // empty range beside the box. Without a known box, record nothing.
+          const field = deepActiveElement(document);
+          if (!field?.matches('input,textarea') || isSensitiveInput(field) || hasPrivateText(field)) return;
+          el = field;
+        } else if (el && hasPrivateText(el, range)) {
+          // A selection can span both public and private parts of a container.
+          return;
+        }
         if (!el || isAnnotationOverlay(el)) return;
-        // Never capture selections in sensitive fields or opted-out regions.
-        const field = el.closest('input, textarea');
-        if (field && isSensitiveInput(field)) return;
-        if (el.closest('[data-sr-redact]')) return;
         lastSelectionText = text;
         const capped = text.slice(0, SELECTION_TEXT_CAP);
         post('text-select', {
@@ -335,6 +363,17 @@ export default defineContentScript({
     };
 
     // -- attach / detach -----------------------------------------------------
+
+    let stopWatchingTyping: (() => void) | undefined;
+    /** What is typed into private fields is taken out of the recording, also when it was typed during a pause. */
+    function watchTypedText(on: boolean): void {
+      if (on === !!stopWatchingTyping) return;
+      stopWatchingTyping?.();
+      stopWatchingTyping = on
+        ? watchTyping(document, (values) => void safeSend({ kind: 'capture/typed', values, at: Date.now() }))
+        : undefined;
+    }
+
 
     function attach(): void {
       document.addEventListener('click', onClick, true);
@@ -362,8 +401,8 @@ export default defineContentScript({
       if (selectionTimer) clearTimeout(selectionTimer);
       selectionTimer = null;
       lastSelectionText = null;
-      for (const t of inputTimers.values()) clearTimeout(t);
-      inputTimers.clear();
+      for (const { timer } of pendingInputs.values()) clearTimeout(timer);
+      pendingInputs.clear();
       flushedInputs = new WeakSet();
       for (const run of scrollRuns.values()) {
         if (run.timer) clearTimeout(run.timer);
@@ -417,6 +456,8 @@ export default defineContentScript({
         setSuspended(annotating, msg.on);
       } else if (msg.kind === 'content/setActive') {
         if (!msg.active) setSuspended(annotating, false);
+        if (msg.resumed) setActive(false);
+        watchTypedText(msg.active);
         setActive(msg.active, msg.hoverDwellMs);
       } else if (msg.kind === 'content/annotate') {
         setSuspended(msg.on, pointing);
@@ -426,7 +467,8 @@ export default defineContentScript({
     void (async () => {
       try {
         const reply = await sendMessage({ kind: 'content/hello' });
-        setActive(reply.active);
+        watchTypedText(reply.active || reply.recorded);
+        setActive(reply.active, reply.hoverDwellMs);
         setSuspended(reply.annotating, reply.pointing);
       } catch {
         /* background not ready — stays dormant until a setActive arrives */
