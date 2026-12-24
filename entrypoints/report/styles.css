@@ -399,6 +399,13 @@ body {
   cursor: zoom-in;
 }
 
+.r-caption-link {
+  margin-left: auto;
+  color: var(--ink);
+  font-size: 12px;
+  text-underline-offset: 3px;
+}
+
 .r-shot video {
   display: block;
   width: 100%;

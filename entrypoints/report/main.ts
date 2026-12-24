@@ -20,6 +20,7 @@ import {
 import { isDictatedSpeech } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
+import { captionsFor, narrationTranscript } from '@/lib/export/captions';
 import { zipFiles } from '@/lib/export/zip';
 import { sessionFolderName } from '@/lib/util/naming';
 import { broadcast, onBroadcast } from '@/lib/messaging';
@@ -159,6 +160,7 @@ function render(): void {
   };
   // Dictated speech already appears as the annotation it produced.
   const trimmed = trimForLevel(events, level, ctx).filter((e) => !isDictatedSpeech(e));
+  const captions = captionsFor(narrationTranscript(trimmed));
 
   const root = el('div');
 
@@ -213,6 +215,11 @@ function render(): void {
       }
       tl.appendChild(run.length >= 2 ? voiceGroup(run) : eventNode(e, mediaUrls));
       i = j;
+    } else if (e.type === 'video-segment') {
+      const { assetId, tStart, tEnd } = e.payload;
+      const url = mediaUrls.get(assetId ?? '');
+      tl.appendChild(videoBlock(e.t, url, tStart, tEnd, url ? captions(e.payload) : undefined));
+      i += 1;
     } else {
       tl.appendChild(eventNode(e, mediaUrls));
       i += 1;
@@ -220,6 +227,10 @@ function render(): void {
   }
   root.appendChild(tl);
 
+  // Track URLs belong to this render. Changing levels replaces the players.
+  reportEl.querySelectorAll<HTMLTrackElement>('video track').forEach((track) => {
+    URL.revokeObjectURL(track.src);
+  });
   reportEl.replaceChildren(root);
 }
 
@@ -300,13 +311,6 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
       return shotBlock(e.t, mediaUrls.get(e.payload.assetId ?? ''), e.payload.contextText);
     case 'annotation':
       return annotationBlock(e.t, mediaUrls.get(e.payload.screenshotAssetId ?? ''), e.payload.shapes);
-    case 'video-segment':
-      return videoBlock(
-        e.t,
-        mediaUrls.get(e.payload.assetId ?? ''),
-        e.payload.tStart,
-        e.payload.tEnd,
-      );
     case 'voice-segment': {
       const p = e.payload;
       const b = el('div', 'r-signal r-voice');
@@ -460,6 +464,7 @@ function videoBlock(
   url: string | undefined,
   tStart: number,
   tEnd: number,
+  vtt: string | undefined,
 ): HTMLElement {
   const b = el('div', 'r-shot');
   const head = el('div', 'r-shot__head');
@@ -474,6 +479,20 @@ function videoBlock(
     video.controls = true;
     video.preload = 'metadata';
     video.src = url;
+    if (vtt) {
+      const track = el('track');
+      track.kind = 'captions';
+      track.label = 'Narration';
+      track.default = true;
+      track.src = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+      video.appendChild(track);
+
+      const link = el('a', 'r-caption-link', 'Download captions (.vtt)');
+      link.href = track.src;
+      link.download = `captions-${tStart}.vtt`;
+      link.setAttribute('aria-label', `Download captions for video at ${formatClock(tStart)}`);
+      head.appendChild(link);
+    }
     b.appendChild(video);
   }
   return b;
@@ -536,7 +555,7 @@ downloadBtn.addEventListener('click', async () => {
       getAssets(sessionId),
     ]);
     if (!session) return;
-    const files = await buildBundle({ session, events, assets, level });
+    const files = await buildBundle({ session, events, assets, level }, { videoCaptions: true });
     const folder = sessionFolderName(session);
     const bytes = await zipFiles(files, folder);
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
