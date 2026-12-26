@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { appendToFeed, emptyFeed } from '@/lib/session/live-feed';
+import { appendToFeed, emptyFeed, type LiveFeed } from '@/lib/session/live-feed';
 import type { SessionEvent } from '@/lib/session/types';
 import { useSidepanel } from '../store';
 import { Timeline } from './Timeline';
@@ -62,5 +62,19 @@ describe('Timeline problem filter', () => {
     act(() => tab('Problems').click());
     expect(tab('Problems').textContent).toBe('Problems1');
     expect(host.querySelector('[role="tabpanel"]')?.textContent).toContain('TypeError: boom');
+  });
+});
+
+describe('Timeline lane with dropped events', () => {
+  it('explains dropped events instead of claiming the lane is empty', () => {
+    // Defensive: a lane whose exact count is above zero but whose events are no longer kept.
+    const feed: LiveFeed = { recent: [crash], highlights: [crash], tally: { problem: 1, note: 3 } };
+    useSidepanel.setState({ attachedTabIds: [7], feed });
+    act(() => root.render(<Timeline />));
+    act(() => tab('Notes').click());
+
+    expect(tab('Notes').textContent).toBe('Notes3');
+    expect(host.textContent).not.toContain('No notes yet');
+    expect(host.textContent).toMatch(/3 older notes? .*recording/i);
   });
 });

@@ -143,7 +143,14 @@ export function Timeline(): React.JSX.Element {
         role="tabpanel"
         aria-labelledby={tabId(filter)}
       >
-        {events.length === 0 ? (
+        {events.length === 0 && dropped > 0 ? (
+          // The count is exact but none of its events are kept: say so rather
+          // than "No notes yet" next to a non-zero tab.
+          <p className="tl__dropped">
+            {dropped} older {filter === 'note' ? (dropped === 1 ? 'note' : 'notes') : dropped === 1 ? 'problem' : 'problems'}{' '}
+            not shown here. They stay in the recording.
+          </p>
+        ) : events.length === 0 ? (
           <EmptyFeed filter={filter} monitored={monitored} />
         ) : (
           <>

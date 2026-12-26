@@ -95,6 +95,39 @@ describe('appendToFeed', () => {
     expect(feed.tally.problem).toBe(FEED_HIGHLIGHT_LIMIT + 5);
   });
 
+  it('keeps a note when a burst of problems fills the problem lane', () => {
+    const note = ev('note', { text: 'checkout button is grey' });
+    const errors = Array.from({ length: FEED_HIGHLIGHT_LIMIT + 20 }, (_, i) =>
+      ev('console', { level: 'error', text: `e${i}` }),
+    );
+    const feed = feedOf([note, ...errors]);
+
+    expect(feedEvents(feed, 'note')).toEqual([note]);
+    expect(feedEvents(feed, 'problem')).toHaveLength(FEED_HIGHLIGHT_LIMIT);
+    expect(feedEvents(feed, 'problem')[0]!.id).toBe(errors[20]!.id);
+    expect(feed.tally).toEqual({ problem: FEED_HIGHLIGHT_LIMIT + 20, note: 1 });
+  });
+
+  it('keeps problems when the tester adds many notes', () => {
+    const crash = ev('error', { message: 'TypeError', origin: 'exception' });
+    const notes = Array.from({ length: FEED_HIGHLIGHT_LIMIT + 1 }, (_, i) => ev('note', { text: `n${i}` }));
+    const feed = feedOf([crash, ...notes]);
+
+    expect(feedEvents(feed, 'problem')).toEqual([crash]);
+    expect(feedEvents(feed, 'note')).toHaveLength(FEED_HIGHLIGHT_LIMIT);
+  });
+
+  it('caps a lane when a replacement moves an event into a full lane', () => {
+    const v = voice('v-move', { dictation: true }); // not a highlight yet
+    const notes = Array.from({ length: FEED_HIGHLIGHT_LIMIT }, (_, i) => ev('note', { text: `n${i}` }));
+    let feed = feedOf([...notes]);
+    feed = appendToFeed(feed, v);
+    feed = appendToFeed(feed, { ...v, t: seq * 100 + 1, payload: { tStart: 0, tEnd: 1000 } } as SessionEvent);
+
+    expect(feedEvents(feed, 'note')).toHaveLength(FEED_HIGHLIGHT_LIMIT);
+    expect(feedEvents(feed, 'note').at(-1)!.id).toBe('v-move');
+  });
+
   it('replaces an event in place without counting it twice', () => {
     const pending = voice('v1');
     const transcribed = voice('v1', { transcript: 'checkout total is wrong' });

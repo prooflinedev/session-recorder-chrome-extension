@@ -7,7 +7,8 @@
  * - `recent`: the newest events of every type, for the "All" view.
  * - `highlights`: problems in the app under test and the tester's own notes,
  *   kept much longer so neither is lost under routine network and pointer
- *   activity.
+ *   activity. Each lane has its own cap, so a burst of errors cannot push the
+ *   tester's notes out (or many notes the problems).
  *
  * `tally` counts every highlight seen this session, including ones the buffer
  * has since dropped, so the counts in the filter stay exact.
@@ -26,6 +27,7 @@ export type FeedLane = 'problem' | 'note';
 export type FeedFilter = 'all' | FeedLane;
 
 export const FEED_RECENT_LIMIT = 30;
+/** Highlights kept per lane. */
 export const FEED_HIGHLIGHT_LIMIT = 100;
 
 export interface LiveFeed {
@@ -139,11 +141,11 @@ function updateHighlights(
   const lane = laneOf(event);
   const index = feed.highlights.findIndex((e) => e.id === event.id);
   if (index < 0) {
-    if (!lane || evicted(feed.highlights, event, FEED_HIGHLIGHT_LIMIT)) {
+    if (!lane || evicted(feedEvents(feed, lane), event, FEED_HIGHLIGHT_LIMIT)) {
       return { highlights: feed.highlights, tally: feed.tally };
     }
     return {
-      highlights: [...feed.highlights, event].slice(-FEED_HIGHLIGHT_LIMIT),
+      highlights: capLane([...feed.highlights, event], lane),
       tally: { ...feed.tally, [lane]: feed.tally[lane] + 1 },
     };
   }
@@ -156,7 +158,15 @@ function updateHighlights(
   const highlights = feed.highlights.slice();
   if (lane) highlights[index] = event;
   else highlights.splice(index, 1);
-  return { highlights, tally };
+  return { highlights: lane ? capLane(highlights, lane) : highlights, tally };
+}
+
+/** Drop the oldest events of `lane` beyond its cap; other lanes are untouched. */
+function capLane(highlights: SessionEvent[], lane: FeedLane): SessionEvent[] {
+  const inLane = highlights.filter((e) => laneOf(e) === lane);
+  if (inLane.length <= FEED_HIGHLIGHT_LIMIT) return highlights;
+  const dropped = new Set(inLane.slice(0, inLane.length - FEED_HIGHLIGHT_LIMIT).map((e) => e.id));
+  return highlights.filter((e) => !dropped.has(e.id));
 }
 
 function upsertCapped(
