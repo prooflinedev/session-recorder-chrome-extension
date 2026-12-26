@@ -233,6 +233,12 @@ test('records whether a checkbox was ticked or cleared, under its label', async 
   await page.getByText('Remember me', { exact: true }).click();
   await expect(page.locator('#f-remember')).not.toBeChecked();
   await page.waitForTimeout(1000);
+  // A quick double click: the second click flips `checked` back before the
+  // recorder flushes the first change, which must still read as ticked.
+  await page.click('#f-remember');
+  await page.click('#f-remember');
+  await expect(page.locator('#f-remember')).not.toBeChecked();
+  await page.waitForTimeout(1000);
 
   await dispatch(background, { kind: 'session/stop' });
 
@@ -243,8 +249,8 @@ test('records whether a checkbox was ticked or cleared, under its label', async 
   const changes = events.filter(
     (e) => e.type === 'input' && e.payload?.descriptor?.id === 'f-remember',
   );
-  // The value is "on" both times; only `checked` tells the two apart.
-  expect(changes.map((e) => e.payload?.checked)).toEqual([true, false]);
+  // The value is "on" every time; only `checked` tells the changes apart.
+  expect(changes.map((e) => e.payload?.checked)).toEqual([true, false, true, false]);
   for (const e of changes) {
     expect(e.payload.descriptor.text).toBe('Remember me');
   }
