@@ -346,9 +346,7 @@ function renderEvent(
       const repeat = p.repeat && p.repeat > 1 ? ` (×${p.repeat})` : '';
       const src = p.source ? ` @ ${p.source}` : '';
       lines.push(`${clock} console.${p.level}${repeat}${src}`);
-      lines.push('```');
-      lines.push(p.text);
-      lines.push('```');
+      pushFenced(lines, p.text);
       break;
     }
     case 'error': {
@@ -356,11 +354,7 @@ function renderEvent(
       const repeat = p.repeat && p.repeat > 1 ? ` (×${p.repeat})` : '';
       lines.push('');
       lines.push(`⚠ **ERROR ${clock}**${repeat} (${p.origin}) ${oneLine(p.message)}`);
-      if (p.stack) {
-        lines.push('```');
-        lines.push(p.stack);
-        lines.push('```');
-      }
+      if (p.stack) pushFenced(lines, p.stack);
       lines.push('');
       break;
     }
@@ -495,13 +489,12 @@ function renderNetRequest(
 
   // Websocket frames instead of bodies.
   if (p.websocket && p.wsFrames && p.wsFrames.length > 0) {
-    lines.push('```');
-    for (const f of p.wsFrames) {
+    const frames = p.wsFrames.map((f) => {
       const arrow = f.dir === 'sent' ? '→' : '←';
       const trunc = f.truncated ? ' …' : '';
-      lines.push(`${arrow} [${formatClock(f.ts)}] ${oneLine(f.text ?? '')}${trunc}`);
-    }
-    lines.push('```');
+      return `${arrow} [${formatClock(f.ts)}] ${oneLine(f.text ?? '')}${trunc}`;
+    });
+    pushFenced(lines, frames.join('\n'));
     lines.push('');
     return;
   }
@@ -542,9 +535,7 @@ function renderBody(
     return;
   }
   lines.push(`- ${label}${suffix}:`);
-  lines.push('```' + fenceLang(body.mime));
-  lines.push(body.text);
-  lines.push('```');
+  pushFenced(lines, body.text, fenceLang(body.mime));
 }
 
 function renderAnnotation(
@@ -617,18 +608,16 @@ function renderAppendices(
     lines.push('');
     lines.push('## Appendix: Console Dump');
     lines.push('');
-    lines.push('```');
-    for (const e of consoles) {
+    const dump = consoles.map((e) => {
       const stamp = `[${formatClock(e.t)}]`;
       if (e.type === 'error') {
-        lines.push(`${stamp} ERROR (${e.payload.origin}) ${oneLine(e.payload.message)}`);
-      } else {
-        const repeat =
-          e.payload.repeat && e.payload.repeat > 1 ? ` (×${e.payload.repeat})` : '';
-        lines.push(`${stamp} ${e.payload.level}${repeat}: ${oneLine(e.payload.text)}`);
+        return `${stamp} ERROR (${e.payload.origin}) ${oneLine(e.payload.message)}`;
       }
-    }
-    lines.push('```');
+      const repeat =
+        e.payload.repeat && e.payload.repeat > 1 ? ` (×${e.payload.repeat})` : '';
+      return `${stamp} ${e.payload.level}${repeat}: ${oneLine(e.payload.text)}`;
+    });
+    pushFenced(lines, dump.join('\n'));
   }
 }
 
@@ -694,6 +683,24 @@ function tabSuffix(tabId: number | undefined): string {
 
 function titlePart(title: string | undefined): string {
   return title ? ` — ${escapeInline(oneLine(title))}` : '';
+}
+
+/**
+ * Push `content` as a fenced code block whose fence cannot be closed from
+ * inside. Captured text (console output, stacks, bodies) is page-controlled and
+ * can contain its own ``` lines; CommonMark closes a backtick fence at any line
+ * holding a run at least as long as the opening one, so the fence is one
+ * backtick longer than the longest run in the content (and at least three).
+ */
+function pushFenced(lines: string[], content: string, lang = ''): void {
+  let longest = 0;
+  for (const run of content.match(/`+/g) ?? []) {
+    longest = Math.max(longest, run.length);
+  }
+  const fence = '`'.repeat(Math.max(3, longest + 1));
+  lines.push(fence + lang);
+  lines.push(content);
+  lines.push(fence);
 }
 
 function fenceLang(mime: string | undefined): string {
