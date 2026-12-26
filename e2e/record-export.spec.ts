@@ -208,6 +208,82 @@ test('keeps a value the page clears on Enter, as TodoMVC does', async ({
   expect(inputs[0]!.t).toBeLessThanOrEqual(enter!.t);
 });
 
+test('records whether a checkbox was ticked or cleared, under its label', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Demo');
+
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, {
+    kind: 'session/start',
+    tabId,
+  });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+  await page.waitForTimeout(800);
+
+  // Tick "Remember me", then clear it again by clicking its label text. Each
+  // change outlasts the 800ms input debounce, so both are recorded.
+  await page.check('#f-remember');
+  await page.waitForTimeout(1000);
+  await page.getByText('Remember me', { exact: true }).click();
+  await expect(page.locator('#f-remember')).not.toBeChecked();
+  await page.waitForTimeout(1000);
+
+  await dispatch(background, { kind: 'session/stop' });
+
+  const { events } = await dispatch<EventsRes>(background, {
+    kind: 'events/get',
+    sessionId,
+  });
+  const changes = events.filter(
+    (e) => e.type === 'input' && e.payload?.descriptor?.id === 'f-remember',
+  );
+  // The value is "on" both times; only `checked` tells the two apart.
+  expect(changes.map((e) => e.payload?.checked)).toEqual([true, false]);
+  for (const e of changes) {
+    expect(e.payload.descriptor.text).toBe('Remember me');
+  }
+  const boxClick = events.find(
+    (e) => e.type === 'click' && e.payload?.descriptor?.id === 'f-remember',
+  );
+  expect(boxClick?.payload.descriptor.text).toBe('Remember me');
+
+  // The exported report says what happened, in order, by the control's name.
+  const workspace = await context.newPage();
+  await workspace.goto(extUrl(extensionId, `share.html?session=${sessionId}`));
+  const opened = context.waitForEvent('page');
+  await workspace.getByRole('link', { name: 'Full timeline' }).click();
+  const sp = await opened;
+  await sp.evaluate(() => {
+    (window as any).__dl = null;
+    chrome.downloads.download = (async (opts: { url: string; filename: string }) => {
+      const buf = await fetch(opts.url).then((r) => r.arrayBuffer());
+      (window as any).__dl = { name: opts.filename, bytes: Array.from(new Uint8Array(buf)) };
+      return 1;
+    }) as typeof chrome.downloads.download;
+  });
+  await sp.getByRole('button', { name: 'Full', exact: true }).click();
+  await sp.getByRole('button', { name: /Download .zip/i }).click();
+  await sp.waitForFunction(() => (window as any).__dl !== null, undefined, {
+    timeout: 20_000,
+  });
+  const dl = (await sp.evaluate(() => (window as any).__dl)) as { bytes: number[] };
+  const files = unzipSync(Uint8Array.from(dl.bytes));
+  const reportKey = Object.keys(files).find((k) => k.endsWith('/report.md'));
+  const report = new TextDecoder().decode(files[reportKey!]);
+  const check = report.indexOf('] CHECK "Remember me" (#f-remember');
+  const uncheck = report.indexOf('] UNCHECK "Remember me" (#f-remember');
+  expect(check).toBeGreaterThan(-1);
+  expect(uncheck).toBeGreaterThan(check);
+  expect(report).not.toContain('CLICK "on"');
+  expect(report).not.toContain('INPUT "on"');
+});
+
 test('records a value once, before the Tab that leaves the field', async ({
   context,
   background,

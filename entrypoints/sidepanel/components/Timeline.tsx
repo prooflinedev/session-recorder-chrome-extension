@@ -32,10 +32,12 @@ import {
   FileUp,
   Info,
   ChevronRight,
+  Square,
+  SquareCheck,
   type LucideIcon,
 } from 'lucide-react';
 import { formatClock } from '@/lib/export/markdown';
-import { assertNever } from '@/lib/session/events';
+import { assertNever, checkedState } from '@/lib/session/events';
 import type { SessionEvent } from '@/lib/session/types';
 import { useSidepanel } from '../store';
 import { AssetThumb } from './AssetThumb';
@@ -247,7 +249,17 @@ function visualFor(e: SessionEvent): Visual {
         ),
         tone: 'default',
       };
-    case 'input':
+    case 'input': {
+      const state = checkedState(e.payload);
+      if (state) {
+        const d = e.payload.descriptor;
+        const what = d.text || d.ariaLabel || d.name || d.selector || d.tag;
+        return {
+          Icon: state === 'checked' ? SquareCheck : Square,
+          label: truncate(`${state === 'checked' ? 'Checked' : 'Unchecked'} "${what}"`),
+          tone: 'default',
+        };
+      }
       return {
         Icon: Keyboard,
         label: truncate(
@@ -255,6 +267,7 @@ function visualFor(e: SessionEvent): Visual {
         ),
         tone: 'default',
       };
+    }
     case 'scroll':
       return { Icon: ScrollText, label: 'Scrolled', tone: 'muted' };
     case 'key':

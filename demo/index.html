@@ -218,7 +218,8 @@
     <p class="hint">
       The password field must be redacted in <code>input</code> events
       (<code>redacted: true</code>, value replaced with the marker). Typing and
-      Enter produce <code>input</code>/<code>key</code> events.
+      Enter produce <code>input</code>/<code>key</code> events. Ticking or clearing
+      the checkbox records its state (<code>checked: true</code> / <code>false</code>).
     </p>
     <form id="demo-form" autocomplete="off">
       <div class="field">
@@ -236,6 +237,9 @@
       <div class="field">
         <label for="f-token">API token (should be redacted)</label>
         <input type="text" id="f-token" name="api_token" placeholder="sk-..." />
+      </div>
+      <div class="field">
+        <label><input type="checkbox" id="f-remember" name="remember" /> Remember me</label>
       </div>
       <div class="row">
         <button type="submit">Submit form</button>

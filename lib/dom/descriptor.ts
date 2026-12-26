@@ -87,7 +87,14 @@ export function visibleText(el: Element, cap: number = DEFAULT_TEXT_CAP): string
 
   // Form controls / images carry no text content but still show something.
   const tag = el.tagName.toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+  const type = (el.getAttribute('type') ?? '').toLowerCase();
+  if (tag === 'input' && (type === 'checkbox' || type === 'radio')) {
+    // A checkbox shows its label, not its value: the value is a hidden form
+    // token (often the default "on") that names neither the option nor its
+    // state. Fall through to aria-label when the box has no label.
+    const label = collapseWhitespace(labelTexts(el).join(' '));
+    if (label) return capText(label, cap);
+  } else if (tag === 'input' || tag === 'textarea' || tag === 'select') {
     // Never surface the value of a sensitive field as "text" — that would leak
     // a password/token into the descriptor even though the captured value is
     // redacted elsewhere. Fall through to placeholder / aria-label / name.

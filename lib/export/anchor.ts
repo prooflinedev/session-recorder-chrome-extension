@@ -7,6 +7,7 @@
  * most relevant one ("while clicking 'Checkout'", "while on /cart", "as a 500
  * error fired"). The renderer prepends this to the narration line.
  */
+import { checkedState } from '@/lib/session/events';
 import type { NetRequestPayload, SessionEvent } from '@/lib/session/types';
 
 /** A short human phrase for what an event represents, or undefined if dull. */
@@ -19,6 +20,12 @@ export function briefEventLabel(e: SessionEvent): string | undefined {
     }
     case 'input': {
       const d = e.payload.descriptor;
+      const state = checkedState(e.payload);
+      if (state) {
+        const what = d.text || d.ariaLabel || d.name || d.selector;
+        const verb = state === 'checked' ? 'checking' : 'unchecking';
+        return what ? `${verb} ${quote(what)}` : verb;
+      }
       const name = d.ariaLabel || d.name || d.text || d.selector;
       return name ? `typing in ${quote(name)}` : 'typing';
     }

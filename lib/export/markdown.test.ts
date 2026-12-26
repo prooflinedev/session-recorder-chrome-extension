@@ -336,6 +336,61 @@ describe('renderReport', () => {
     expect(md).toContain('[00:01] SELECT "the selected words" (p.intro, tab 1)');
   });
 
+  it('renders checkbox and radio changes as CHECK and UNCHECK with the label', () => {
+    const input = buildSession();
+    const remember = {
+      tag: 'input',
+      id: 'remember',
+      text: 'Remember me',
+      selector: '#remember',
+    };
+    const box = (t: number, checked: boolean): SessionEvent =>
+      ev({
+        t,
+        tabId: 1,
+        type: 'input',
+        payload: { descriptor: remember, value: 'on', redacted: false, inputType: 'checkbox', checked },
+      });
+    const events: SessionEvent[] = [
+      box(1000, true),
+      box(2000, false),
+      ev({
+        t: 3000,
+        tabId: 1,
+        type: 'input',
+        payload: {
+          descriptor: { tag: 'input', id: 'ship-exp', selector: '#ship-exp' },
+          value: 'on',
+          redacted: false,
+          inputType: 'radio',
+          checked: true,
+        },
+      }),
+    ];
+    const md = renderReport({ ...input, events, assetPath: () => undefined });
+    // Ticking then clearing the same box must read differently.
+    expect(md).toContain('[00:01] CHECK "Remember me" (#remember, tab 1)');
+    expect(md).toContain('[00:02] UNCHECK "Remember me" (#remember, tab 1)');
+    // No label: the selector alone identifies the control.
+    expect(md).toContain('[00:03] CHECK (#ship-exp, tab 1)');
+    expect(md).not.toContain('INPUT "on"');
+  });
+
+  it('keeps redacted and pre-existing checkbox events on the INPUT line', () => {
+    const input = buildSession();
+    const d = { tag: 'input', id: 'show-pw', selector: '#show-pw' };
+    const events: SessionEvent[] = [
+      // Recorded before checkbox state was captured: no `checked` field.
+      ev({ t: 1000, tabId: 1, type: 'input', payload: { descriptor: d, value: 'on', redacted: false, inputType: 'checkbox' } }),
+      // A sensitive field never reveals anything beyond the marker.
+      ev({ t: 2000, tabId: 1, type: 'input', payload: { descriptor: d, value: '«redacted»', redacted: true, inputType: 'checkbox', checked: true } }),
+    ];
+    const md = renderReport({ ...input, events, assetPath: () => undefined });
+    expect(md).toContain('[00:01] INPUT "on" into (#show-pw, tab 1)');
+    expect(md).toContain('[00:02] INPUT "«redacted»" into (#show-pw, tab 1)');
+    expect(md).not.toContain('CHECK');
+  });
+
   it('one-lines multi-line selections and marks truncation', () => {
     const input = buildSession();
     const events: SessionEvent[] = [

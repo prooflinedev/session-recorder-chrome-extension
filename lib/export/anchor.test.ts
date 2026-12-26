@@ -32,6 +32,23 @@ describe('anchor', () => {
     expect(buildAnchorMap(events).size).toBe(0);
   });
 
+  it('describes a checkbox change by its label and new state, not as typing', () => {
+    const box = (checked: boolean) =>
+      ev({
+        type: 'input',
+        t: 0,
+        payload: {
+          descriptor: { tag: 'input', name: 'remember', text: 'Remember me' },
+          value: 'on',
+          redacted: false,
+          inputType: 'checkbox',
+          checked,
+        },
+      } as any);
+    expect(briefEventLabel(box(true))).toBe('checking "Remember me"');
+    expect(briefEventLabel(box(false))).toBe('unchecking "Remember me"');
+  });
+
   it('describes nav and mutating/failed requests', () => {
     expect(briefEventLabel(ev({ type: 'nav', t: 0, payload: { url: 'https://a.com/dashboard' } } as any))).toBe('on /dashboard');
     expect(briefEventLabel(ev({ type: 'net-request', t: 0, payload: { requestId: '1', method: 'POST', url: 'https://a.com/api/pay', status: 500, requestHeaders: [], responseHeaders: [] } } as any))).toContain('500 POST /api/pay');

@@ -142,6 +142,14 @@ export default defineContentScript({
       return { container: 'window', pos: { x: window.scrollX, y: window.scrollY } };
     }
 
+    /** A checkbox or radio button, whose `value` does not change when toggled. */
+    function isCheckable(el: Element): el is HTMLInputElement {
+      return (
+        el instanceof HTMLInputElement &&
+        (el.type === 'checkbox' || el.type === 'radio')
+      );
+    }
+
     function postInput(el: Element): void {
       inputTimers.delete(el);
       const sensitive = isSensitiveInput(el);
@@ -150,6 +158,7 @@ export default defineContentScript({
         value: sensitive ? REDACTED : readValue(el),
         redacted: sensitive,
         inputType: inputTypeOf(el),
+        ...(!sensitive && isCheckable(el) ? { checked: el.checked } : {}),
       });
     }
 
