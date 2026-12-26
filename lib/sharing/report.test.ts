@@ -14,8 +14,11 @@ describe('hosted report', () => {
       )
       .screenshot('manual')
       .video(0, 2000)
+      .voice('Click here', 100, 900)
       .build();
     const files = await buildHostedReport({ ...data, level: 'L0' });
+    expect(files.some((f) => f.path.endsWith('.vtt'))).toBe(false);
+    expect(files.find((f) => f.path === 'MANIFEST.md')?.text).not.toContain('Video subtitles');
     const html = files.find((f) => f.path === 'index.html')!.text!;
     const document = new DOMParser().parseFromString(html, 'text/html');
     expect(document.querySelector('script, iframe')).toBeNull();

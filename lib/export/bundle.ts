@@ -10,7 +10,6 @@
  * this module owns the asset->path mapping and the file layout.
  */
 
-import { isDictatedSpeech } from '@/lib/session/events';
 import type {
   Asset,
   AssetMeta,
@@ -24,6 +23,7 @@ import type { TrimContext } from './trimmer';
 import { renderManifest, renderReport } from './markdown';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
+import { narrationTranscript, videoCaptions } from './captions';
 import { estimateTokens } from './tokens';
 
 export interface ExportFile {
@@ -285,6 +285,7 @@ function trimContext(
 
 export async function buildBundle(
   input: BuildBundleInput,
+  options: { videoCaptions?: boolean } = {},
 ): Promise<ExportFile[]> {
   const { session, events, assets, level } = input;
   const assetsMeta = assets.map(toMeta);
@@ -382,22 +383,21 @@ export async function buildBundle(
     2,
   );
 
-  const transcript = trimmed
-    .filter(
-      (e): e is Extract<SessionEvent, { type: 'voice-segment' }> =>
-        e.type === 'voice-segment' && !isDictatedSpeech(e),
-    )
-    .map((e) => ({
-      t: e.payload.tStart,
-      tEnd: e.payload.tEnd,
-      text: e.payload.transcript,
-    }));
+  const transcript = narrationTranscript(trimmed);
 
+  // Both local ZIPs and hosted reports use this builder. Only downloads opt
+  // into subtitle files, using the same filtered narration as transcript.json.
+  const captions = options.videoCaptions ? videoCaptions(trimmed, transcript, assetPath) : [];
+  const subtitleList = captions.length
+    ? '\n\n## Video subtitles\n\nOpen each WebM with its matching WebVTT file.\n\n' +
+      captions.map((file) => `- [${file.path}](${file.path})\n`).join('')
+    : '';
   const files: ExportFile[] = [
     { path: 'report.md', text: report },
     { path: 'session.json', text: sessionJson },
-    { path: 'MANIFEST.md', text: manifest },
+    { path: 'MANIFEST.md', text: manifest + subtitleList },
     { path: 'transcript.json', text: JSON.stringify(transcript, null, 2) },
+    ...captions,
   ];
   if (openapiFile) files.push(openapiFile);
   const har = buildHar(session, trimmed);

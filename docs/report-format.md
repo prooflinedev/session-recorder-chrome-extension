@@ -28,6 +28,7 @@ We prefix every path with a single root directory named after the session, so th
     …
   video/
     001-0000.webm      # clips at Full and Standard levels
+    001-0000.vtt       # matching subtitles when narration overlaps this clip
     …
   audio/
     001.webm           # {seq}.webm: recorded voice segments
@@ -36,6 +37,9 @@ We prefix every path with a single root directory named after the session, so th
 
 Note the following:
 
+- In the extension's Full timeline, use the video player's caption controls to show or hide narration. **Download captions (.vtt)** saves just that clip's subtitles.
+- In a downloaded ZIP, open a `.webm` clip with the matching `.vtt` file in a WebVTT-capable player. Each clip starts at zero. A sentence 15.5 seconds into a session appears at 0.5 seconds in a clip that starts at 15 seconds. A sentence crossing a clip boundary appears for its overlapping time in each clip. Times come from the saved transcript, without word-level realignment.
+- Only clips with nonempty narration receive subtitles. Comment dictation is excluded, as in `transcript.json`. When identical clips share one video file, `.take-1.vtt`, `.take-2.vtt` etc. follow the order of those takes in `session.json`. Hosted reports are unchanged.
 - `report.md` is the primary artifact. It is a single chronological narrative with `[mm:ss]` timestamps, section breaks at navigations and tab switches, fenced network bodies and console or error output, screenshot references, and blockquotes for your markers and notes. At Compact and Minimal it retains the main text evidence. Visual details may still require the referenced screenshots or other assets.
 - `session.json` is the machine-readable mirror. It holds the trimmed event stream (the same events, in the same order as the report) plus session metadata, with all asset references rewritten to their zip-relative paths. Use it when you want to program against the events rather than read prose.
 - `network.har` holds the requests from `session.json` in HAR 1.2 form, for the Chrome DevTools Network panel (Import HAR), Charles, Fiddler, or Playwright's `routeFromHAR`. It follows the export level: requests and bodies the level drops are absent here too. Bodies are the inline copies from `session.json`, so the file stays about as large as `session.json`. A body cut at the inline capture cap or summarized by the level keeps its partial text with a `comment`; its full copy, when stored, is under `network/`. Export at Full when you need complete responses. Each entry's `httpVersion` names the protocol Chrome reported. Where Chrome reported network timing, `timings` split the request into blocked, DNS, connect, TLS, send, wait and receive; otherwise the whole duration counts as wait. URLs, headers and bodies carry the same redaction as the rest of the export, and `cookies` arrays stay empty.
