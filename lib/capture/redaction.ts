@@ -280,3 +280,63 @@ export function redactUrlsInText(text: string, rules: RedactionRules): string {
     return `${redactText(frame[1]!)}${redactUrl(frame[2]!, rules)}${frame[3]}${frame[4]}`;
   }).join('\n');
 }
+
+/** `Bearer`/`Basic` credentials; short values are left alone so prose stays readable. */
+const AUTH_SCHEME_TOKEN = /\b(Bearer|Basic)(\s+)[A-Za-z0-9\-._~+/]{16,}=*/g;
+
+/** A JSON Web Token: base64url header (always `eyJ`), payload, optional signature. */
+const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
+
+/**
+ * `key=value`, `key: value` or `"key": "value"`. The key must not follow a word
+ * character, `.`, `/` or `-`, so file names in stack frames (`auth.js:12:5`) are
+ * never read as keys. A word followed by `=` is a key, not a value, and an
+ * unquoted value stops at `=` (keeping base64 padding), so `failed: password=x`
+ * still finds the `password` pair.
+ */
+const KEY_VALUE =
+  /(?<![\w$./-])(["']?)([A-Za-z_$][\w$-]*)\1(\s*[:=]\s*)(?![A-Za-z_$][\w$-]*\s*=)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s=,;&"'`{}[\]()<>]+(?:=+(?=[\s,;&"'`{}[\]()<>]|$))?)/g;
+
+/**
+ * Values left alone: bare literals (`token: null`) and an auth scheme word, whose
+ * credential the scheme rule masks (`Authorization: Bearer «redacted»`).
+ */
+const NON_SECRET_VALUE = /^(?:true|false|null|undefined|Bearer|Basic)$/;
+
+/**
+ * Redact credentials in free-form diagnostic text such as console messages and
+ * exception text. Masks `Bearer`/`Basic` credentials, JSON Web Tokens and values
+ * under secret-looking keys (the same key rules as bodies). Text that is a whole
+ * JSON value is redacted structurally, so a secret key hides its whole subtree.
+ */
+export function redactSecretsInText(text: string, rules: RedactionRules): string {
+  const matcher = buildKeyMatcher(rules);
+  let out = text;
+
+  if (looksLikeJson(out) && isJson(out)) {
+    const r = redactJsonValue(JSON.parse(out), matcher);
+    if (r.redacted) {
+      out = out.includes('\n')
+        ? JSON.stringify(r.value, null, 2)
+        : JSON.stringify(r.value);
+    }
+  }
+
+  out = out.replace(
+    AUTH_SCHEME_TOKEN,
+    (_m, scheme: string, space: string) => `${scheme}${space}${REDACTED}`,
+  );
+
+  out = out.replace(
+    KEY_VALUE,
+    (match, q: string, key: string, sep: string, value: string) => {
+      if (!matcher(key)) return match;
+      const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
+      const inner = quote ? value.slice(1, -1) : value;
+      if (inner === REDACTED || NON_SECRET_VALUE.test(inner)) return match;
+      return `${q}${key}${q}${sep}${quote}${REDACTED}${quote}`;
+    },
+  );
+
+  return out.replace(JWT, REDACTED);
+}
