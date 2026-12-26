@@ -165,6 +165,38 @@ describe('redactBody — JSON', () => {
     expect(text).toContain('\n  ');
   });
 
+  it('preserves __proto__ properties while recursively redacting JSON', () => {
+    const input =
+      '{"__proto__":{"token":"nested-token","nested":{"password":"nested-password"}},"safe":"kept"}';
+    const { text, redacted } = redactBody(input, 'application/json', EMPTY_RULES);
+    expect(redacted).toBe(true);
+
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(parsed, '__proto__')).toBe(true);
+    expect(parsed['__proto__']).toEqual({
+      token: REDACTED,
+      nested: { password: REDACTED },
+    });
+    expect(parsed['safe']).toBe('kept');
+  });
+
+  it('preserves nested __proto__ properties inside arrays', () => {
+    const input =
+      '{"items":[null,{"__proto__":{"token":"abc","nested":{"password":"xyz","id":7}}},false]}';
+    const { text, redacted } = redactBody(input, 'application/json', EMPTY_RULES);
+    expect(redacted).toBe(true);
+
+    const parsed = JSON.parse(text);
+    expect(Object.prototype.hasOwnProperty.call(parsed.items[1], '__proto__')).toBe(true);
+    expect(parsed).toEqual({
+      items: [
+        null,
+        { ['__proto__']: { token: REDACTED, nested: { password: REDACTED, id: 7 } } },
+        false,
+      ],
+    });
+  });
+
   it('recurses into nested objects and arrays', () => {
     const input = JSON.stringify({
       user: { name: 'joe', apiKey: 'k1' },
