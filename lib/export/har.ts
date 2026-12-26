@@ -30,8 +30,9 @@ export function buildHar(session: Session, events: SessionEvent[]): object | nul
 }
 
 function entry(session: Session, t: number, p: NetRequestPayload): object {
-  const time = p.timing?.durationMs ?? 0;
+  const { time, timings } = harTimings(p);
   const started = p.timing?.startedAt ?? session.startedAt + t - time;
+  const httpVersion = harHttpVersion(p.protocol);
   const request = body(p.requestBody, header(p.requestHeaders, 'content-type'));
   const response = body(p.responseBody, p.mime);
   const collapsed =
@@ -45,7 +46,7 @@ function entry(session: Session, t: number, p: NetRequestPayload): object {
     request: {
       method: p.method,
       url: p.url,
-      httpVersion: '',
+      httpVersion,
       cookies: [],
       headers: p.requestHeaders,
       queryString: queryString(p.url),
@@ -62,7 +63,7 @@ function entry(session: Session, t: number, p: NetRequestPayload): object {
     response: {
       status: p.status ?? (p.websocket ? 101 : 0),
       statusText: p.statusText ?? '',
-      httpVersion: '',
+      httpVersion,
       cookies: [],
       headers: p.responseHeaders,
       content: {
@@ -79,7 +80,7 @@ function entry(session: Session, t: number, p: NetRequestPayload): object {
       ...(p.failed && { _error: p.failureReason ?? 'Request failed' }),
     },
     cache: {},
-    timings: { send: 0, wait: time, receive: 0 },
+    timings,
     ...(p.resourceType && { _resourceType: p.resourceType.toLowerCase() }),
     ...(p.wsFrames && {
       _webSocketMessages: p.wsFrames.map((f) => ({
@@ -91,6 +92,33 @@ function entry(session: Session, t: number, p: NetRequestPayload): object {
     }),
     ...(collapsed && { comment: collapsed }),
   };
+}
+
+/**
+ * Without captured phases, the whole duration counts as waiting. With them,
+ * `receive` is what remains of the duration, and `time` is the sum of the
+ * phases (`ssl` is already part of `connect`), as HAR 1.2 requires.
+ */
+function harTimings(p: NetRequestPayload): { time: number; timings: object } {
+  const duration = p.timing?.durationMs ?? 0;
+  const phases = p.timing?.phases;
+  if (!phases) {
+    return { time: duration, timings: { send: 0, wait: duration, receive: 0 } };
+  }
+  const before =
+    phases.blocked +
+    Math.max(0, phases.dns) +
+    Math.max(0, phases.connect) +
+    phases.send +
+    phases.wait;
+  const receive = Math.max(0, duration - before);
+  return { time: before + receive, timings: { ...phases, receive } };
+}
+
+/** Chrome's own HAR files spell h2 as `http/2.0`; other protocol names pass through. */
+function harHttpVersion(protocol: string | undefined): string {
+  if (!protocol) return '';
+  return protocol === 'h2' ? 'http/2.0' : protocol;
 }
 
 interface HarBody {
