@@ -5,9 +5,6 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { SessionBuilder } from '@/lib/fixtures/session-builder';
 import { SessionList } from '@/entrypoints/sidepanel/components/SessionList';
-import { useSessionList } from '@/entrypoints/sidepanel/components/useSessionList';
-
-vi.mock('@/entrypoints/sidepanel/components/useSessionList');
 
 it('matches recording titles, keeps IDs attached to actions, and restores the original order when cleared', async () => {
   const sessions = [
@@ -16,14 +13,14 @@ it('matches recording titles, keeps IDs attached to actions, and restores the or
   ];
   const remove = vi.fn().mockResolvedValue(undefined);
   const open = vi.fn();
-  vi.mocked(useSessionList).mockReturnValue({ sessions, loading: false, now: Date.now(), remove });
+  const history = { sessions, loading: false, now: Date.now(), remove };
 
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   try {
-    await act(() => root.render(<SessionList onOpen={open} />));
+    await act(() => root.render(<SessionList history={history} onOpen={open} />));
     const titles = () => Array.from(container.querySelectorAll('.session-row__name'), (row) => row.textContent);
     expect(titles()).toEqual(['Search redesign', 'Checkout failure']);
 
