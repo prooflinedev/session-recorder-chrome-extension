@@ -67,15 +67,34 @@ const PRIORITY: Partial<Record<SessionEvent['type'], number>> = {
 const WINDOW_MS = 1500;
 
 /**
- * A checkbox or radio change outranks the click that made it: both describe
- * the same action, but only the change says whether the box ended up ticked.
- * It still yields to errors and annotations.
+ * How long after a click the checkbox change it made can be recorded: the
+ * recorder flushes a field change after an 800ms debounce
+ * (entrypoints/interactions.content.ts), plus slack.
  */
-const CHECKED_INPUT_PRIORITY = 4.5;
+const CLICK_TO_CHANGE_MS = 1000;
 
+type ClickEvent = Extract<SessionEvent, { type: 'click' }>;
+type InputEvent = Extract<SessionEvent, { type: 'input' }>;
+
+/** A checkbox or radio change counts as much as the click that made it. */
 function priorityOf(e: SessionEvent): number {
-  if (e.type === 'input' && checkedState(e.payload)) return CHECKED_INPUT_PRIORITY;
+  if (e.type === 'input' && checkedState(e.payload)) return PRIORITY.click ?? 0;
   return PRIORITY[e.type] ?? 0;
+}
+
+/**
+ * True when `change` is the checkbox change `click` made: it follows the click
+ * on the same control, clicked directly (same selector) or through its label
+ * (same text).
+ */
+function madeChange(click: ClickEvent, change: InputEvent): boolean {
+  if (click.tabId !== change.tabId) return false;
+  const dt = change.t - click.t;
+  if (dt < 0 || dt > CLICK_TO_CHANGE_MS) return false;
+  const c = click.payload.descriptor;
+  const i = change.payload.descriptor;
+  if (c.selector && c.selector === i.selector) return true;
+  return !!c.text && c.text === i.text;
 }
 
 /**
@@ -88,6 +107,19 @@ export function buildAnchorMap(events: SessionEvent[]): Map<string, string> {
   const voices = events.filter((e) => e.type === 'voice-segment');
   if (voices.length === 0) return out;
 
+  // A click that ticked or cleared a box reads as that change, which says how
+  // the box ended up. Other clicks keep their own label.
+  const changes = events.filter(
+    (e): e is InputEvent => e.type === 'input' && checkedState(e.payload) !== undefined,
+  );
+  const labelOf = (e: SessionEvent): string | undefined => {
+    if (e.type === 'click') {
+      const change = changes.find((c) => madeChange(e, c));
+      if (change) return briefEventLabel(change);
+    }
+    return briefEventLabel(e);
+  };
+
   for (const v of voices) {
     if (v.type !== 'voice-segment') continue;
     const from = v.payload.tStart - WINDOW_MS;
@@ -98,7 +130,7 @@ export function buildAnchorMap(events: SessionEvent[]): Map<string, string> {
       if (e.t < from || e.t > to) continue;
       const pr = priorityOf(e);
       if (pr === 0) continue;
-      const label = briefEventLabel(e);
+      const label = labelOf(e);
       if (!label) continue;
       const dist = Math.abs(e.t - v.payload.tStart);
       if (!best || pr > best.pr || (pr === best.pr && dist < best.dist)) {

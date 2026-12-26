@@ -60,6 +60,27 @@ describe('anchor', () => {
     expect(buildAnchorMap(events).get('e5100')).toBe('unchecking "Remember me"');
   });
 
+  it('names a label click by the change it made to its box', () => {
+    const events: SessionEvent[] = [
+      // Clicking the label text: the click lands on the <label>, the change on the box.
+      ev({ type: 'click', t: 5000, payload: { descriptor: { tag: 'label', text: 'Remember me' }, modifiers: [] } } as any),
+      ev({ type: 'voice-segment', t: 5100, payload: { tStart: 5100, tEnd: 7000, transcript: 'ticking this' } } as any),
+      ev({ type: 'input', t: 5800, payload: { descriptor: { tag: 'input', id: 'remember', text: 'Remember me' }, value: 'on', redacted: false, inputType: 'checkbox', checked: true } } as any),
+    ];
+    expect(buildAnchorMap(events).get('e5100')).toBe('checking "Remember me"');
+  });
+
+  it('keeps a later, unrelated click ahead of an earlier checkbox change', () => {
+    const remember = { tag: 'input', id: 'remember', selector: '#remember', text: 'Remember me' };
+    const events: SessionEvent[] = [
+      ev({ type: 'click', t: 1000, payload: { descriptor: remember, modifiers: [] } } as any),
+      ev({ type: 'input', t: 1500, payload: { descriptor: remember, value: 'on', redacted: false, inputType: 'checkbox', checked: true } } as any),
+      ev({ type: 'click', t: 2900, payload: { descriptor: { tag: 'button', selector: '#submit', text: 'Submit' }, modifiers: [] } } as any),
+      ev({ type: 'voice-segment', t: 3000, payload: { tStart: 3000, tEnd: 4000, transcript: 'and now it fails' } } as any),
+    ];
+    expect(buildAnchorMap(events).get('e3000')).toBe('clicking "Submit"');
+  });
+
   it('still prefers an error over a checkbox change', () => {
     const events: SessionEvent[] = [
       ev({ type: 'input', t: 4000, payload: { descriptor: { tag: 'input', text: 'Remember me' }, value: 'on', redacted: false, inputType: 'checkbox', checked: true } } as any),
