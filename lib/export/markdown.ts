@@ -24,7 +24,7 @@ import type {
   VerbosityLevel,
 } from '@/lib/session/types';
 import { buildAnchorMap } from './anchor';
-import { graphqlErrorText, graphqlOf, operationLabel } from './graphql';
+import { graphqlErrorNote, graphqlOf, operationLabel } from './graphql';
 
 export interface RenderInput {
   session: Session;
@@ -519,13 +519,15 @@ function renderNetRequest(
 
 /**
  * ` (GetCart)`, or ` (ApplyCoupon) ⚠ 1 GraphQL error`, for a GraphQL request:
- * its operations share one path, and a 200 status hides its errors.
+ * its operations share one path, and a 200 status hides its errors. A response
+ * cut before its errors could be ruled out says so, without the `⚠`.
  */
 function graphqlSuffix(p: NetRequestPayload): string {
   const gql = graphqlOf(p);
   if (!gql) return '';
-  const errors = gql.errors ? ` ⚠ ${graphqlErrorText(gql)}` : '';
-  return ` (${escapeInline(operationLabel(gql))})${errors}`;
+  const note = graphqlErrorNote(gql);
+  const suffix = note ? ` ${gql.errors ? '⚠' : '—'} ${note}` : '';
+  return ` (${escapeInline(operationLabel(gql))})${suffix}`;
 }
 
 function renderBody(

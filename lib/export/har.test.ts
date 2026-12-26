@@ -222,6 +222,24 @@ describe('network.har in the export bundle', () => {
     }
   });
 
+  it('says when a GraphQL response was cut before its errors could be ruled out', async () => {
+    const b = new SessionBuilder().net('POST', 'https://shop.example.com/graphql', {
+      reqBody: JSON.stringify({ operationName: 'GetCart', query: 'query GetCart { x }' }),
+      resBody: '{"data":{"cart":{"items":[{"id":1',
+    });
+    const built = b.build();
+    for (const e of built.events)
+      if (e.type === 'net-request' && e.payload.responseBody)
+        e.payload.responseBody.truncated = true;
+    for (const level of ['L0', 'L2', 'L3'] as const) {
+      const entry = harFile(await buildBundle({ ...built, level })).log.entries[0];
+      expect(entry._graphql, level).toEqual({ operations: ['GetCart'], errors: 0, errorsCut: true });
+      expect(entry.comment).toBe(
+        'GraphQL GetCart: response cut at capture, GraphQL errors may be missing.',
+      );
+    }
+  });
+
   it('joins the collapse note and the GraphQL note on a collapsed operation', async () => {
     const b = new SessionBuilder();
     for (let i = 0; i < 3; i += 1)

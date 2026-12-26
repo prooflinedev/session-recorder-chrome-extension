@@ -91,7 +91,8 @@ Follow these steps in order:
 > verbosity) bodies or a JSON shape summary; GraphQL requests also name their
 > operation, and `⚠ N GraphQL errors` marks one whose response reported errors,
 > whatever its HTTP status (often 200); `N+` means at least N, from a response
-> cut short at capture. A `×N similar` marker means repeated identical calls were
+> cut short at capture, and `response cut at capture` means no error was seen but
+> some may be missing. A `×N similar` marker means repeated identical calls were
 > collapsed. Errors are prefixed with `⚠`. The user's own
 > markers and notes appear as blockquotes and are the most important signal.
 >

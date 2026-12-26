@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { NetRequestPayload } from '@/lib/session/types';
 import {
   ANONYMOUS_OPERATION,
+  graphqlErrorNote,
   graphqlErrorText,
   graphqlInfo,
   graphqlOf,
@@ -135,6 +136,16 @@ describe('graphqlInfo', () => {
       // Invalid JSON that capture did not cut: nothing more to find.
       expect(errors(res)).toEqual({ errors: 0, errorsCut: undefined });
     });
+
+    it.each([
+      ['a batch goes on after an empty errors array', '[{"errors":[],"data":null},{"errors":[{"mess'],
+      ['a batch ends right after an empty errors array', '[{"errors":[]'],
+      ['the errors array was cut before its first entry', '{"errors":['],
+      ['the errors array was cut in the space before its first entry', '{"errors": [\n  '],
+    ])('marks zero as a lower bound when %s', (_case, text) => {
+      const cut = request({ req, responseBody: { present: true, truncated: true, text } });
+      expect(graphqlInfo(cut)).toMatchObject({ errors: 0, errorsCut: true });
+    });
   });
 
   it('describes exact counts and lower bounds', () => {
@@ -143,6 +154,15 @@ describe('graphqlInfo', () => {
     expect(text(1)).toBe('1 GraphQL error');
     expect(text(3)).toBe('3 GraphQL errors');
     expect(text(1, true)).toBe('1+ GraphQL errors');
+  });
+
+  it('notes errors, or a cut that may hide them, and nothing for a clean response', () => {
+    const note = (errors: number, errorsCut?: boolean) =>
+      graphqlErrorNote({ operations: ['GetCart'], errors, errorsCut });
+    expect(note(0)).toBeUndefined();
+    expect(note(2)).toBe('2 GraphQL errors');
+    expect(note(2, true)).toBe('2+ GraphQL errors');
+    expect(note(0, true)).toBe('response cut at capture, GraphQL errors may be missing');
   });
 
   it('still names the operation of a request body cut short at capture', () => {

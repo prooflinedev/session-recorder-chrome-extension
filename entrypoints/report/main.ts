@@ -18,7 +18,7 @@ import {
   dropStaticAssets,
   markGraphQL,
 } from '@/lib/export/trimmer';
-import { graphqlErrorText, graphqlOf, operationLabel } from '@/lib/export/graphql';
+import { graphqlErrorNote, graphqlOf, operationLabel } from '@/lib/export/graphql';
 import { checkedState, isDictatedSpeech } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
@@ -401,9 +401,8 @@ function netRow(p: NetRequestPayload, e: SessionEvent): HTMLElement {
   line.appendChild(el('span', 'r-net__meth', `${p.method} ${pathOf(p.url)}${op}`));
   const status = p.failed ? 'failed' : netMeta(p.status, p.timing?.durationMs);
   if (status) line.appendChild(el('span', 'r-net__status', status));
-  if (gql?.errors) {
-    line.appendChild(el('span', 'r-net__status', graphqlErrorText(gql)));
-  }
+  const note = gql && graphqlErrorNote(gql);
+  if (note) line.appendChild(el('span', 'r-net__status', note));
   row.appendChild(line);
   if (p.collapsed) {
     row.appendChild(el('div', 'r-net__note', `(×${p.collapsed.count} similar, statuses ${p.collapsed.statuses.join(', ')})`));

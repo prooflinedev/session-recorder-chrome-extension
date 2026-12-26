@@ -239,7 +239,8 @@ function endpointOf(p: NetRequestPayload): { key: string; label: string } {
  * `net-request` carrying `payload.collapsed`. Anomalous requests (status>=400 /
  * failed / GraphQL errors) always stay as their own events. GraphQL operations
  * and errors come from `markGraphQL`, which must run first, as it does in
- * `applyLevel` and the report view.
+ * `applyLevel` and the report view. When capture cut any collapsed response
+ * before its GraphQL errors could be ruled out, the marker keeps `errorsCut`.
  */
 export function collapseRepeatedRequests(): Transform {
   return (events) => {
@@ -263,6 +264,7 @@ export function collapseRepeatedRequests(): Transform {
       number,
       { count: number; statuses: number[]; note: string }
     >();
+    const errorsCutAt = new Set<number>();
     for (const [key, indices] of groupIndices) {
       if (indices.length < 2) continue;
       const [firstIndex, ...rest] = indices;
@@ -272,15 +274,16 @@ export function collapseRepeatedRequests(): Transform {
         return e !== undefined && isNetRequest(e) && !isAnomalous(e.payload);
       });
       if (collapsible.length === 0) continue;
+      const markerIndex = collapsible[0];
+      if (markerIndex === undefined) continue;
       const statusSet = new Set<number>();
       for (const i of collapsible) {
         const e = events[i];
         if (e !== undefined && isNetRequest(e)) {
           statusSet.add(e.payload.status ?? 0);
+          if (e.payload.graphql?.errorsCut) errorsCutAt.add(markerIndex);
         }
       }
-      const markerIndex = collapsible[0];
-      if (markerIndex === undefined) continue;
       for (const i of collapsible) {
         if (i !== markerIndex) dropIndex.add(i);
       }
@@ -301,6 +304,9 @@ export function collapseRepeatedRequests(): Transform {
         clone.payload.requestBody = undefined;
         clone.payload.responseBody = undefined;
         clone.payload.collapsed = collapsed;
+        if (clone.payload.graphql && errorsCutAt.has(i)) {
+          clone.payload.graphql.errorsCut = true;
+        }
       }
       out.push(clone);
     });

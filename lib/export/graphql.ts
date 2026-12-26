@@ -70,6 +70,15 @@ export function graphqlErrorText(info: GraphQLInfo): string {
   return `${info.errors}${info.errorsCut ? '+' : ''} GraphQL error${plural}`;
 }
 
+/**
+ * What a report says about a GraphQL response: its errors, or that capture cut
+ * it before errors could be ruled out. Undefined when it is known to have none.
+ */
+export function graphqlErrorNote(info: GraphQLInfo): string | undefined {
+  if (info.errors > 0) return graphqlErrorText(info);
+  return info.errorsCut ? 'response cut at capture, GraphQL errors may be missing' : undefined;
+}
+
 function requestOperations(p: NetRequestPayload): string[] | undefined {
   const fromBody = bodyOperations(p);
   if (fromBody) return fromBody;
@@ -162,8 +171,8 @@ function responseErrors(body: NetBody | undefined): ErrorCount {
   try {
     value = JSON.parse(body.text);
   } catch {
-    // A body cut short whose errors do not come first may still hold some
-    // past the cut, so zero is only a lower bound there.
+    // A body cut short before any error was seen may still hold some past the
+    // cut, so zero is only a lower bound there.
     return (
       leadingErrors(body.text) ??
       (body.truncated ? { errors: 0, errorsCut: true } : { errors: 0 })
@@ -184,7 +193,8 @@ function responseErrors(body: NetBody | undefined): ErrorCount {
  * matching brackets outside strings. When the array closes inside the
  * captured text, its count is exact. When it does not, or later responses of
  * a batch are missing, the count is a lower bound and `errorsCut` says so.
- * Undefined when the body does not start with `errors`.
+ * Undefined when the body does not start with `errors`, or when no error began
+ * before the text ended or the batch went on: that zero is not a count.
  */
 function leadingErrors(text: string): ErrorCount | undefined {
   const match = ERRORS_FIRST_RE.exec(text);
@@ -206,13 +216,14 @@ function leadingErrors(text: string): ErrorCount | undefined {
       depth -= 1;
       if (depth === 1) entries += 1;
       if (depth === 0) {
-        return batch && entries ? { errors: entries, errorsCut: true } : { errors: entries };
+        if (!batch) return { errors: entries };
+        break;
       }
     }
   }
   // Cut inside the array: count the entry it was cut in, which did begin.
   const atLeast = entries + (depth > 1 ? 1 : 0);
-  return atLeast ? { errors: atLeast, errorsCut: true } : { errors: 0 };
+  return atLeast ? { errors: atLeast, errorsCut: true } : undefined;
 }
 
 function header(p: NetRequestPayload, name: string): string | undefined {

@@ -36,6 +36,21 @@ function operation(b: SessionBuilder, name: string, response: unknown): void {
   });
 }
 
+/** An operation whose response capture cut before any `errors` could be seen. */
+function cutOperation(b: SessionBuilder, name: string): void {
+  operation(b, name, null);
+  const last = b.build().events.findLast((e) => e.type === 'net-request');
+  if (last?.type !== 'net-request') throw new Error('no request was added');
+  last.payload.responseBody = {
+    present: true,
+    truncated: true,
+    mime: 'application/json',
+    text: '{"data":{"result":{"items":[{"id":1',
+  };
+}
+
+const CUT_NOTE = 'response cut at capture, GraphQL errors may be missing';
+
 const couponExpired = {
   data: { applyCoupon: null },
   errors: [{ message: 'Coupon expired', path: ['applyCoupon'] }],
@@ -242,6 +257,48 @@ describe('GraphQL requests in reports', () => {
         /^- \[\d\d:\d\d\] 200 POST https:\/\/shop\.example\.com\/graphql \(ApplyCoupon\) ⚠ 1 GraphQL error$/m,
       );
     }
+  });
+
+  it('says when a response was cut before its errors could be ruled out', () => {
+    const { session, events, assets, ctx } = build((b) => {
+      cutOperation(b, 'GetCatalog');
+      operation(b, 'GetUser', { data: { result: { id: 2 } } });
+    });
+    for (const level of ['L0', 'L1', 'L2', 'L3'] as VerbosityLevel[]) {
+      const md = renderReport({
+        session,
+        events: applyLevel(events, level, ctx),
+        assets,
+        level,
+        assetPath: () => undefined,
+      });
+      const lines = md.split('\n').filter((l) => l.includes('/graphql (GetCatalog)'));
+      // The timeline and the network index both say it, and neither calls it an error.
+      expect(lines, level).toHaveLength(2);
+      for (const line of lines) expect(line).toMatch(new RegExp(`\\(GetCatalog\\) — ${CUT_NOTE}$`));
+      expect(md).toMatch(/🌐 200 POST \/graphql \(GetUser\)$/m);
+    }
+  });
+
+  it('keeps the cut note on a collapsed marker when any request behind it was cut', () => {
+    const { session, events, assets, ctx } = build((b) => {
+      operation(b, 'GetCatalog', { data: { result: { id: 1 } } });
+      operation(b, 'GetCatalog', { data: { result: { id: 1 } } });
+      cutOperation(b, 'GetCatalog');
+    });
+    const out = named(applyLevel(events, 'L2', ctx), 'GetCatalog');
+    expect(out.map((p) => [p.collapsed?.count, p.graphql?.errorsCut])).toEqual([
+      [undefined, undefined],
+      [2, true],
+    ]);
+    const md = renderReport({
+      session,
+      events: applyLevel(events, 'L2', ctx),
+      assets,
+      level: 'L2',
+      assetPath: () => undefined,
+    });
+    expect(md).toContain(`🌐 200 POST /graphql (GetCatalog) — ${CUT_NOTE}\n> (×2 similar…)`);
   });
 
   it('gives the AI summary the failing operation as a diagnostic', () => {

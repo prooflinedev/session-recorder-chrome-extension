@@ -38,9 +38,21 @@ function operation(sessionId: string, n: number, name: string, response: unknown
         present: true,
         mime: 'application/json',
         text: JSON.stringify(response),
-      },
+      } as { present: boolean; truncated?: boolean; mime: string; text: string },
     },
   };
+}
+
+/** An operation whose response capture cut before any `errors` could be seen. */
+function cutOperation(sessionId: string, n: number, name: string) {
+  const event = operation(sessionId, n, name, null);
+  event.payload.responseBody = {
+    present: true,
+    truncated: true,
+    mime: 'application/json',
+    text: '{"data":{"result":{"items":[{"id":1',
+  };
+  return event;
 }
 
 test('report keeps GraphQL operations apart and flags a GraphQL error', async ({
@@ -68,6 +80,7 @@ test('report keeps GraphQL operations apart and flags a GraphQL error', async ({
       errors: [{ message: 'Coupon expired', path: ['applyCoupon'] }],
     }),
     operation(sessionId, 4, 'GetRecommendations', { data: { result: { id: 3 } } }),
+    cutOperation(sessionId, 5, 'GetCatalog'),
   ];
   const report = await context.newPage();
   await report.goto(extUrl(extensionId, 'report.html'));
@@ -94,7 +107,7 @@ test('report keeps GraphQL operations apart and flags a GraphQL error', async ({
     const group = report.locator('.r-netgroup');
     await expect(group.getByText('1 failed')).toBeVisible();
     await group.locator('summary').click();
-    for (const name of ['GetCart', 'GetUser', 'ApplyCoupon', 'GetRecommendations']) {
+    for (const name of ['GetCart', 'GetUser', 'ApplyCoupon', 'GetRecommendations', 'GetCatalog']) {
       await expect(
         group.getByText(`POST /graphql (${name})`, { exact: true }),
       ).toBeVisible();
@@ -104,5 +117,9 @@ test('report keeps GraphQL operations apart and flags a GraphQL error', async ({
     await expect(failing).toHaveCount(1);
     await expect(failing.getByText('1 GraphQL error')).toBeVisible();
     await expect(failing.getByText(/Coupon expired/)).toBeVisible();
+    // A response cut at capture says errors may be missing, but is not a failure.
+    const cut = group.getByText('response cut at capture, GraphQL errors may be missing');
+    await expect(cut).toHaveCount(1);
+    await expect(cut).toBeVisible();
   }
 });
