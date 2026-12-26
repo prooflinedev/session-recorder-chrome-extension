@@ -106,6 +106,22 @@ describe('anchor', () => {
     expect(buildAnchorMap(events).get('e1700')).toBe('clicking "Submit"');
   });
 
+  it('names a quick second click by its own change, not the one it flushed', () => {
+    const remember = { tag: 'input', id: 'remember', selector: '#remember', text: 'Remember me' };
+    const box = (t: number, checked: boolean): SessionEvent =>
+      ev({ type: 'input', t, payload: { descriptor: remember, value: 'on', redacted: false, inputType: 'checkbox', checked } } as any);
+    const events: SessionEvent[] = [
+      ev({ type: 'click', t: 1000, payload: { descriptor: remember, modifiers: [] } } as any),
+      // The second click flushes the first change in its own millisecond; the
+      // store does not keep a stable order for events that share one.
+      box(1500, true),
+      ev({ type: 'click', t: 1500, payload: { descriptor: remember, modifiers: [] } } as any),
+      box(2300, false),
+      ev({ type: 'voice-segment', t: 1500, payload: { tStart: 1500, tEnd: 2500, transcript: 'clearing it again' } } as any),
+    ];
+    expect(buildAnchorMap(events).get('e1500')).toBe('unchecking "Remember me"');
+  });
+
   it('still prefers an error over a checkbox change', () => {
     const events: SessionEvent[] = [
       ev({ type: 'input', t: 4000, payload: { descriptor: { tag: 'input', text: 'Remember me' }, value: 'on', redacted: false, inputType: 'checkbox', checked: true } } as any),

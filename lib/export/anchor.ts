@@ -78,7 +78,10 @@ type InputEvent = Extract<SessionEvent, { type: 'input' }>;
 
 /**
  * The checkbox change `click` made, if any: the first one recorded on the same
- * control (same selector) at or after the click, within the input debounce.
+ * control (same selector) after the click, within the input debounce. A change
+ * in the click's own millisecond is excluded: the click flushed it, so an
+ * earlier click made it. Timestamps decide this because the store does not keep
+ * a stable order for events that share a millisecond.
  * Clicking a box's <label> also dispatches a click on the box itself, so label
  * clicks are covered without matching on text.
  */
@@ -88,7 +91,7 @@ function changeMadeBy(click: ClickEvent, changes: InputEvent[]): InputEvent | un
   let first: InputEvent | undefined;
   for (const c of changes) {
     const dt = c.t - click.t;
-    if (dt < 0 || dt > CLICK_TO_CHANGE_MS) continue;
+    if (dt <= 0 || dt > CLICK_TO_CHANGE_MS) continue;
     if (c.tabId !== click.tabId || c.payload.descriptor.selector !== selector) continue;
     if (!first || c.t < first.t) first = c;
   }
