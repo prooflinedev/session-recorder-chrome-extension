@@ -99,7 +99,10 @@ function isUnsupportedVerboseJsonError(status: number, body: string): boolean {
     /response_format(?:\s+['"]?verbose_json['"]?)?(?:\s*:\s*|\s+)(?:must be|only supports|supported values)\b/i.test(
       text,
     ) ||
-    /supported values\s+(?:for|of)\s+response_format\b/i.test(text)
+    /supported values\s+(?:for|of)\s+response_format\b/i.test(text) ||
+    /invalid value:\s*['"]verbose_json['"]\.\s*supported values are:\s*[^.\n]*['"]json['"]/i.test(
+      text,
+    )
   );
 }
 

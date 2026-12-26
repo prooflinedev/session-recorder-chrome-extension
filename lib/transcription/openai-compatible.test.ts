@@ -187,6 +187,32 @@ describe('openai-compatible', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('retries an invalid verbose_json value when the endpoint lists json as supported', async () => {
+    const formats: (FormDataEntryValue | null)[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const format = (init.body as FormData).get('response_format');
+      formats.push(format);
+      if (format === 'verbose_json') {
+        return Response.json(
+          {
+            error: {
+              message: "Invalid value: 'verbose_json'. Supported values are: 'json' and 'text'.",
+            },
+          },
+          { status: 400 },
+        );
+      }
+      return Response.json({ text: 'Recovered' });
+    });
+
+    const result = await new OpenAiCompatibleProvider().transcribe(
+      new Blob(['audio'], { type: 'audio/webm' }),
+      { ...baseCfg, baseUrl: 'https://stt.example.com/v1', model: 'gpt-local-transcribe' },
+    );
+    expect(formats).toEqual(['verbose_json', 'json']);
+    expect(result.text).toBe('Recovered');
+  });
+
   it('falls back once on HTTP 422 message rejection without error.param and surfaces retry errors', async () => {
     const retryOkMock = vi.fn(async (_url: string, init?: RequestInit) => {
       const format = (init?.body as FormData).get('response_format');
@@ -310,6 +336,7 @@ describe('openai-compatible', () => {
   });
 
   it.each([
+    "Invalid value: 'verbose_json'. Supported values are: 'text' and 'srt'.",
     JSON.stringify({
       error: {
         param: 'language',
