@@ -7,14 +7,15 @@
 import React, { useState } from 'react';
 import { formatClock } from '@/lib/export/markdown';
 import type { Session } from '@/lib/session/types';
-import { useSessionList } from './useSessionList';
+import type { useSessionList } from './useSessionList';
 
 interface SessionListProps {
+  history: ReturnType<typeof useSessionList>;
   onOpen: (sessionId: string) => void;
 }
 
-export function SessionList({ onOpen }: SessionListProps): React.JSX.Element {
-  const { sessions, loading, remove, now } = useSessionList();
+export function SessionList({ onOpen, history }: SessionListProps): React.JSX.Element {
+  const { sessions, loading, remove, now } = history;
   const [query, setQuery] = useState('');
 
   if (loading && sessions.length === 0) {
