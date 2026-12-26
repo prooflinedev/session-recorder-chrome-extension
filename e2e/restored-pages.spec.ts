@@ -56,6 +56,8 @@ test('records interactions on a page restored from the back/forward cache', asyn
   await expect(page.locator('#apply')).toBeVisible();
   // The checkout page must come back from the cache, not from a fresh load.
   expect(await restoredCount(page)).toBe(1);
+  // The restored page asks the background before it records again.
+  await page.waitForTimeout(500);
   await applyPromo(page);
 
   await dispatch(background, { kind: 'session/stop' });
@@ -127,6 +129,8 @@ test('records each action once across repeated Back and Forward', async ({
   await page.goBack({ waitUntil: 'commit' });
   await expect(page.locator('#apply')).toBeVisible();
   expect(await restoredCount(page)).toBe(2);
+  // The restored page asks the background before it records again.
+  await page.waitForTimeout(500);
   await applyPromo(page);
 
   await dispatch(background, { kind: 'session/stop' });
