@@ -76,25 +76,23 @@ const CLICK_TO_CHANGE_MS = 1000;
 type ClickEvent = Extract<SessionEvent, { type: 'click' }>;
 type InputEvent = Extract<SessionEvent, { type: 'input' }>;
 
-/** A checkbox or radio change counts as much as the click that made it. */
-function priorityOf(e: SessionEvent): number {
-  if (e.type === 'input' && checkedState(e.payload)) return PRIORITY.click ?? 0;
-  return PRIORITY[e.type] ?? 0;
-}
-
 /**
- * True when `change` is the checkbox change `click` made: it follows the click
- * on the same control, clicked directly (same selector) or through its label
- * (same text).
+ * The checkbox change `click` made, if any: the first one recorded on the same
+ * control (same selector) at or after the click, within the input debounce.
+ * Clicking a box's <label> also dispatches a click on the box itself, so label
+ * clicks are covered without matching on text.
  */
-function madeChange(click: ClickEvent, change: InputEvent): boolean {
-  if (click.tabId !== change.tabId) return false;
-  const dt = change.t - click.t;
-  if (dt < 0 || dt > CLICK_TO_CHANGE_MS) return false;
-  const c = click.payload.descriptor;
-  const i = change.payload.descriptor;
-  if (c.selector && c.selector === i.selector) return true;
-  return !!c.text && c.text === i.text;
+function changeMadeBy(click: ClickEvent, changes: InputEvent[]): InputEvent | undefined {
+  const selector = click.payload.descriptor.selector;
+  if (!selector) return undefined;
+  let first: InputEvent | undefined;
+  for (const c of changes) {
+    const dt = c.t - click.t;
+    if (dt < 0 || dt > CLICK_TO_CHANGE_MS) continue;
+    if (c.tabId !== click.tabId || c.payload.descriptor.selector !== selector) continue;
+    if (!first || c.t < first.t) first = c;
+  }
+  return first;
 }
 
 /**
@@ -108,16 +106,14 @@ export function buildAnchorMap(events: SessionEvent[]): Map<string, string> {
   if (voices.length === 0) return out;
 
   // A click that ticked or cleared a box reads as that change, which says how
-  // the box ended up. Other clicks keep their own label.
+  // the box ended up. The click keeps its own priority and timing; the change
+  // event itself keeps the low input priority, so it never outranks a click.
   const changes = events.filter(
     (e): e is InputEvent => e.type === 'input' && checkedState(e.payload) !== undefined,
   );
   const labelOf = (e: SessionEvent): string | undefined => {
-    if (e.type === 'click') {
-      const change = changes.find((c) => madeChange(e, c));
-      if (change) return briefEventLabel(change);
-    }
-    return briefEventLabel(e);
+    const change = e.type === 'click' ? changeMadeBy(e, changes) : undefined;
+    return briefEventLabel(change ?? e);
   };
 
   for (const v of voices) {
@@ -128,7 +124,7 @@ export function buildAnchorMap(events: SessionEvent[]): Map<string, string> {
     for (const e of events) {
       if (e.type === 'voice-segment') continue;
       if (e.t < from || e.t > to) continue;
-      const pr = priorityOf(e);
+      const pr = PRIORITY[e.type] ?? 0;
       if (pr === 0) continue;
       const label = labelOf(e);
       if (!label) continue;
