@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   FEED_HIGHLIGHT_LIMIT,
   FEED_RECENT_LIMIT,
+  SessionFeed,
   appendToFeed,
   emptyFeed,
   feedEvents,
@@ -213,7 +214,7 @@ describe('restoreFeed', () => {
     const crash = ev('error', { message: 'before restart', origin: 'exception' });
     const marker = ev('marker', { name: 'here' });
     const stored = [crash, marker, ...Array.from({ length: 40 }, () => request(200))];
-    const restored = restoreFeed(stored, emptyFeed());
+    const restored = restoreFeed(stored, []);
 
     expect(restored.tally).toEqual({ problem: 1, note: 1 });
     expect(feedEvents(restored, 'problem')).toEqual([crash]);
@@ -224,11 +225,119 @@ describe('restoreFeed', () => {
     const stored = [ev('error', { message: 'old', origin: 'exception' })];
     const both = ev('console', { level: 'error', text: 'flushed while reading' });
     const fresh = ev('note', { text: 'after restart' });
-    const live = feedOf([both, fresh]);
-    const restored = restoreFeed([...stored, both], live);
+    const restored = restoreFeed([...stored, both], [both, fresh]);
 
     expect(restored.tally).toEqual({ problem: 2, note: 1 });
     expect(feedEvents(restored, 'problem').map((e) => e.id)).toEqual([stored[0]!.id, both.id]);
     expect(feedEvents(restored, 'note')).toEqual([fresh]);
+  });
+});
+
+describe('SessionFeed', () => {
+  const inSession = (sessionId: string, event: SessionEvent) => ({ ...event, sessionId }) as SessionEvent;
+
+  /** A storage read that finishes when the test says so. */
+  function deferredRead() {
+    let resolve!: (events: SessionEvent[]) => void;
+    let reject!: (error: Error) => void;
+    const result = new Promise<SessionEvent[]>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { read: () => result, resolve, reject };
+  }
+
+  it('rejects a transcript that finishes after another recording has started', () => {
+    const feed = new SessionFeed();
+    feed.begin('a');
+    const spoken = inSession('a', voice('v-a'));
+    expect(feed.apply(spoken)).toBe(true);
+
+    feed.begin('b');
+    const transcribed = inSession('a', voice('v-a', { transcript: 'from recording A' }));
+    expect(feed.apply(transcribed)).toBe(false);
+    expect(feed.current).toEqual(emptyFeed());
+
+    const note = inSession('b', ev('note', { text: 'from recording B' }));
+    expect(feed.apply(note)).toBe(true);
+    expect(feedEvents(feed.current, 'note')).toEqual([note]);
+  });
+
+  it('keeps a note followed by 30 routine requests during the storage read', async () => {
+    const feed = new SessionFeed();
+    feed.begin('s');
+    const storage = deferredRead();
+    const restoring = feed.restore(storage.read);
+    const note = ev('note', { text: 'typed while restoring' });
+    feed.apply(note);
+    for (let i = 0; i < FEED_RECENT_LIMIT; i++) feed.apply(request(200));
+    expect(feed.current.tally.note).toBe(1);
+    const crash = { ...ev('error', { message: 'before restart', origin: 'exception' }), t: 0 } as SessionEvent;
+    storage.resolve([crash]);
+    await restoring;
+
+    expect(feed.current.tally).toEqual({ problem: 1, note: 1 });
+    expect(feedEvents(feed.current, 'note')).toEqual([note]);
+    expect(feedEvents(feed.current, 'problem')).toEqual([crash]);
+  });
+
+  it('counts every highlight captured during the read, even past the lane cap', async () => {
+    const feed = new SessionFeed();
+    feed.begin('s');
+    const storage = deferredRead();
+    const restoring = feed.restore(storage.read);
+    const errors = Array.from({ length: FEED_HIGHLIGHT_LIMIT + 5 }, (_, i) =>
+      ev('console', { level: 'error', text: `e${i}` }),
+    );
+    errors.forEach((e) => feed.apply(e));
+    // Some of them were already flushed when storage was read.
+    storage.resolve(errors.slice(0, 50));
+    await restoring;
+
+    expect(feed.current.tally.problem).toBe(FEED_HIGHLIGHT_LIMIT + 5);
+    expect(feedEvents(feed.current, 'problem').map((e) => e.id)).toEqual(errors.slice(5).map((e) => e.id));
+  });
+
+  it('applies a transcript that arrives during the read to the stored segment', async () => {
+    const feed = new SessionFeed();
+    feed.begin('s');
+    const storage = deferredRead();
+    const restoring = feed.restore(storage.read);
+    const pending = voice('v-stored');
+    const transcribed = { ...pending, payload: { ...pending.payload, transcript: 'done' } } as SessionEvent;
+    feed.apply(transcribed);
+    const later = ev('note', { text: 'later' });
+    storage.resolve([pending, later]);
+    await restoring;
+
+    expect(feedEvents(feed.current, 'note')).toEqual([transcribed, later]);
+    expect(feed.current.tally.note).toBe(2);
+  });
+
+  it('discards a read that finishes after another recording has started', async () => {
+    const feed = new SessionFeed();
+    feed.begin('a');
+    const storage = deferredRead();
+    const restoring = feed.restore(storage.read);
+    feed.begin('b');
+    const note = inSession('b', ev('note', { text: 'B' }));
+    feed.apply(note);
+    storage.resolve([inSession('a', ev('note', { text: 'A' }))]);
+    await restoring;
+
+    expect(feedEvents(feed.current, 'note')).toEqual([note]);
+  });
+
+  it('keeps what was captured when storage cannot be read', async () => {
+    const feed = new SessionFeed();
+    feed.begin('s');
+    const storage = deferredRead();
+    const restoring = feed.restore(storage.read);
+    const note = ev('note', { text: 'still here' });
+    feed.apply(note);
+    storage.reject(new Error('IndexedDB unavailable'));
+    await restoring;
+
+    expect(feedEvents(feed.current, 'note')).toEqual([note]);
   });
 });

@@ -103,3 +103,79 @@ test('filters the live timeline to problems and notes', async ({
 
   await dispatch(background, { kind: 'session/stop' });
 });
+
+test('keeps a late transcript out of the next recording', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  const demo = await context.newPage();
+  await demo.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const panel = await context.newPage();
+  await panel.goto(extUrl(extensionId, 'sidepanel.html'));
+
+  // Hold the provider's answer until the second recording is running.
+  await background.evaluate(async () => {
+    await chrome.storage.local.set({
+      transcription: { provider: 'deepgram', apiKey: 'test-only', model: 'nova-3' },
+    });
+    const scope = globalThis as unknown as { __requested?: boolean; __release?: () => void };
+    const released = new Promise<void>((resolve) => { scope.__release = resolve; });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.startsWith('https://api.deepgram.com/')) return realFetch(input, init);
+      scope.__requested = true;
+      await released;
+      return Response.json({
+        results: { channels: [{ alternatives: [{ transcript: 'Spoken in recording A', words: [] }] }] },
+      });
+    };
+  });
+
+  const first = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  await dispatch(background, {
+    kind: 'audio/segment',
+    sessionId: first.session!.id,
+    tStart: 0,
+    tEnd: 1000,
+    dataUrl: 'data:audio/webm;base64,AAAA',
+    mime: 'audio/webm',
+  });
+  await expect
+    .poll(() => background.evaluate(() => (globalThis as unknown as { __requested?: boolean }).__requested))
+    .toBe(true);
+  await dispatch(background, { kind: 'session/stop' });
+
+  const second = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(second.ok).toBe(true);
+  await dispatch(background, { kind: 'note/add', text: 'Written in recording B' });
+  await background.evaluate(() => (globalThis as unknown as { __release: () => void }).__release());
+
+  // The transcript is saved with the recording it was spoken in...
+  await expect
+    .poll(async () => {
+      const { events } = await dispatch<{ events: { type: string; payload: { transcript?: string } }[] }>(
+        background,
+        { kind: 'events/get', sessionId: first.session!.id },
+      );
+      return events.find((e) => e.type === 'voice-segment')?.payload.transcript;
+    })
+    .toBe('Spoken in recording A');
+
+  // ...and neither the live panel nor a reopened one shows it in this recording.
+  const notes = panel.getByRole('tab', { name: /^Notes/ });
+  const feed = panel.getByRole('tabpanel');
+  // A marker sent afterwards proves the panel has processed everything before it.
+  await dispatch(background, { kind: 'marker/add', name: 'After the transcript' });
+  for (const reopen of [false, true]) {
+    if (reopen) await panel.reload();
+    await notes.click();
+    await expect(feed.getByText('After the transcript')).toBeVisible();
+    await expect(feed.getByText('Written in recording B')).toBeVisible();
+    await expect(feed.getByText('Spoken in recording A')).toHaveCount(0);
+    await expect(notes).toHaveText('Notes2');
+  }
+  await dispatch(background, { kind: 'session/stop' });
+});

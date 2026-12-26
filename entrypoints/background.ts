@@ -48,7 +48,7 @@ import type {
   VoiceSegmentPayload,
 } from '@/lib/session/types';
 import { PROTECTED_TYPES, isDictatedSpeech, scoreEvent } from '@/lib/session/events';
-import { appendToFeed, emptyFeed, restoreFeed, type LiveFeed } from '@/lib/session/live-feed';
+import { SessionFeed } from '@/lib/session/live-feed';
 import {
   makeDefaultSettings,
   STORAGE_KEYS,
@@ -181,7 +181,7 @@ class Orchestrator {
 
   private writer: EventWriter | null = null;
   /** Live timeline: newest events plus retained problems and notes. */
-  private feed: LiveFeed = emptyFeed();
+  private readonly feed = new SessionFeed();
 
   /** Most recently activated session tab, for resolving "the active tab". */
   private lastActiveSessionTab: number | undefined;
@@ -332,7 +332,7 @@ class Orchestrator {
     }
 
     // Live timeline.
-    this.feed = appendToFeed(this.feed, event);
+    this.feed.apply(event);
     broadcast({ kind: 'event/tick', event, counts: session.counts });
 
     // Let the screenshot policy react to the just-recorded event.
@@ -342,7 +342,9 @@ class Orchestrator {
   }
 
   private updateFeedEvent(event: SessionEvent): void {
-    this.feed = appendToFeed(this.feed, event);
+    // A transcript can finish after its recording stopped and another started.
+    // It is saved with its own recording, but must not reach this timeline.
+    if (!this.feed.apply(event)) return;
     // Re-broadcast so the live timeline reflects the change (for example a
     // voice segment whose transcript just finished). The store upserts by id.
     if (this.current) {
@@ -410,7 +412,7 @@ class Orchestrator {
     this.videoOn = false;
     this.annotating = false;
     this.pointing = false;
-    this.feed = emptyFeed();
+    this.feed.begin(session.id);
     this.lastActiveSessionTab = tabId;
     this.lastAnnotationShot = undefined;
     this.lastError = undefined;
@@ -2071,7 +2073,7 @@ class Orchestrator {
       this.videoOn = false;
       this.annotating = false;
     this.pointing = false;
-      this.feed = emptyFeed();
+      this.feed.begin(live.id);
       this.lastError = undefined;
       this.lastAnnotationShot = undefined;
       this.writer = new EventWriter();
@@ -2081,8 +2083,7 @@ class Orchestrator {
 
       // Restore the timeline's problems, notes and counts from the recording.
       // Events captured while this reads are merged rather than overwritten.
-      const stored = await getEvents(live.id).catch(() => []);
-      if (this.current === live) this.feed = restoreFeed(stored, this.feed);
+      await this.feed.restore(() => getEvents(live.id));
 
       const primary =
         live.tabs.find((t) => t.role === 'primary') ?? live.tabs[0];
@@ -2204,7 +2205,7 @@ class Orchestrator {
     const session = this.current ?? this.lastStopped;
     return {
       session,
-      feed: this.feed,
+      feed: this.feed.current,
       recording:
         !!session &&
         (session.status === 'recording' || session.status === 'paused'),

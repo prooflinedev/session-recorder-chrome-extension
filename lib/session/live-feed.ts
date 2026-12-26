@@ -120,12 +120,62 @@ function evicted(list: SessionEvent[], event: SessionEvent, limit: number): bool
 
 /**
  * Rebuild the feed for a recording that resumes after a service-worker
- * restart. `stored` is the session's persisted events in time order; `live`
- * is the feed collected while they were being read, which may overlap them.
- * Counts stay exact, because a replacement for a known id is not recounted.
+ * restart. `stored` is the session's persisted events in time order; `captured`
+ * is every event applied while they were being read, which may overlap them.
+ * They are merged by id before replaying, so nothing is lost to the buffer
+ * limits or counted twice.
  */
-export function restoreFeed(stored: SessionEvent[], live: LiveFeed): LiveFeed {
-  return live.recent.reduce(appendToFeed, stored.reduce(appendToFeed, emptyFeed()));
+export function restoreFeed(stored: SessionEvent[], captured: SessionEvent[]): LiveFeed {
+  const merged = new Map<string, SessionEvent>();
+  for (const event of stored) merged.set(event.id, event);
+  for (const event of captured) merged.set(event.id, event);
+  return [...merged.values()].reduce(appendToFeed, emptyFeed());
+}
+
+/**
+ * The background's live feed, bound to one recording at a time.
+ *
+ * Work started in one recording can finish in the next: a transcript for
+ * recording A may arrive after B has started. Events are therefore accepted
+ * only for the recording the feed currently belongs to.
+ */
+export class SessionFeed {
+  private sessionId: string | undefined;
+  private feed: LiveFeed = emptyFeed();
+  /** Events applied while `restore` reads storage; undefined otherwise. */
+  private captured: SessionEvent[] | undefined;
+
+  get current(): LiveFeed {
+    return this.feed;
+  }
+
+  /** Start an empty feed for a recording and abandon any unfinished restore. */
+  begin(sessionId: string): void {
+    this.sessionId = sessionId;
+    this.feed = emptyFeed();
+    this.captured = undefined;
+  }
+
+  /** Add or replace an event. Returns false if it belongs to another recording. */
+  apply(event: SessionEvent): boolean {
+    if (event.sessionId !== this.sessionId) return false;
+    this.captured?.push(forDisplay(event));
+    this.feed = appendToFeed(this.feed, event);
+    return true;
+  }
+
+  /**
+   * Rebuild from storage, keeping everything applied while it was being read.
+   * If storage can't be read, the feed keeps what was captured.
+   */
+  async restore(read: () => Promise<SessionEvent[]>): Promise<void> {
+    const captured: SessionEvent[] = [];
+    this.captured = captured;
+    const stored = await read().catch(() => []);
+    if (this.captured !== captured) return; // another recording began meanwhile
+    this.captured = undefined;
+    this.feed = restoreFeed(stored, captured);
+  }
 }
 
 /** The events a filter shows, oldest first. */
