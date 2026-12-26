@@ -146,6 +146,21 @@ describe('summary providers', () => {
     ])
       expect(() => parseIssueDraft(value)).toThrow();
   });
+  it('shows both 101 and the WebSocket failure in compact diagnostics', () => {
+    const { session, events } = new SessionBuilder()
+      .net('GET', 'wss://example.com/chat', { status: 101 })
+      .build();
+    const request = events.find((event) => event.type === 'net-request')!;
+    request.payload.websocket = true;
+    request.payload.failed = true;
+
+    const line = summaryEvidence(session, events, [])
+      .split('\n')
+      .find((row) => row.includes('GET wss://example.com/chat'));
+    expect(line).toMatch(/\b101\b/);
+    expect(line).toMatch(/\bfailed\b/i);
+  });
+
   it('keeps late failures in a bounded long-recording excerpt', () => {
     const builder = new SessionBuilder();
     for (let i = 0; i < 100; i++) builder.note('x'.repeat(2000));

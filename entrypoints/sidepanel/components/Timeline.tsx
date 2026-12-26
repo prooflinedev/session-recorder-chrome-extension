@@ -44,7 +44,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { formatClock } from '@/lib/export/markdown';
-import { assertNever, checkedState } from '@/lib/session/events';
+import { assertNever, checkedState, netMeta } from '@/lib/session/events';
 import { feedEvents, type FeedFilter, type FeedLane, type LiveFeed } from '@/lib/session/live-feed';
 import type { SessionEvent } from '@/lib/session/types';
 import { useSidepanel } from '../store';
@@ -428,12 +428,6 @@ function pathOf(url: string): string {
   }
 }
 
-function netMeta(status: number | undefined, ms: number | undefined): string {
-  const s = typeof status === 'number' ? String(status) : '';
-  const t = typeof ms === 'number' ? `${Math.round(ms)}ms` : '';
-  return [s, t].filter(Boolean).join(' · ');
-}
-
 function visualFor(e: SessionEvent): Visual {
   switch (e.type) {
     case 'click':
@@ -517,7 +511,7 @@ function visualFor(e: SessionEvent): Visual {
       return {
         Icon: Globe,
         label: truncate(`${p.method} ${pathOf(p.url)}`, 44),
-        meta: p.failed ? 'failed' : netMeta(p.status, p.timing?.durationMs),
+        meta: netMeta(p),
         tone: bad ? 'error' : 'default',
       };
     }

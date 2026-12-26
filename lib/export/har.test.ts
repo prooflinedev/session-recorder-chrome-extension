@@ -137,6 +137,25 @@ describe('buildHar', () => {
     expect(entry.response.httpVersion).toBe('http/1.1');
   });
 
+  it.each([
+    { status: 403, failed: true, expected: 403 },
+    { status: 101, failed: false, expected: 101 },
+    { status: 101, failed: true, expected: 101 },
+    { status: undefined, failed: true, expected: 0 },
+  ])('exports WebSocket status $status with failed=$failed', ({ status, failed, expected }) => {
+    const { session, events } = new SessionBuilder()
+      .net('GET', 'wss://example.com/chat')
+      .build();
+    const p = firstRequest(events);
+    p.websocket = true;
+    p.status = status;
+    p.failed = failed;
+    const [entry] = (buildHar(session, events) as any).log.entries;
+
+    expect(entry.response.status).toBe(expected);
+    expect(entry.response._error).toBe(failed ? 'Request failed' : undefined);
+  });
+
   it('flags partial bodies and network failures', () => {
     const { session, events } = new SessionBuilder()
       .net('GET', 'https://api.example.com/report')

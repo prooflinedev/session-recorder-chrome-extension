@@ -61,7 +61,7 @@ function entry(session: Session, t: number, p: NetRequestPayload): object {
       bodySize: request ? request.size : 0,
     },
     response: {
-      status: p.status ?? (p.websocket ? 101 : 0),
+      status: p.status ?? 0,
       statusText: p.statusText ?? '',
       httpVersion,
       cookies: [],

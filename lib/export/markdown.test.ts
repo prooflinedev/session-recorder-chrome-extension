@@ -298,6 +298,43 @@ describe('renderReport', () => {
     expect(md).toMatch(/## \[00:00\] NAV https:\/\/app\.example\.com\/cart/);
   });
 
+  it('shows both 101 and the WebSocket failure on the request line', () => {
+    const input = buildSession();
+    input.events = [
+      ev({
+        t: 3000,
+        tabId: 1,
+        type: 'net-request',
+        payload: {
+          requestId: 'ws-1',
+          method: 'GET',
+          url: 'wss://example.com/chat',
+          websocket: true,
+          status: 101,
+          failed: true,
+          requestHeaders: [],
+          responseHeaders: [],
+        },
+      }),
+    ];
+
+    const line = renderReport(input)
+      .split('\n')
+      .find((row) => row.includes('GET /chat [ws]'));
+    expect(line).toMatch(/\bfailed\b/i);
+    expect(line).toMatch(/\b101\b/);
+  });
+
+  it.each([101, 403])('shows %i and FAILED in the Network Index', (status) => {
+    const input = buildSession();
+    const request = input.events.find((e) => e.type === 'net-request')!;
+    Object.assign(request.payload, {
+      status, websocket: true, failed: true, method: 'GET', url: 'wss://example.com/chat',
+    });
+    const index = renderReport(input).split('## Appendix: Network Index')[1];
+    expect(index).toContain(`${status} FAILED GET wss://example.com/chat`);
+  });
+
   it('renders the network request with method, status and body', () => {
     const md = renderReport(buildSession());
     expect(md).toContain('500 POST /v1/orders');
