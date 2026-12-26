@@ -49,6 +49,26 @@ describe('anchor', () => {
     expect(briefEventLabel(box(false))).toBe('unchecking "Remember me"');
   });
 
+  it('anchors narration to a checkbox change rather than the click that made it', () => {
+    const remember = { tag: 'input', id: 'remember', text: 'Remember me' };
+    const events: SessionEvent[] = [
+      ev({ type: 'click', t: 5000, payload: { descriptor: remember, modifiers: [] } } as any),
+      ev({ type: 'voice-segment', t: 5100, payload: { tStart: 5100, tEnd: 7000, transcript: 'turning this off' } } as any),
+      // The change is recorded when the input debounce flushes, after the click.
+      ev({ type: 'input', t: 5800, payload: { descriptor: remember, value: 'on', redacted: false, inputType: 'checkbox', checked: false } } as any),
+    ];
+    expect(buildAnchorMap(events).get('e5100')).toBe('unchecking "Remember me"');
+  });
+
+  it('still prefers an error over a checkbox change', () => {
+    const events: SessionEvent[] = [
+      ev({ type: 'input', t: 4000, payload: { descriptor: { tag: 'input', text: 'Remember me' }, value: 'on', redacted: false, inputType: 'checkbox', checked: true } } as any),
+      ev({ type: 'error', t: 4300, payload: { origin: 'exception', message: 'TypeError: x is undefined' } } as any),
+      ev({ type: 'voice-segment', t: 4100, payload: { tStart: 4100, tEnd: 6000, transcript: 'see the crash' } } as any),
+    ];
+    expect(buildAnchorMap(events).get('e4100')).toContain('error fired');
+  });
+
   it('describes nav and mutating/failed requests', () => {
     expect(briefEventLabel(ev({ type: 'nav', t: 0, payload: { url: 'https://a.com/dashboard' } } as any))).toBe('on /dashboard');
     expect(briefEventLabel(ev({ type: 'net-request', t: 0, payload: { requestId: '1', method: 'POST', url: 'https://a.com/api/pay', status: 500, requestHeaders: [], responseHeaders: [] } } as any))).toContain('500 POST /api/pay');

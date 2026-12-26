@@ -67,6 +67,18 @@ const PRIORITY: Partial<Record<SessionEvent['type'], number>> = {
 const WINDOW_MS = 1500;
 
 /**
+ * A checkbox or radio change outranks the click that made it: both describe
+ * the same action, but only the change says whether the box ended up ticked.
+ * It still yields to errors and annotations.
+ */
+const CHECKED_INPUT_PRIORITY = 4.5;
+
+function priorityOf(e: SessionEvent): number {
+  if (e.type === 'input' && checkedState(e.payload)) return CHECKED_INPUT_PRIORITY;
+  return PRIORITY[e.type] ?? 0;
+}
+
+/**
  * For each voice-segment event id, the anchor phrase describing what the user
  * was doing while speaking it. Events within ±1.5s of the segment window are
  * considered; the highest-priority one wins.
@@ -84,7 +96,7 @@ export function buildAnchorMap(events: SessionEvent[]): Map<string, string> {
     for (const e of events) {
       if (e.type === 'voice-segment') continue;
       if (e.t < from || e.t > to) continue;
-      const pr = PRIORITY[e.type] ?? 0;
+      const pr = priorityOf(e);
       if (pr === 0) continue;
       const label = briefEventLabel(e);
       if (!label) continue;
