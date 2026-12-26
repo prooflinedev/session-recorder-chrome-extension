@@ -77,6 +77,7 @@ annotation closes.
 | `value`     | `string`            | The recorded value, or the redaction marker when `redacted` is true. |
 | `redacted`  | `boolean`           | True for sensitive fields, such as passwords or tokens, per `isSensitiveInput`. When true, `value` holds the marker, never the real input. |
 | `inputType` | `string` (optional) | The `<input type=…>`, for example `password` or `email`. |
+| `checked`   | `boolean` (optional) | For a checkbox or radio button, its state after the change. Its `value` (often the default `on`) is the same whether it was ticked or cleared, so only this field tells the two apart. Absent for other fields and when `redacted` is true. |
 
 ### `scroll`
 `ScrollPayload` records a scroll gesture. It has the lowest importance, and the
@@ -194,10 +195,11 @@ bodies before emit.
 | `responseHeaders`| `NetHeader[]`           | Response headers (redacted). |
 | `requestBody`    | `NetBody` (optional)    | Request body (see below). |
 | `responseBody`   | `NetBody` (optional)    | Response body (see below). |
-| `timing`         | `{ startedAt: number; durationMs?: number }` (optional) | Timing. |
+| `timing`         | `{ startedAt: number; durationMs?: number; phases?: NetTimingPhases }` (optional) | Start (epoch ms) and duration until the body finished or the next redirect hop began. `phases` is present when Chrome reported network timing. |
+| `protocol`       | `string` (optional)     | Response protocol as Chrome reports it: `http/1.1`, `h2`, `h3`, and so on. |
 | `initiator`      | `string` (optional)     | Initiator type or description. |
 | `failed`         | `boolean` (optional)    | True when the request failed with a network error. Scores highest. |
-| `failureReason`  | `string` (optional)     | CDP failure reason when `failed`. |
+| `failureReason`  | `string` (optional)     | CDP failure reason when `failed`, plus Chrome's block reason when it gives one: `net::ERR_FAILED (CORS: PreflightMissingAllowOriginHeader)`, or `blocked: csp` when the error text is empty. |
 | `fromCache`      | `boolean` (optional)    | Served from cache. |
 | `mime`           | `string` (optional)     | Response MIME type. |
 | `websocket`      | `boolean` (optional)    | True for WebSocket connections. |
@@ -214,6 +216,12 @@ bodies before emit.
 - `originalSize` is the original size in bytes, before truncation
 - `assetId` is the id of the full body, stored as a `net-body` asset when it overflowed the inline cap
 - `base64` is true when `text` is base64 (a binary body)
+
+`NetTimingPhases` is `{ blocked, dns, connect, ssl, send, wait }`, whole milliseconds named after HAR 1.2 `timings`:
+- `blocked` runs from the request's start, including queueing and proxy negotiation, to its first DNS, connect or send activity
+- `dns`, `connect` and `ssl` are -1 when they did not happen, as on a reused connection. `connect` includes `ssl`
+- `send` is the time to send the request and `wait` the time from then until the response headers arrived
+- `phases` is absent when nothing was sent over the network, such as for a memory-cache or service-worker response
 
 `WsFrame` is `{ dir: 'sent' | 'recv'; opcode: number; ts: number; text?: string; truncated?: boolean }`. `ts` is milliseconds from session start.
 

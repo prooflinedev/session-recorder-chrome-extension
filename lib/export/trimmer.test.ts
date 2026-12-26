@@ -213,6 +213,58 @@ describe('trimmer', () => {
     }
   });
 
+  it('reduces a JSON body over the L1 cap to a shape summary at L2', () => {
+    const body = JSON.stringify({
+      items: Array.from({ length: 250 }, (_, id) => ({
+        id,
+        name: `item-${id}`,
+      })),
+      total: 250,
+    });
+    expect(new TextEncoder().encode(body).length).toBeGreaterThan(4 * 1024);
+
+    const b = new SessionBuilder();
+    b.net('POST', 'https://api.example.com/api/orders', {
+      status: 201,
+      reqBody: body,
+      resBody: body,
+      mime: 'application/json',
+    });
+    const { session, events, assets } = b.build();
+    const ctx: TrimContext = {
+      assetsById: new Map(
+        assets.map((a) => {
+          const { blob: _blob, ...meta } = a;
+          return [a.id, meta];
+        }),
+      ),
+      settings: session.settings,
+    };
+    const payloadAt = (level: VerbosityLevel) => {
+      const out = applyLevel(events, level, ctx);
+      const net = out.find((e) => e.type === 'net-request');
+      if (!net || net.type !== 'net-request')
+        throw new Error(`no net-request at ${level}`);
+      return net.payload;
+    };
+
+    const l1 = payloadAt('L1');
+    expect(l1.bodyShape).toBeUndefined();
+    expect(l1.responseBody?.truncated).toBe(true);
+    expect(new TextEncoder().encode(l1.responseBody?.text ?? '').length).toBeLessThanOrEqual(
+      4 * 1024,
+    );
+
+    const l2 = payloadAt('L2');
+    expect(l2.bodyShape).toEqual({
+      request: expect.stringContaining('Array(250)'),
+      response: expect.stringContaining('Array(250)'),
+    });
+    expect(l2.requestBody?.text).toBe('«body reduced to shape summary»');
+    expect(l2.responseBody?.text).toBe('«body reduced to shape summary»');
+    expect(l2.responseBody?.truncated).toBe(true);
+  });
+
   it('collapses repeated requests into a single marker event', () => {
     const { events, ctx } = buildFixture();
 

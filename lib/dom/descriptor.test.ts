@@ -71,6 +71,24 @@ describe('visibleText', () => {
     frag('<input placeholder="Search here">');
     expect(visibleText(document.querySelector('input')!)).toBe('Search here');
   });
+
+  it('names a checkbox by its wrapping label, not its "on" value', () => {
+    frag('<label><input type="checkbox" id="remember"> Remember   me</label>');
+    expect(visibleText(document.querySelector('input')!)).toBe('Remember me');
+  });
+
+  it('names a radio button by its label[for], not its value', () => {
+    frag(
+      '<input type="radio" id="ship-exp" name="ship" value="exp"><label for="ship-exp">Express</label>',
+    );
+    expect(visibleText(document.querySelector('input')!)).toBe('Express');
+  });
+
+  it('falls back to aria-label, never the value, for an unlabelled checkbox', () => {
+    frag('<input type="checkbox" id="bare" value="on"><input type="checkbox" id="named" aria-label="Select row">');
+    expect(visibleText(document.querySelector('#bare')!)).toBe('');
+    expect(visibleText(document.querySelector('#named')!)).toBe('Select row');
+  });
 });
 
 describe('isSensitiveInput', () => {

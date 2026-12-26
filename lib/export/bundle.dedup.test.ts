@@ -5,8 +5,10 @@
  * response body was captured as four byte-identical files (3 MB of pure dup).
  */
 import { describe, it, expect } from 'vitest';
+import { unzipSync } from 'fflate';
 
 import { buildBundle } from './bundle';
+import { zipFiles } from './zip';
 import type {
   Asset,
   Session,
@@ -35,6 +37,40 @@ function screenshotEvent(id: string, assetId: string, t: number): SessionEvent {
     type: 'screenshot',
     importance: scoreEvent({ type: 'screenshot', tabId: 1, payload }),
     payload,
+  };
+}
+
+function attachedFileEvent(
+  id: string,
+  assetId: string,
+  t: number,
+  fileName = `${id}.txt`,
+): SessionEvent {
+  return {
+    id: `e_${id}`,
+    sessionId: 'sess_dedup',
+    t,
+    type: 'file-attached',
+    importance: 1,
+    protected: true,
+    payload: {
+      assetId,
+      fileName,
+      mime: 'text/plain',
+      size: 16,
+    },
+  };
+}
+
+function textAsset(id: string, text: string, sha256?: string): Asset {
+  return {
+    id,
+    sessionId: 'sess_dedup',
+    kind: 'file',
+    mime: 'text/plain',
+    size: text.length,
+    blob: new Blob([text], { type: 'text/plain' }),
+    ...(sha256 ? { sha256 } : {}),
   };
 }
 
@@ -141,5 +177,79 @@ describe('buildBundle asset dedup', () => {
     for (const p of [p1, p3]) {
       expect(assetFiles.filter((f) => f.path === p).length).toBe(1);
     }
+  });
+
+  it('keeps distinct FNV-colliding files and their contents through ZIP export', async () => {
+    // These equally sized byte strings have the same 32-bit FNV-1a hash.
+    const first = 'd739ff68f245eb42';
+    const second = 'ed8381882beb2571';
+    const assets = [
+      textAsset('a1', first),
+      textAsset('a2', second),
+      textAsset('a3', second),
+    ];
+    const events = [
+      attachedFileEvent('first', 'a1', 100, 'collision.txt'),
+      attachedFileEvent('second', 'a2', 200, 'collision.txt'),
+      attachedFileEvent('duplicate', 'a3', 300, 'collision.txt'),
+    ];
+
+    const files = await buildBundle({
+      session: baseSession(),
+      events,
+      assets,
+      level: 'L0',
+    });
+    const assetFiles = files.filter((file) => file.bytes);
+    expect(assetFiles).toHaveLength(2);
+
+    const zip = unzipSync(await zipFiles(files, 'collision'));
+    const exported = JSON.parse(
+      new TextDecoder().decode(zip['collision/session.json']),
+    ) as { events: SessionEvent[] };
+    const refs = exported.events.map((event) =>
+      (event.payload as { assetId: string }).assetId,
+    );
+    expect(refs[0]).not.toBe(refs[1]);
+    expect(refs[1]).toBe(refs[2]);
+    expect(new TextDecoder().decode(zip[`collision/${refs[0]}`])).toBe(first);
+    expect(new TextDecoder().decode(zip[`collision/${refs[1]}`])).toBe(second);
+    for (const artifact of ['report.md', 'MANIFEST.md']) {
+      const text = new TextDecoder().decode(zip[`collision/${artifact}`]);
+      expect(text).toContain(refs[0]);
+      expect(text).toContain(refs[1]);
+    }
+  });
+
+  it('uses bytes when SHA-256 metadata conflicts or differs', async () => {
+    const claimedSha = '0'.repeat(64);
+    const assets = [
+      textAsset('a1', 'first attachment', claimedSha),
+      textAsset('a2', 'other attachment', claimedSha),
+      textAsset('a3', 'first attachment', '1'.repeat(64)),
+    ];
+    const events = [
+      attachedFileEvent('first', 'a1', 100),
+      attachedFileEvent('other', 'a2', 200),
+      attachedFileEvent('duplicate', 'a3', 300),
+    ];
+
+    const files = await buildBundle({
+      session: baseSession(),
+      events,
+      assets,
+      level: 'L0',
+    });
+    const assetFiles = files.filter((file) => file.bytes);
+    expect(assetFiles).toHaveLength(2);
+    const exported = JSON.parse(files.find((file) => file.path === 'session.json')!.text!) as {
+      events: SessionEvent[];
+    };
+    const refs = exported.events.map((event) =>
+      (event.payload as { assetId: string }).assetId,
+    );
+    expect(refs[0]).not.toBe(refs[1]);
+    expect(refs[0]).toBe(refs[2]);
+    expect(new Set(assetFiles.map((file) => file.path))).toEqual(new Set(refs));
   });
 });

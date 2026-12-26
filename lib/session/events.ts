@@ -1,8 +1,18 @@
-import type { EventType, RawEvent, SessionEvent } from './types';
+import type { EventType, InputPayload, RawEvent, SessionEvent } from './types';
 
 /** Speech dictated into a page comment; the annotation carries its text, so it is not narration. */
 export function isDictatedSpeech(e: SessionEvent): boolean {
   return e.type === 'voice-segment' && e.payload.dictation === true;
+}
+
+/**
+ * How a checkbox or radio change reads in a report: `'checked'` or
+ * `'unchecked'`. Undefined for other fields, redacted fields, and events
+ * recorded before the state was captured, which keep their value rendering.
+ */
+export function checkedState(p: InputPayload): 'checked' | 'unchecked' | undefined {
+  if (p.redacted || typeof p.checked !== 'boolean') return undefined;
+  return p.checked ? 'checked' : 'unchecked';
 }
 
 /**

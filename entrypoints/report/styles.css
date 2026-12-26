@@ -130,6 +130,19 @@ body {
 
 /* ---- Header ---- */
 
+.r-annotations {
+  margin-bottom: 1rem;
+}
+
+.r-annotations a {
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+
+[id^='annotation-'] {
+  scroll-margin-top: 8rem;
+}
+
 .r-head h1 {
   font-size: clamp(24px, 3.5vw, 32px);
   letter-spacing: -0.02em;
@@ -397,6 +410,13 @@ body {
   border: 1px solid var(--line);
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
   cursor: zoom-in;
+}
+
+.r-caption-link {
+  margin-left: auto;
+  color: var(--ink);
+  font-size: 12px;
+  text-underline-offset: 3px;
 }
 
 .r-shot video {

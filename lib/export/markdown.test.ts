@@ -9,6 +9,7 @@
  * error marker; and `formatClock` formats both `mm:ss` and `h:mm:ss`.
  */
 
+import { marked } from 'marked';
 import { describe, expect, it } from 'vitest';
 import type {
   AssetMeta,
@@ -336,6 +337,61 @@ describe('renderReport', () => {
     expect(md).toContain('[00:01] SELECT "the selected words" (p.intro, tab 1)');
   });
 
+  it('renders checkbox and radio changes as CHECK and UNCHECK with the label', () => {
+    const input = buildSession();
+    const remember = {
+      tag: 'input',
+      id: 'remember',
+      text: 'Remember me',
+      selector: '#remember',
+    };
+    const box = (t: number, checked: boolean): SessionEvent =>
+      ev({
+        t,
+        tabId: 1,
+        type: 'input',
+        payload: { descriptor: remember, value: 'on', redacted: false, inputType: 'checkbox', checked },
+      });
+    const events: SessionEvent[] = [
+      box(1000, true),
+      box(2000, false),
+      ev({
+        t: 3000,
+        tabId: 1,
+        type: 'input',
+        payload: {
+          descriptor: { tag: 'input', id: 'ship-exp', selector: '#ship-exp' },
+          value: 'on',
+          redacted: false,
+          inputType: 'radio',
+          checked: true,
+        },
+      }),
+    ];
+    const md = renderReport({ ...input, events, assetPath: () => undefined });
+    // Ticking then clearing the same box must read differently.
+    expect(md).toContain('[00:01] CHECK "Remember me" (#remember, tab 1)');
+    expect(md).toContain('[00:02] UNCHECK "Remember me" (#remember, tab 1)');
+    // No label: the selector alone identifies the control.
+    expect(md).toContain('[00:03] CHECK (#ship-exp, tab 1)');
+    expect(md).not.toContain('INPUT "on"');
+  });
+
+  it('keeps redacted and pre-existing checkbox events on the INPUT line', () => {
+    const input = buildSession();
+    const d = { tag: 'input', id: 'show-pw', selector: '#show-pw' };
+    const events: SessionEvent[] = [
+      // Recorded before checkbox state was captured: no `checked` field.
+      ev({ t: 1000, tabId: 1, type: 'input', payload: { descriptor: d, value: 'on', redacted: false, inputType: 'checkbox' } }),
+      // A sensitive field never reveals anything beyond the marker.
+      ev({ t: 2000, tabId: 1, type: 'input', payload: { descriptor: d, value: '«redacted»', redacted: true, inputType: 'checkbox', checked: true } }),
+    ];
+    const md = renderReport({ ...input, events, assetPath: () => undefined });
+    expect(md).toContain('[00:01] INPUT "on" into (#show-pw, tab 1)');
+    expect(md).toContain('[00:02] INPUT "«redacted»" into (#show-pw, tab 1)');
+    expect(md).not.toContain('CHECK');
+  });
+
   it('one-lines multi-line selections and marks truncation', () => {
     const input = buildSession();
     const events: SessionEvent[] = [
@@ -444,6 +500,118 @@ describe('renderReport', () => {
     expect(md).toContain('A single remark.');
     // Not stitched: no time-span suffix on a singleton.
     expect(md).not.toContain('·');
+  });
+});
+
+describe('code fences around captured text', () => {
+  // Captured text is page-controlled. Markdown it carries must stay inside its
+  // code block, so render the report as a reader would and check what escaped.
+  const INJECTED = 'INJECTED_MARKUP';
+  const hostile = [
+    'assistant reply:',
+    '```',
+    `## ${INJECTED} heading`,
+    `![${INJECTED}](https://tracker.example/pixel.png) cc @octocat`,
+    '```js',
+    'left open',
+  ].join('\n');
+
+  function render(extra: SessionEvent[]): { md: string; outside: string } {
+    const input = buildSession();
+    const md = renderReport({
+      ...input,
+      events: [...input.events, ...extra],
+    });
+    const html = marked.parse(md, { async: false, gfm: true }) as string;
+    // Everything a reader sees as markup rather than as code.
+    const outside = html.replace(/<pre>[\s\S]*?<\/pre>/g, '');
+    return { md, outside };
+  }
+
+  it('keeps fence lines in console text inside the console block', () => {
+    const { md, outside } = render([
+      ev({
+        t: 4500,
+        tabId: 1,
+        type: 'console',
+        payload: { level: 'log', text: hostile },
+      }),
+    ]);
+    expect(outside).not.toContain(INJECTED);
+    expect(outside).not.toContain('tracker.example');
+    expect(md).toContain(`\`\`\`\`\n${hostile}\n\`\`\`\`\n`);
+  });
+
+  it('keeps fence lines in an error stack inside the stack block', () => {
+    const { outside } = render([
+      ev({
+        t: 4500,
+        tabId: 1,
+        type: 'error',
+        payload: {
+          message: 'boom',
+          origin: 'exception',
+          stack: `Error: boom\n\`\`\`\n**${INJECTED}**\n    at run (app.js:1:1)`,
+        },
+      }),
+    ]);
+    expect(outside).not.toContain(INJECTED);
+  });
+
+  it('closes an indented fence line in a body only with a longer fence', () => {
+    const text = `{"md":"x"}\n   \`\`\`\`\n# ${INJECTED}`;
+    const { md, outside } = render([
+      ev({
+        t: 4500,
+        tabId: 1,
+        type: 'net-request',
+        payload: {
+          requestId: 'req-fence',
+          method: 'GET',
+          url: 'https://api.example.com/v1/chat',
+          status: 200,
+          requestHeaders: [],
+          responseHeaders: [],
+          responseBody: { present: true, mime: 'application/json', text },
+        },
+      }),
+    ]);
+    expect(outside).not.toContain(INJECTED);
+    // One backtick longer than the longest run, keeping the language tag.
+    expect(md).toContain(`\`\`\`\`\`json\n${text}\n\`\`\`\`\`\n`);
+  });
+
+  it('renders the next event after text that ends in a fence line', () => {
+    // With a fixed fence, the text's own ``` closes the block and the
+    // renderer's closing ``` opens a new one that swallows the next event.
+    const { outside } = render([
+      ev({
+        t: 4500,
+        tabId: 1,
+        type: 'console',
+        payload: { level: 'log', text: 'start\n```' },
+      }),
+      ev({
+        t: 4600,
+        tabId: 1,
+        type: 'error',
+        payload: { message: 'later failure', origin: 'exception' },
+      }),
+    ]);
+    // The timeline's ERROR line, not its copy in the console appendix.
+    expect(outside).toContain('</strong> (exception) later failure');
+  });
+
+  it('keeps the three-backtick fence for text without backticks', () => {
+    const { md } = render([
+      ev({
+        t: 4500,
+        tabId: 1,
+        type: 'console',
+        payload: { level: 'log', text: 'plain message' },
+      }),
+    ]);
+    expect(md).toContain('console.log\n```\nplain message\n```\n');
   });
 });
 
