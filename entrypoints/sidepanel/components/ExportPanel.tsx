@@ -108,7 +108,7 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
       ]);
 
       setPhase('Building report…');
-      const files = await buildBundle({ session, events, assets, level });
+      const files = await buildBundle({ session, events, assets, level }, { videoCaptions: true });
 
       if (includeHtml) {
         setPhase('Rendering HTML…');

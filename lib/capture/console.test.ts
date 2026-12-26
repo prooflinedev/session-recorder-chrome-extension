@@ -184,4 +184,31 @@ describe('ConsoleCapturer', () => {
     expect((emitted[0]!.payload as import('@/lib/session/types').ConsolePayload).source)
       .toBe('https://api.example.test/data?token=«redacted»:12');
   });
+
+  it('redacts credentials in console text and exceptions only while redaction is on', () => {
+    const secret =
+      'login failed password=hunter2 Authorization: Bearer abcdef0123456789abcdef';
+    settings.redactionEnabled = false;
+    consoleApi(1, 'error', [{ type: 'string', value: secret }]);
+    vi.advanceTimersByTime(1000);
+    expect(JSON.stringify(emitted)).toContain('hunter2');
+
+    emitted.length = 0;
+    settings.redactionEnabled = true;
+    consoleApi(1, 'error', [{ type: 'string', value: secret }]);
+    cap.handle(1, 'Runtime.exceptionThrown', {
+      exceptionDetails: {
+        text: 'Uncaught',
+        exception: { description: 'Error: token=abc123 rejected' },
+      },
+    });
+    vi.advanceTimersByTime(1000);
+    const out = JSON.stringify(emitted);
+    expect(out).not.toContain('hunter2');
+    expect(out).not.toContain('abcdef0123456789abcdef');
+    expect(out).not.toContain('abc123');
+    expect(out).toContain('password=«redacted»');
+    expect(out).toContain('Bearer «redacted»');
+    expect(out).toContain('Error: token=«redacted» rejected');
+  });
 });

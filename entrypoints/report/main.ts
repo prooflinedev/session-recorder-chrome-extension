@@ -11,7 +11,7 @@
  * the report, and changing the level in the side panel re-renders it too.
  */
 import { getSession, getEvents, getAssets } from '@/lib/storage';
-import { formatClock } from '@/lib/export/markdown';
+import { formatClock, renderReport } from '@/lib/export/markdown';
 import {
   appBuildChanges,
   appBuildLines,
@@ -23,9 +23,10 @@ import {
   collapseRepeatedRequests,
   dropStaticAssets,
 } from '@/lib/export/trimmer';
-import { isDictatedSpeech } from '@/lib/session/events';
+import { checkedState, isDictatedSpeech } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
+import { captionsFor, narrationTranscript } from '@/lib/export/captions';
 import { zipFiles } from '@/lib/export/zip';
 import { sessionFolderName } from '@/lib/util/naming';
 import { broadcast, onBroadcast } from '@/lib/messaging';
@@ -48,6 +49,8 @@ const titleEl = document.getElementById('bar-title') as HTMLElement;
 const metaEl = document.getElementById('bar-meta') as HTMLElement;
 const levelsEl = document.getElementById('bar-levels') as HTMLElement;
 const downloadBtn = document.getElementById('download') as HTMLButtonElement;
+const markdownBtn = document.getElementById('download-markdown') as HTMLButtonElement;
+const markdownStatus = document.getElementById('markdown-status') as HTMLElement;
 
 // Start at Standard — the same default as the side panel's export chooser, so
 // the two surfaces agree the moment a session stops. Selections sync both ways
@@ -134,6 +137,7 @@ async function load(): Promise<void> {
   }
   const assetsMeta: AssetMeta[] = assets.map(({ blob: _b, ...m }) => m);
   loaded = { session, events, assetsMeta, mediaUrls, appBuild: detectAppBuild(session, events) };
+  markdownBtn.disabled = false;
   renderLevels();
   render();
 }
@@ -167,6 +171,7 @@ function render(): void {
   };
   // Dictated speech already appears as the annotation it produced.
   const trimmed = trimForLevel(events, level, ctx).filter((e) => !isDictatedSpeech(e));
+  const captions = captionsFor(narrationTranscript(trimmed));
 
   const root = el('div');
 
@@ -202,6 +207,12 @@ function render(): void {
     for (const l of buildLines) buildEl.appendChild(el('div', undefined, l));
   h.appendChild(buildEl);
   root.appendChild(h);
+
+  const annotations = el('nav', 'r-annotations');
+  annotations.setAttribute('aria-label', 'Annotations');
+  annotations.appendChild(el('h2', undefined, 'Annotations'));
+  const annotationLinks = el('ul');
+  annotations.appendChild(annotationLinks);
 
   // Timeline (group consecutive net-requests into <details>)
   const tl = el('div', 'r-tl');
@@ -243,14 +254,38 @@ function render(): void {
       }
       tl.appendChild(run.length >= 2 ? voiceGroup(run) : eventNode(e, mediaUrls));
       i = j;
+    } else if (e.type === 'video-segment') {
+      const { assetId, tStart, tEnd } = e.payload;
+      const url = mediaUrls.get(assetId ?? '');
+      tl.appendChild(videoBlock(e.t, url, tStart, tEnd, url ? captions(e.payload) : undefined));
+      i += 1;
     } else {
-      tl.appendChild(eventNode(e, mediaUrls));
+      const row = eventNode(e, mediaUrls);
+      tl.appendChild(row);
+      if (e.type === 'note' || e.type === 'marker' || e.type === 'annotation') {
+        row.id = `annotation-${e.id}`;
+        row.tabIndex = -1;
+        let title: string;
+        if (e.type === 'note') title = e.payload.text;
+        else if (e.type === 'marker') title = e.payload.name;
+        else title = e.payload.shapes.find((shape) => shape.text?.trim())?.text ?? 'Screenshot annotation';
+        const link = el('a', undefined, `${formatClock(e.t)} ${label(title)}`);
+        link.href = `#${encodeURIComponent(row.id)}`;
+        const item = el('li');
+        item.appendChild(link);
+        annotationLinks.appendChild(item);
+      }
       i += 1;
     }
   }
   flushChanges(Infinity);
+  if (annotationLinks.childElementCount) root.appendChild(annotations);
   root.appendChild(tl);
 
+  // Track URLs belong to this render. Changing levels replaces the players.
+  reportEl.querySelectorAll<HTMLTrackElement>('video track').forEach((track) => {
+    URL.revokeObjectURL(track.src);
+  });
   reportEl.replaceChildren(root);
 }
 
@@ -282,6 +317,17 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
       return row;
     }
     case 'input': {
+      const state = checkedState(e.payload);
+      if (state) {
+        const d = e.payload.descriptor;
+        const what = d.text || d.ariaLabel || d.name || d.selector || d.tag;
+        row.append(
+          clockOf(e),
+          tag(state === 'checked' ? 'check' : 'uncheck'),
+          el('span', 'r-txt', `${state === 'checked' ? 'Checked' : 'Unchecked'} ${label(what)}`),
+        );
+        return row;
+      }
       const val = e.payload.redacted ? '«redacted»' : e.payload.value;
       row.append(clockOf(e), tag('type'), el('span', 'r-txt', label(val)));
       return row;
@@ -331,13 +377,6 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
       return shotBlock(e.t, mediaUrls.get(e.payload.assetId ?? ''), e.payload.contextText);
     case 'annotation':
       return annotationBlock(e.t, mediaUrls.get(e.payload.screenshotAssetId ?? ''), e.payload.shapes);
-    case 'video-segment':
-      return videoBlock(
-        e.t,
-        mediaUrls.get(e.payload.assetId ?? ''),
-        e.payload.tStart,
-        e.payload.tEnd,
-      );
     case 'voice-segment': {
       const p = e.payload;
       const b = el('div', 'r-signal r-voice');
@@ -495,6 +534,7 @@ function videoBlock(
   url: string | undefined,
   tStart: number,
   tEnd: number,
+  vtt: string | undefined,
 ): HTMLElement {
   const b = el('div', 'r-shot');
   const head = el('div', 'r-shot__head');
@@ -509,6 +549,20 @@ function videoBlock(
     video.controls = true;
     video.preload = 'metadata';
     video.src = url;
+    if (vtt) {
+      const track = el('track');
+      track.kind = 'captions';
+      track.label = 'Narration';
+      track.default = true;
+      track.src = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+      video.appendChild(track);
+
+      const link = el('a', 'r-caption-link', 'Download captions (.vtt)');
+      link.href = track.src;
+      link.download = `captions-${tStart}.vtt`;
+      link.setAttribute('aria-label', `Download captions for video at ${formatClock(tStart)}`);
+      head.appendChild(link);
+    }
     b.appendChild(video);
   }
   return b;
@@ -571,7 +625,7 @@ downloadBtn.addEventListener('click', async () => {
       getAssets(sessionId),
     ]);
     if (!session) return;
-    const files = await buildBundle({ session, events, assets, level });
+    const files = await buildBundle({ session, events, assets, level }, { videoCaptions: true });
     const folder = sessionFolderName(session);
     const bytes = await zipFiles(files, folder);
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
@@ -580,6 +634,39 @@ downloadBtn.addEventListener('click', async () => {
   } finally {
     downloadBtn.disabled = false;
     downloadBtn.textContent = label;
+  }
+});
+
+markdownBtn.addEventListener('click', async () => {
+  if (!loaded?.session) return;
+  const { session, events, assetsMeta, appBuild } = loaded;
+  const exportLevel = level;
+  markdownBtn.disabled = true;
+  markdownStatus.textContent = '';
+  let url: string | undefined;
+  try {
+    const context: TrimContext = {
+      assetsById: new Map(assetsMeta.map((asset) => [asset.id, asset])),
+      settings: session.settings,
+    };
+    const text = renderReport({
+      session,
+      events: applyLevel(events, exportLevel, context),
+      assets: assetsMeta,
+      level: exportLevel,
+      assetPath: () => undefined,
+      appBuild,
+    });
+    url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+    await chrome.downloads.download({ url, filename: `${sessionFolderName(session)}.md` });
+  } catch {
+    markdownStatus.textContent = 'Could not download Markdown. Try again.';
+  } finally {
+    if (url) {
+      const downloadUrl = url;
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 60_000);
+    }
+    markdownBtn.disabled = false;
   }
 });
 

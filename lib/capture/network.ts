@@ -15,6 +15,7 @@ import type {
   NetBody,
   NetHeader,
   NetRequestPayload,
+  NetTimingPhases,
   RawEvent,
   WsFrame,
 } from '@/lib/session/types';
@@ -59,7 +60,8 @@ interface PartialRequest {
   resourceType?: string;
   initiator?: string;
   fromCache?: boolean;
-  timing?: { startedAt: number; durationMs?: number };
+  protocol?: string;
+  timing?: NetRequestPayload['timing'];
   /** CDP monotonic timestamp (seconds) of request start, for duration calc. */
   startMonotonic?: number;
   websocket?: boolean;
@@ -93,6 +95,56 @@ function applyResponse(p: PartialRequest, response: Record<string, unknown>): vo
   if (response.fromDiskCache === true || response.fromServiceWorker === true) {
     p.fromCache = true;
   }
+  const protocol = asString(response.protocol);
+  if (protocol) p.protocol = protocol;
+  const phases = timingPhases(asRecord(response.timing), p.startMonotonic);
+  if (phases && p.timing) p.timing.phases = phases;
+}
+
+/**
+ * Convert a CDP `ResourceTiming` into HAR-style phases. Its offsets are ms
+ * after `requestTime`, which is on the same monotonic clock (in seconds) as the
+ * `requestWillBeSent` timestamp. Returns undefined when nothing was sent over
+ * the network (memory cache, service worker) or the timing is inconsistent.
+ */
+export function timingPhases(
+  timing: Record<string, unknown> | undefined,
+  startMonotonic: number | undefined,
+): NetTimingPhases | undefined {
+  if (!timing || startMonotonic === undefined) return undefined;
+  const at = (key: string): number => {
+    const v = timing[key];
+    return typeof v === 'number' && Number.isFinite(v) ? v : -1;
+  };
+  const requestTime = timing.requestTime;
+  const sendStart = at('sendStart');
+  const sendEnd = at('sendEnd');
+  const headersEnd = at('receiveHeadersEnd');
+  if (
+    typeof requestTime !== 'number' ||
+    !Number.isFinite(requestTime) ||
+    sendStart < 0 ||
+    sendEnd < sendStart ||
+    headersEnd < sendEnd
+  ) {
+    return undefined;
+  }
+  const span = (start: number, end: number): number =>
+    start >= 0 && end >= start ? Math.round(end - start) : -1;
+  // Queueing before requestTime, then stalls (including proxy negotiation) up
+  // to the first of DNS, connect or send.
+  const queued = Math.max(0, (requestTime - startMonotonic) * 1000);
+  const firstActivity = Math.min(
+    ...[at('dnsStart'), at('connectStart'), sendStart].filter((v) => v >= 0),
+  );
+  return {
+    blocked: Math.round(queued + firstActivity),
+    dns: span(at('dnsStart'), at('dnsEnd')),
+    connect: span(at('connectStart'), at('connectEnd')),
+    ssl: span(at('sslStart'), at('sslEnd')),
+    send: Math.round(sendEnd - sendStart),
+    wait: Math.round(headersEnd - sendEnd),
+  };
 }
 
 /** WebSocket frame text cap (bytes ~ chars). */
@@ -326,7 +378,7 @@ export class NetworkCapturer {
     const p = this.pending.get(requestId);
     if (!p) return;
     this.pending.delete(requestId);
-    const failureReason = asString(params.errorText);
+    const failureReason = failureReasonOf(params);
     this.completeHttp(tabId, p, { failed: true, failureReason });
   }
 
@@ -642,6 +694,7 @@ export class NetworkCapturer {
       if (extra.failureReason) payload.failureReason = extra.failureReason;
     }
     if (p.fromCache) payload.fromCache = true;
+    if (p.protocol) payload.protocol = p.protocol;
     if (p.mime) payload.mime = p.mime;
     if (p.websocket) {
       payload.websocket = true;
@@ -711,6 +764,18 @@ function asString(v: unknown): string | undefined {
 
 function asRecord(v: unknown): Record<string, unknown> | undefined {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : undefined;
+}
+
+/** CDP loadingFailed errorText, plus why Chrome blocked the request, if it says. */
+function failureReasonOf(params: Record<string, unknown>): string | undefined {
+  const errorText = asString(params.errorText);
+  const blocked = asString(params.blockedReason);
+  const cors = asString(asRecord(params.corsErrorStatus)?.corsError);
+  const reasons = [blocked && `blocked: ${blocked}`, cors && `CORS: ${cors}`]
+    .filter(Boolean)
+    .join('; ');
+  if (!reasons) return errorText;
+  return errorText ? `${errorText} (${reasons})` : reasons;
 }
 
 /** Merge a CDP header map ({name: value}) into an accumulator, stringifying. */

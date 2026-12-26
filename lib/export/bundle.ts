@@ -10,7 +10,6 @@
  * this module owns the asset->path mapping and the file layout.
  */
 
-import { isDictatedSpeech } from '@/lib/session/events';
 import type {
   Asset,
   AssetMeta,
@@ -25,6 +24,7 @@ import { detectAppBuild } from '@/lib/capture/app-build';
 import { renderManifest, renderReport } from './markdown';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
+import { narrationTranscript, videoCaptions } from './captions';
 import { estimateTokens } from './tokens';
 
 export interface ExportFile {
@@ -99,9 +99,8 @@ function slugOf(url: string): string {
 }
 
 /**
- * Deterministic content key for a blob's bytes. Used to collapse byte-identical
- * assets to a single zip file. FNV-1a 32-bit salted with the byte length so a
- * collision would need both the same length and the same hash.
+ * Fast candidate key for a blob's bytes. A matching FNV-1a hash and length is
+ * not proof of identical content; buildBundle compares the bytes before merging.
  */
 function contentHash(bytes: Uint8Array): string {
   let h = 0x811c9dc5;
@@ -110,6 +109,14 @@ function contentHash(bytes: Uint8Array): string {
     h = Math.imul(h, 0x01000193);
   }
   return `fnv:${bytes.length}:${(h >>> 0).toString(16)}`;
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
 }
 
 /** Ensure a path is unique within the archive by suffixing `-2`, `-3`, ... */
@@ -279,6 +286,7 @@ function trimContext(
 
 export async function buildBundle(
   input: BuildBundleInput,
+  options: { videoCaptions?: boolean } = {},
 ): Promise<ExportFile[]> {
   const { session, events, assets, level } = input;
   const assetsMeta = assets.map(toMeta);
@@ -289,28 +297,34 @@ export async function buildBundle(
   // 2) Assign zip-relative paths to still-referenced assets.
   const { pathById } = planAssetPaths(trimmed, assets);
 
-  // 2b) Dedupe byte-identical asset blobs. Assets sharing a content key (its
-  // sha256 when known, else a hash of the bytes we must read for the zip) are
-  // written to the archive exactly once — the first assigned path wins — and
-  // every event/link referencing any asset in the group resolves to that one
-  // path. This kills the common case of the same large response body being
-  // captured several times over a session.
+  // 2b) Dedupe byte-identical asset blobs. The hash groups candidates, then a
+  // byte comparison confirms equality. Different blobs with a colliding hash
+  // keep separate paths; matching blobs use the first assigned path. Hash the
+  // bytes even when an asset supplies sha256 metadata, since that metadata may
+  // be inconsistent and the bytes must be read for the zip anyway.
   const assetById = new Map(assets.map((a) => [a.id, a]));
   const bytesByPath = new Map<string, Uint8Array>();
-  const pathByKey = new Map<string, string>();
+  const survivorsByKey = new Map<
+    string,
+    Array<{ path: string; bytes: Uint8Array }>
+  >();
   const dedupById = new Map<string, string>();
   for (const [id, path] of pathById) {
     const asset = assetById.get(id);
     if (!asset) continue;
     const bytes = new Uint8Array(await asset.blob.arrayBuffer());
-    const key = asset.sha256 ?? contentHash(bytes);
-    const survivor = pathByKey.get(key);
+    const key = contentHash(bytes);
+    const candidates = survivorsByKey.get(key) ?? [];
+    const survivor = candidates.find((candidate) =>
+      sameBytes(candidate.bytes, bytes),
+    );
     if (survivor === undefined) {
-      pathByKey.set(key, path);
+      candidates.push({ path, bytes });
+      survivorsByKey.set(key, candidates);
       bytesByPath.set(path, bytes);
       dedupById.set(id, path);
     } else {
-      dedupById.set(id, survivor);
+      dedupById.set(id, survivor.path);
     }
   }
 
@@ -375,22 +389,21 @@ export async function buildBundle(
     2,
   );
 
-  const transcript = trimmed
-    .filter(
-      (e): e is Extract<SessionEvent, { type: 'voice-segment' }> =>
-        e.type === 'voice-segment' && !isDictatedSpeech(e),
-    )
-    .map((e) => ({
-      t: e.payload.tStart,
-      tEnd: e.payload.tEnd,
-      text: e.payload.transcript,
-    }));
+  const transcript = narrationTranscript(trimmed);
 
+  // Both local ZIPs and hosted reports use this builder. Only downloads opt
+  // into subtitle files, using the same filtered narration as transcript.json.
+  const captions = options.videoCaptions ? videoCaptions(trimmed, transcript, assetPath) : [];
+  const subtitleList = captions.length
+    ? '\n\n## Video subtitles\n\nOpen each WebM with its matching WebVTT file.\n\n' +
+      captions.map((file) => `- [${file.path}](${file.path})\n`).join('')
+    : '';
   const files: ExportFile[] = [
     { path: 'report.md', text: report },
     { path: 'session.json', text: sessionJson },
-    { path: 'MANIFEST.md', text: manifest },
+    { path: 'MANIFEST.md', text: manifest + subtitleList },
     { path: 'transcript.json', text: JSON.stringify(transcript, null, 2) },
+    ...captions,
   ];
   if (openapiFile) files.push(openapiFile);
   const har = buildHar(session, trimmed);
