@@ -12,7 +12,7 @@
  * are cloned before sorting), no global mutable state.
  */
 
-import { isDictatedSpeech } from '@/lib/session/events';
+import { checkedState, isDictatedSpeech } from '@/lib/session/events';
 import type {
   AnnotationShape,
   AssetMeta,
@@ -236,6 +236,14 @@ function renderEvent(
     }
     case 'input': {
       const d = e.payload.descriptor;
+      const state = checkedState(e.payload);
+      if (state) {
+        const lbl = labelOf(d);
+        lines.push(
+          `${clock} ${state === 'checked' ? 'CHECK' : 'UNCHECK'}${lbl ? ` ${quoteLabel(lbl)}` : ''} (${selectorOf(d)}${tab})`,
+        );
+        break;
+      }
       const value = e.payload.redacted ? '«redacted»' : oneLine(e.payload.value);
       lines.push(
         `${clock} INPUT ${quoteLabel(value)} into (${selectorOf(d)}${tab})`,

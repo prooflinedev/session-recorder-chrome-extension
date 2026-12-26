@@ -17,7 +17,7 @@ import {
   collapseRepeatedRequests,
   dropStaticAssets,
 } from '@/lib/export/trimmer';
-import { isDictatedSpeech } from '@/lib/session/events';
+import { checkedState, isDictatedSpeech } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
 import { zipFiles } from '@/lib/export/zip';
@@ -251,6 +251,17 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
       return row;
     }
     case 'input': {
+      const state = checkedState(e.payload);
+      if (state) {
+        const d = e.payload.descriptor;
+        const what = d.text || d.ariaLabel || d.name || d.selector || d.tag;
+        row.append(
+          clockOf(e),
+          tag(state === 'checked' ? 'check' : 'uncheck'),
+          el('span', 'r-txt', `${state === 'checked' ? 'Checked' : 'Unchecked'} ${label(what)}`),
+        );
+        return row;
+      }
       const val = e.payload.redacted ? '«redacted»' : e.payload.value;
       row.append(clockOf(e), tag('type'), el('span', 'r-txt', label(val)));
       return row;

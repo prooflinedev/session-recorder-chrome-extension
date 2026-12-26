@@ -194,6 +194,12 @@ export interface InputPayload {
   value: string;
   redacted: boolean;
   inputType?: string; // <input type=...>
+  /**
+   * Checkbox and radio state after the change. Their `value` is the same
+   * whether the box was ticked or cleared (often just "on"), so this is the
+   * only field that says which. Absent for other fields and redacted ones.
+   */
+  checked?: boolean;
 }
 
 export interface ScrollPayload {

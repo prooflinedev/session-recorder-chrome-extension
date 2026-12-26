@@ -14,6 +14,7 @@ import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descr
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import type {
+  ElementDescriptor,
   EventPayloadMap,
   EventType,
   Point,
@@ -36,6 +37,23 @@ const SELECTION_TEXT_CAP = 500;
 const MODIFIER_KEYS = new Set(['Control', 'Alt', 'Shift', 'Meta', 'OS']);
 /** Bare keys always worth recording (even without a modifier chord). */
 const NAMED_KEYS = new Set(['Enter', 'Escape', 'Tab']);
+
+/**
+ * A checkbox or radio as it was when it changed. Read then, not at flush: a
+ * second click on the box flips `checked` before its click handler flushes the
+ * first change, and a page may remove the box (a finished to-do) before the
+ * debounce ends, after which its label[for] no longer resolves.
+ */
+interface CheckableSnapshot {
+  checked: boolean;
+  descriptor: ElementDescriptor;
+}
+
+/** A field change waiting out its debounce. */
+interface PendingInput {
+  timer: ReturnType<typeof setTimeout>;
+  checkable?: CheckableSnapshot;
+}
 
 interface ScrollRun {
   from: Point;
@@ -64,7 +82,7 @@ export default defineContentScript({
     const suspended = (): boolean => annotating || pointing;
 
     // Pending per-element input debounce timers.
-    const inputTimers = new Map<Element, ReturnType<typeof setTimeout>>();
+    const inputTimers = new Map<Element, PendingInput>();
     // Fields whose value a flush already posted, with no input event since.
     let flushedInputs = new WeakSet<Element>();
     // Active scroll runs keyed by their scroll target (document or element).
@@ -142,14 +160,23 @@ export default defineContentScript({
       return { container: 'window', pos: { x: window.scrollX, y: window.scrollY } };
     }
 
-    function postInput(el: Element): void {
+    /** A checkbox or radio button, whose `value` does not change when toggled. */
+    function isCheckable(el: Element): el is HTMLInputElement {
+      return (
+        el instanceof HTMLInputElement &&
+        (el.type === 'checkbox' || el.type === 'radio')
+      );
+    }
+
+    function postInput(el: Element, checkable: CheckableSnapshot | undefined): void {
       inputTimers.delete(el);
       const sensitive = isSensitiveInput(el);
       post('input', {
-        descriptor: buildDescriptor(el),
+        descriptor: checkable?.descriptor ?? buildDescriptor(el),
         value: sensitive ? REDACTED : readValue(el),
         redacted: sensitive,
         inputType: inputTypeOf(el),
+        ...(!sensitive && checkable ? { checked: checkable.checked } : {}),
       });
     }
 
@@ -157,9 +184,9 @@ export default defineContentScript({
     // clear it in their own handler, which runs after these capture-phase
     // listeners but before the debounce would fire. Record the value now.
     function flushPendingInputs(): void {
-      for (const [el, timer] of inputTimers) {
-        clearTimeout(timer);
-        postInput(el);
+      for (const [el, pending] of inputTimers) {
+        clearTimeout(pending.timer);
+        postInput(el, pending.checkable);
         flushedInputs.add(el);
       }
     }
@@ -195,9 +222,12 @@ export default defineContentScript({
       }
       flushedInputs.delete(el);
       const existing = inputTimers.get(el);
-      if (existing) clearTimeout(existing);
-      const timer = setTimeout(() => postInput(el), INPUT_DEBOUNCE_MS);
-      inputTimers.set(el, timer);
+      if (existing) clearTimeout(existing.timer);
+      const checkable = isCheckable(el)
+        ? { checked: el.checked, descriptor: buildDescriptor(el) }
+        : undefined;
+      const timer = setTimeout(() => postInput(el, checkable), INPUT_DEBOUNCE_MS);
+      inputTimers.set(el, { timer, checkable });
     };
 
     function postScroll(run: ScrollRun): void {
@@ -362,7 +392,7 @@ export default defineContentScript({
       if (selectionTimer) clearTimeout(selectionTimer);
       selectionTimer = null;
       lastSelectionText = null;
-      for (const t of inputTimers.values()) clearTimeout(t);
+      for (const pending of inputTimers.values()) clearTimeout(pending.timer);
       inputTimers.clear();
       flushedInputs = new WeakSet();
       for (const run of scrollRuns.values()) {

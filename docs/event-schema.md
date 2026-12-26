@@ -77,6 +77,7 @@ annotation closes.
 | `value`     | `string`            | The recorded value, or the redaction marker when `redacted` is true. |
 | `redacted`  | `boolean`           | True for sensitive fields, such as passwords or tokens, per `isSensitiveInput`. When true, `value` holds the marker, never the real input. |
 | `inputType` | `string` (optional) | The `<input type=…>`, for example `password` or `email`. |
+| `checked`   | `boolean` (optional) | For a checkbox or radio button, its state after the change. Its `value` (often the default `on`) is the same whether it was ticked or cleared, so only this field tells the two apart. Absent for other fields and when `redacted` is true. |
 
 ### `scroll`
 `ScrollPayload` records a scroll gesture. It has the lowest importance, and the

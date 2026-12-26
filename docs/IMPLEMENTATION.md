@@ -168,7 +168,7 @@ Goal: produce a zip with `report.md`, `session.json`, and assets at L0. Doing th
 ### 3.2 Markdown renderer (`lib/export/markdown`): pure function: `(session, events, assets, level) → string`
 - header block: app URLs, date, duration, tab registry, capture settings, the level used, and an event-count table
 - body: a single chronological walk. Format each type by rule:
-  - interactions → one-liners: `[00:42] CLICK "Submit order" (button#checkout, tab 1)`
+  - interactions → one-liners: `[00:42] CLICK "Submit order" (button#checkout, tab 1)`. A checkbox or radio change reads as its new state under its label, `[00:43] CHECK "Remember me" (#remember, tab 1)` or `UNCHECK`, since its value is the same either way
   - nav, spa-route, and tab events → `##`-level section breaks, since they segment the story
   - net-request → a collapsed block: status, method, and path on one line, then the request and response bodies in fenced blocks (at L0, full up to the capture cap)
   - console and error → fenced and prefixed with the level. Errors get a `⚠` and blank-line isolation so they stand out to the LLM.
