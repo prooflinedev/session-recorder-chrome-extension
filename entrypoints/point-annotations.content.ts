@@ -1,6 +1,7 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import { PointAnnotationOverlay } from '@/lib/annotations/point-overlay';
+import { onDocumentResumed } from '@/lib/dom/lifecycle';
 export default defineContentScript({
   matches: ['<all_urls>'],
   runAt: 'document_idle',
@@ -31,8 +32,13 @@ export default defineContentScript({
       if (message.kind === 'content/setActive' && !message.active) setOn(false);
       if (message.kind === 'content/annotate' && message.on) setOn(false);
     });
-    void sendMessage({ kind: 'content/hello' })
-      .then((state) => { micOn = state.micOn; setOn(state.active && state.pointing); })
-      .catch(() => {});
+    const syncWithRecorder = () => {
+      void sendMessage({ kind: 'content/hello' })
+        .then((state) => { micOn = state.micOn; overlay?.setMicState(micOn); setOn(state.active && state.pointing); })
+        .catch(() => {});
+    };
+    syncWithRecorder();
+    // A cached or prerendered document missed the messages sent while it was hidden.
+    onDocumentResumed(syncWithRecorder);
   },
 });
