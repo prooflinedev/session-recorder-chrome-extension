@@ -7,10 +7,11 @@ import { addDeepgramKeyterms } from './keyterms';
  * the shared `TranscriptionResult`.
  */
 
-import type {
-  TranscriptionConfig,
-  TranscriptionProvider,
-  TranscriptionResult,
+import {
+  audioFileMeta,
+  type TranscriptionConfig,
+  type TranscriptionProvider,
+  type TranscriptionResult,
 } from './provider';
 
 const DEFAULT_BASE_URL = 'https://api.deepgram.com/v1/listen';
@@ -39,8 +40,8 @@ export class DeepgramProvider implements TranscriptionProvider {
     audio: Blob,
     config: TranscriptionConfig,
   ): Promise<TranscriptionResult> {
-    const base = config.baseUrl || DEFAULT_BASE_URL;
-    const model = config.model || DEFAULT_MODEL;
+    const base = config.baseUrl?.trim() || DEFAULT_BASE_URL;
+    const model = config.model?.trim() || DEFAULT_MODEL;
     const params = new URLSearchParams({
       model,
       smart_format: 'true',
@@ -48,16 +49,18 @@ export class DeepgramProvider implements TranscriptionProvider {
     });
     // Deepgram defaults to English; a blank language means auto-detect, which
     // Nova-2 and Nova-3 provide as `multi`. Older models keep Deepgram's default.
-    const language = config.language || (/^nova-[23]/.test(model) ? 'multi' : undefined);
+    const language =
+      config.language?.trim() || (/^nova-[23]/.test(model) ? 'multi' : undefined);
     if (language) params.set('language', language);
     addDeepgramKeyterms(params, model, config.keyterms);
     const url = `${base}?${params.toString()}`;
+    const { contentType } = audioFileMeta(audio);
 
     const res = await fetch(url, {
       method: 'POST',
       headers: {
         Authorization: `Token ${config.apiKey}`,
-        'Content-Type': 'audio/webm',
+        'Content-Type': contentType,
       },
       body: audio,
     });
