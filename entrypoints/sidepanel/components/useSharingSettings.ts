@@ -163,29 +163,27 @@ export function useSharingSettings() {
     inFlight.current = true;
     dispatch({ type: 'start', verify });
     try {
-      const repositories = state.settings.repositories.map((entry) => ({
-        ...entry,
-        repository: repositoryPath(entry.repository),
-        token: entry.token.trim(),
-      }));
-      if (
-        new Set(repositories.map((entry) => entry.repository.toLowerCase())).size !==
-        repositories.length
-      )
-        throw new Error('Each repository only needs one entry.');
-      if (section === 'publishing') await verifyCloudflare(state.settings.cloudflare);
-      else if (section === 'github') {
+      const { settings } = state;
+      if (section === 'publishing') {
+        await verifyCloudflare(settings.cloudflare);
+        await saveSharingSettings(section, settings);
+      } else if (section === 'github') {
+        const repositories = settings.repositories.map((entry) => ({
+          ...entry,
+          repository: repositoryPath(entry.repository),
+          token: entry.token.trim(),
+        }));
+        if (new Set(repositories.map((entry) => entry.repository.toLowerCase())).size !== repositories.length)
+          throw new Error('Each repository only needs one entry.');
         for (const entry of repositories)
           await verifyGitHub(entry.repository, entry.token);
+        await saveSharingSettings(section, { ...settings, repositories });
       } else {
-        const model = state.settings.models[state.settings.provider];
-        if (
-          model.apiKey ||
-          (state.settings.provider === 'compatible' && (model.baseUrl || model.model))
-        )
-          validateModelConfig(state.settings.provider, model);
+        const model = settings.models[settings.provider];
+        if (model.apiKey || (settings.provider === 'compatible' && (model.baseUrl || model.model)))
+          validateModelConfig(settings.provider, model);
+        await saveSharingSettings(section, settings);
       }
-      await saveSharingSettings({ ...state.settings, repositories });
       dispatch({
         type: 'saved',
         message:
