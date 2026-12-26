@@ -356,3 +356,51 @@ for (const pause of [false, true]) {
     expect(events.filter((e) => e.type === 'input').map((e) => e.payload?.value)).toEqual(['SAVE20']);
   });
 }
+
+test('going Back while markup is still opening records on the restored page', async ({ context, background }) => {
+  const page = await context.newPage();
+  await trackRestores(page);
+  await page.goto('/checkout.html');
+  await page.goto('/');
+
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  await page.waitForTimeout(500);
+
+  // Hold the message that opens the markup until the tab has gone Back, as a
+  // slow screenshot does.
+  await background.evaluate(() => {
+    const send = chrome.tabs.sendMessage as (...args: unknown[]) => Promise<unknown>;
+    const released = new Promise<void>((resolve) => {
+      (globalThis as unknown as { __releaseMarkup: () => void }).__releaseMarkup = resolve;
+    });
+    chrome.tabs.sendMessage = (async (...args: unknown[]) => {
+      if ((args[1] as { kind?: string }).kind === 'content/annotate') {
+        (globalThis as unknown as { __markupHeld: boolean }).__markupHeld = true;
+        await released;
+      }
+      return send(...args);
+    }) as typeof chrome.tabs.sendMessage;
+  });
+  const opening = dispatch(background, { kind: 'annotation/toggle' });
+  await expect.poll(() => background.evaluate(() => '__markupHeld' in globalThis)).toBe(true);
+
+  await page.goBack({ waitUntil: 'commit' });
+  await expect(page.locator('#apply')).toBeVisible();
+  expect(await restoredCount(page)).toBe(1);
+  await page.waitForTimeout(500);
+  await background.evaluate(() => (globalThis as unknown as { __releaseMarkup: () => void }).__releaseMarkup());
+  await opening;
+  const state = await dispatch<{ annotating?: boolean }>(background, { kind: 'session/getState' });
+  expect(state.annotating ?? false).toBe(false);
+  await applyPromo(page);
+
+  await dispatch(background, { kind: 'session/stop' });
+  const { events } = await dispatch<{ events: Ev[] }>(background, {
+    kind: 'events/get',
+    sessionId: started.session!.id,
+  });
+  expect(events.filter((e) => e.type === 'click').map((e) => e.payload?.descriptor?.id)).toEqual(['apply']);
+  expect(events.filter((e) => e.type === 'input').map((e) => e.payload?.value)).toEqual(['SAVE20']);
+});

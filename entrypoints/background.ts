@@ -1547,6 +1547,12 @@ class Orchestrator {
     if (this.pointing) await this.setPointing(false);
     this.annotating = !this.annotating;
     const tabId = await this.activeSessionTabId();
+    // The tab may show another page once the screenshot is ready; markup must
+    // reach only the documents shown now.
+    const frames =
+      this.annotating && tabId >= 0
+        ? await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null)
+        : null;
     this.annotatingTabId = this.annotating && tabId >= 0 ? tabId : undefined;
     if (tabId >= 0) {
       if (this.annotating) {
@@ -1554,11 +1560,11 @@ class Orchestrator {
         // avoids drawing on a moving page and lets the editor work on a stable
         // image.
         const image = await this.captureTabImage(tabId).catch(() => undefined);
-        await sendToTab(tabId, {
-          kind: 'content/annotate',
-          on: true,
-          image,
-        });
+        // Not awaited: Chrome never answers for a page it moved to the
+        // back/forward cache.
+        for (const frame of frames ?? []) {
+          void sendToTab(tabId, { kind: 'content/annotate', on: true, image }, frame.documentId);
+        }
       } else {
         await sendToTab(tabId, { kind: 'content/annotate', on: false });
       }
