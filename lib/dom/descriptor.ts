@@ -92,7 +92,7 @@ export function visibleText(el: Element, cap: number = DEFAULT_TEXT_CAP): string
     // A checkbox shows its label, not its value: the value is a hidden form
     // token (often the default "on") that names neither the option nor its
     // state. Fall through to aria-label when the box has no label.
-    const label = collapseWhitespace(labelTexts(el).join(' '));
+    const label = collapseWhitespace(renderedLabelTexts(el).join(' '));
     if (label) return capText(label, cap);
   } else if (tag === 'input' || tag === 'textarea' || tag === 'select') {
     // Never surface the value of a sensitive field as "text" — that would leak
@@ -129,6 +129,19 @@ function hintWords(hint: string): string {
 
 function isSensitiveHint(hint: string): boolean {
   return SENSITIVE_RE.test(hint) || SENSITIVE_WORD_RE.test(hintWords(hint));
+}
+
+/**
+ * Rendered text of the labels associated with a field, without hidden
+ * descendants (a `display: none` hint). textContent is the jsdom fallback.
+ * Naming only: redaction keeps `labelTexts`, where hidden text still counts.
+ */
+function renderedLabelTexts(el: Element): string[] {
+  const labels = (el as Partial<HTMLInputElement>).labels;
+  if (!labels) return [];
+  return Array.from(labels, (label) =>
+    typeof label.innerText === 'string' ? label.innerText : (label.textContent ?? ''),
+  );
 }
 
 /** Text of the labels associated with a field (wrapping label or label[for]). */

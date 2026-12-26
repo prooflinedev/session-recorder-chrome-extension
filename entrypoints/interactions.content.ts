@@ -14,6 +14,7 @@ import { buildDescriptor, bestSelector, isSensitiveInput } from '@/lib/dom/descr
 import { isAnnotationOverlay } from '@/lib/dom/overlay';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
 import type {
+  ElementDescriptor,
   EventPayloadMap,
   EventType,
   Point,
@@ -37,15 +38,21 @@ const MODIFIER_KEYS = new Set(['Control', 'Alt', 'Shift', 'Meta', 'OS']);
 /** Bare keys always worth recording (even without a modifier chord). */
 const NAMED_KEYS = new Set(['Enter', 'Escape', 'Tab']);
 
+/**
+ * A checkbox or radio as it was when it changed. Read then, not at flush: a
+ * second click on the box flips `checked` before its click handler flushes the
+ * first change, and a page may remove the box (a finished to-do) before the
+ * debounce ends, after which its label[for] no longer resolves.
+ */
+interface CheckableSnapshot {
+  checked: boolean;
+  descriptor: ElementDescriptor;
+}
+
 /** A field change waiting out its debounce. */
 interface PendingInput {
   timer: ReturnType<typeof setTimeout>;
-  /**
-   * Checkbox/radio state when the change fired. Read then, not at flush: a
-   * second click on the box flips `checked` before its click handler flushes
-   * the first change.
-   */
-  checked?: boolean;
+  checkable?: CheckableSnapshot;
 }
 
 interface ScrollRun {
@@ -161,15 +168,15 @@ export default defineContentScript({
       );
     }
 
-    function postInput(el: Element, checked: boolean | undefined): void {
+    function postInput(el: Element, checkable: CheckableSnapshot | undefined): void {
       inputTimers.delete(el);
       const sensitive = isSensitiveInput(el);
       post('input', {
-        descriptor: buildDescriptor(el),
+        descriptor: checkable?.descriptor ?? buildDescriptor(el),
         value: sensitive ? REDACTED : readValue(el),
         redacted: sensitive,
         inputType: inputTypeOf(el),
-        ...(!sensitive && checked !== undefined ? { checked } : {}),
+        ...(!sensitive && checkable ? { checked: checkable.checked } : {}),
       });
     }
 
@@ -179,7 +186,7 @@ export default defineContentScript({
     function flushPendingInputs(): void {
       for (const [el, pending] of inputTimers) {
         clearTimeout(pending.timer);
-        postInput(el, pending.checked);
+        postInput(el, pending.checkable);
         flushedInputs.add(el);
       }
     }
@@ -216,9 +223,11 @@ export default defineContentScript({
       flushedInputs.delete(el);
       const existing = inputTimers.get(el);
       if (existing) clearTimeout(existing.timer);
-      const checked = isCheckable(el) ? el.checked : undefined;
-      const timer = setTimeout(() => postInput(el, checked), INPUT_DEBOUNCE_MS);
-      inputTimers.set(el, { timer, checked });
+      const checkable = isCheckable(el)
+        ? { checked: el.checked, descriptor: buildDescriptor(el) }
+        : undefined;
+      const timer = setTimeout(() => postInput(el, checkable), INPUT_DEBOUNCE_MS);
+      inputTimers.set(el, { timer, checkable });
     };
 
     function postScroll(run: ScrollRun): void {

@@ -290,6 +290,52 @@ test('records whether a checkbox was ticked or cleared, under its label', async 
   expect(report).not.toContain('INPUT "on"');
 });
 
+test('names a box by its visible label even when ticking it removes the box', async ({
+  context,
+  background,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Demo');
+  // A to-do list that drops an item once it is done, with a separate
+  // label[for] that holds a hidden hint.
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<ul id="todos"><li><input type="checkbox" id="todo-milk"></li></ul>' +
+        '<label for="todo-milk">Buy milk <span style="display:none">(press x to delete)</span></label>',
+    );
+    const box = document.getElementById('todo-milk')!;
+    box.addEventListener('change', () => box.closest('li')!.remove());
+  });
+
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, {
+    kind: 'session/start',
+    tabId,
+  });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+  await page.waitForTimeout(800);
+
+  // click(), not check(): check() waits to see the box ticked, and it is gone.
+  await page.click('#todo-milk');
+  await expect(page.locator('#todo-milk')).toHaveCount(0);
+  await page.waitForTimeout(1000);
+
+  await dispatch(background, { kind: 'session/stop' });
+
+  const { events } = await dispatch<EventsRes>(background, {
+    kind: 'events/get',
+    sessionId,
+  });
+  const change = events.find(
+    (e) => e.type === 'input' && e.payload?.descriptor?.id === 'todo-milk',
+  );
+  expect(change?.payload.checked).toBe(true);
+  expect(change?.payload.descriptor.text).toBe('Buy milk');
+});
+
 test('records a value once, before the Tab that leaves the field', async ({
   context,
   background,
