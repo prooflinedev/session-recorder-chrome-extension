@@ -347,7 +347,10 @@ export function thinScreenshots(
   };
 }
 
-/** Merge runs of consecutive same-tab scroll events into a single scroll. */
+/**
+ * Merge runs of consecutive scroll events in the same tab and scroll container
+ * into a single scroll. A missing container means the window, as in the report.
+ */
 export function coalesceScrolls(): Transform {
   return (events) => {
     const out: SessionEvent[] = [];
@@ -365,7 +368,11 @@ export function coalesceScrolls(): Transform {
     for (const e of events) {
       if (e.type === 'scroll' && !isProtected(e)) {
         const head = run[0];
-        if (run.length > 0 && head && head.tabId === e.tabId) {
+        if (
+          head?.type === 'scroll' &&
+          head.tabId === e.tabId &&
+          (head.payload.container ?? 'window') === (e.payload.container ?? 'window')
+        ) {
           run.push(e);
         } else {
           flush();
@@ -533,7 +540,7 @@ export function thinVideo(): Transform {
     });
 }
 
-/** Reduce interaction descriptors to tag/text/selector only. */
+/** Reduce interaction descriptors to the tag and the names a reader knows it by. */
 export function interactionsToTextOnly(): Transform {
   return (events) =>
     events.map((e) => {
@@ -546,11 +553,14 @@ export function interactionsToTextOnly(): Transform {
       ) {
         const d = clone.payload.descriptor;
         if (d) {
-          // Minimal level: element text only (renderer falls back to the tag
-          // name when no selector is present).
+          // Minimal level: keep every field the renderer and the narration
+          // anchors pick a label from, so both choose the same one as at L2
+          // (the renderer falls back to the tag when no selector is present).
           clone.payload.descriptor = {
             tag: d.tag,
             ...(d.text !== undefined ? { text: d.text } : {}),
+            ...(d.ariaLabel !== undefined ? { ariaLabel: d.ariaLabel } : {}),
+            ...(d.name !== undefined ? { name: d.name } : {}),
           };
         }
       }

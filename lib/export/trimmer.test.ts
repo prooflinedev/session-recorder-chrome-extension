@@ -9,12 +9,17 @@ import { SessionBuilder } from '@/lib/fixtures/session-builder';
 import { isProtected } from '@/lib/session/events';
 import type {
   AssetMeta,
+  ElementDescriptor,
+  EventPayloadMap,
   SessionEvent,
   VerbosityLevel,
 } from '@/lib/session/types';
+import { renderReport } from './markdown';
 import {
   applyLevel,
+  coalesceScrolls,
   collapseRepeatedRequests,
+  interactionsToTextOnly,
   type TrimContext,
 } from './trimmer';
 
@@ -287,5 +292,172 @@ describe('trimmer', () => {
       expect(marker.payload.collapsed.count).toBeGreaterThan(0);
       expect(Array.isArray(marker.payload.collapsed.statuses)).toBe(true);
     }
+  });
+});
+
+/** One event with a chosen payload, for shapes `SessionBuilder` cannot make. */
+function event<T extends SessionEvent['type']>(
+  type: T,
+  payload: EventPayloadMap[T],
+  t = 1000,
+  tabId = 1,
+): SessionEvent {
+  return {
+    id: `evt_${type}_${t}`,
+    sessionId: 'sess_fixture',
+    t,
+    tabId,
+    type,
+    importance: 1,
+    payload,
+  } as SessionEvent;
+}
+
+/** Trim `events` to `level` and render the report a user would export. */
+function reportAt(events: SessionEvent[], level: VerbosityLevel): string {
+  const { session } = new SessionBuilder().build();
+  const ctx: TrimContext = { assetsById: new Map(), settings: session.settings };
+  return renderReport({
+    session,
+    events: applyLevel(events, level, ctx),
+    assets: [],
+    level,
+    assetPath: () => undefined,
+  });
+}
+
+describe('coalesceScrolls', () => {
+  const { ctx } = buildFixture();
+  const scroll = (
+    t: number,
+    fromY: number,
+    toY: number,
+    container?: string,
+    tabId?: number,
+  ): SessionEvent =>
+    event(
+      'scroll',
+      {
+        from: { x: 0, y: fromY },
+        to: { x: 0, y: toY },
+        ...(container !== undefined ? { container } : {}),
+      },
+      t,
+      tabId,
+    );
+
+  it('reports a page scroll and a panel scroll separately at L1', () => {
+    const md = reportAt(
+      [scroll(1000, 0, 900, 'window'), scroll(2000, 0, 40, '#chat')],
+      'L1',
+    );
+    expect(md).toContain('SCROLL (0,0) → (0,900) [window');
+    expect(md).toContain('SCROLL (0,0) → (0,40) [#chat');
+  });
+
+  it('merges a run in one container from its first to its last position', () => {
+    const events = [
+      scroll(1000, 0, 100, '#chat'),
+      scroll(2000, 100, 250, '#chat'),
+      scroll(3000, 250, 400, '#chat'),
+    ];
+    const snapshot = structuredClone(events);
+
+    const out = coalesceScrolls()(events, ctx);
+
+    expect(out.map((e) => e.payload)).toEqual([
+      { from: { x: 0, y: 0 }, to: { x: 0, y: 400 }, container: '#chat' },
+    ]);
+    expect(events).toEqual(snapshot);
+  });
+
+  it('treats a missing container as the window', () => {
+    const out = coalesceScrolls()(
+      [scroll(1000, 0, 100), scroll(2000, 100, 200, 'window')],
+      ctx,
+    );
+    expect(out).toHaveLength(1);
+  });
+
+  it('keeps scrolls in different tabs apart', () => {
+    const out = coalesceScrolls()(
+      [scroll(1000, 0, 100, 'window', 1), scroll(2000, 0, 200, 'window', 2)],
+      ctx,
+    );
+    expect(out).toHaveLength(2);
+  });
+});
+
+describe('interactionsToTextOnly', () => {
+  const { ctx } = buildFixture();
+  const click = (descriptor: ElementDescriptor): SessionEvent =>
+    event('click', { descriptor, modifiers: [] });
+
+  it('still names controls that have no text at L3', () => {
+    const md = reportAt(
+      [
+        click({ tag: 'button', ariaLabel: 'Delete account', selector: '#del' }),
+        event(
+          'input',
+          {
+            descriptor: { tag: 'input', ariaLabel: 'Select row', selector: '#row' },
+            value: 'on',
+            redacted: false,
+            inputType: 'checkbox',
+            checked: true,
+          },
+          2000,
+        ),
+        click({ tag: 'button', name: 'save', selector: '#save' }),
+      ],
+      'L3',
+    );
+    expect(md).toContain('CLICK "Delete account" (button');
+    expect(md).toContain('CHECK "Select row" (input');
+    expect(md).toContain('CLICK "save" (button');
+  });
+
+  it('shows the text, not the aria-label, when a control has both', () => {
+    const md = reportAt(
+      [click({ tag: 'button', text: 'Delete', ariaLabel: 'Delete account' })],
+      'L3',
+    );
+    expect(md).toContain('CLICK "Delete" (button');
+    expect(md).not.toContain('Delete account');
+  });
+
+  it('anchors narration to the field name, as L2 does, not its contents', () => {
+    const events = [
+      event('input', {
+        descriptor: { tag: 'input', ariaLabel: 'City', text: 'Pune' },
+        value: 'Pune',
+        redacted: false,
+      }),
+      event('voice-segment', { transcript: 'my home town', tStart: 1000, tEnd: 2000 }),
+    ];
+    expect(reportAt(events, 'L2')).toContain('typing in "City"');
+    expect(reportAt(events, 'L3')).toContain('typing in "City"');
+  });
+
+  it('drops every non-name field without mutating the input', () => {
+    const events = [
+      click({
+        tag: 'button',
+        id: 'del',
+        role: 'button',
+        ariaLabel: 'Delete account',
+        selector: '#del',
+        rect: { x: 1, y: 2, w: 3, h: 4 },
+      }),
+    ];
+    const snapshot = structuredClone(events);
+
+    const out = interactionsToTextOnly()(events, ctx);
+
+    expect(out[0]?.payload).toEqual({
+      descriptor: { tag: 'button', ariaLabel: 'Delete account' },
+      modifiers: [],
+    });
+    expect(events).toEqual(snapshot);
   });
 });
