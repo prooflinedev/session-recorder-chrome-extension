@@ -235,6 +235,43 @@ describe('redactHeaders URL values', () => {
     redactHeaders(input, EMPTY_RULES);
     expect(input).toEqual(h('https://ci.test/b?token=SECRET'));
   });
+
+  const named = (name: string, value: string): NetHeader[] => [{ name, value }];
+
+  it.each([
+    ['Location', '/cb?token=SECRET&v=1', `/cb?token=${REDACTED}&v=1`],
+    ['Location', 'cb?token=SECRET', `cb?token=${REDACTED}`],
+    ['LOCATION', 'https://ci.test/cb?token=SECRET', `https://ci.test/cb?token=${REDACTED}`],
+    ['Content-Location', 'cb?token=SECRET', `cb?token=${REDACTED}`],
+    [':path', '/api?session=SECRET&page=2', `/api?session=${REDACTED}&page=2`],
+    ['x-release', '//ci.test/b?token=SECRET', `//ci.test/b?token=${REDACTED}`],
+    ['x-release', './b?token=SECRET', `./b?token=${REDACTED}`],
+    ['x-release', '../b?token=SECRET', `../b?token=${REDACTED}`],
+    ['x-release', '?token=SECRET', `?token=${REDACTED}`],
+  ])('redacts the URL in %s: %s', (name, value, expected) => {
+    expect(redactHeaders(named(name, value), EMPTY_RULES)).toEqual(named(name, expected));
+  });
+
+  it('redacts an absolute URL nested in a relative Location', () => {
+    expect(redactHeaders(named('Location', '/login?next=https://ci.test/?token=SECRET'), EMPTY_RULES))
+      .toEqual(named('Location', `/login?next=https://ci.test/?token=${REDACTED}`));
+  });
+
+  it('applies custom urlParamPatterns to relative URLs', () => {
+    const out = redactHeaders(h('/b?build=77'), rules({ urlParamPatterns: ['^build$'] }));
+    expect(out).toEqual(h(`/b?build=${REDACTED}`));
+  });
+
+  it.each(['/dashboard', '/list?page=2', '3f9c2ab'])('leaves %s unchanged', (value) => {
+    expect(redactHeaders(h(value), EMPTY_RULES)).toEqual(h(value));
+    expect(redactHeaders(named('Location', value), EMPTY_RULES)).toEqual(named('Location', value));
+  });
+
+  it('does not mutate a relative URL input', () => {
+    const input = named('Location', '/cb?token=SECRET');
+    redactHeaders(input, EMPTY_RULES);
+    expect(input).toEqual(named('Location', '/cb?token=SECRET'));
+  });
 });
 
 describe('redactHeaders', () => {

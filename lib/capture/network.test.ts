@@ -757,6 +757,37 @@ describe('NetworkCapturer header URLs and memory cache', () => {
     expect(v).toBe(expected);
   });
 
+  it.each([
+    [true, '/cb?token=«redacted»'],
+    [false, '/cb?token=SECRET'],
+  ])('with redaction %s a redirect location header is %s', async (on, expected) => {
+    const { cap, emitted } = makeCapturer({
+      getSettings: () => ({ ...SETTINGS, redactionEnabled: on }),
+    });
+    respond(cap, 'r1');
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'r1',
+      request: { method: 'GET', url: 'https://app.example/cb', headers: {} },
+      redirectHasExtraInfo: false,
+      redirectResponse: { status: 302, headers: { location: '/cb?token=SECRET' } },
+    });
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    const v = payloadOf(emitted[0]!).responseHeaders.find((x) => x.name === 'location')?.value;
+    expect(v).toBe(expected);
+  });
+
+  it('marks a response served from the prefetch cache', async () => {
+    const { cap, emitted } = makeCapturer();
+    respond(cap, 'p1');
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: 'p1',
+      response: { status: 200, headers: {}, mimeType: 'text/plain', fromPrefetchCache: true },
+    });
+    cap.handle(1, 'Network.loadingFinished', { requestId: 'p1' });
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    expect(payloadOf(emitted[0]!).fromCache).toBe(true);
+  });
+
   it('marks a request served from the memory cache', async () => {
     const { cap, emitted } = makeCapturer();
     const finish = respond(cap, 'm1');
