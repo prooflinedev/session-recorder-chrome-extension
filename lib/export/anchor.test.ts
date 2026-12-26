@@ -122,6 +122,20 @@ describe('anchor', () => {
     expect(buildAnchorMap(events).get('e1500')).toBe('unchecking "Remember me"');
   });
 
+  it('does not hand the change of a sibling radio to a click on another radio', () => {
+    // Radios without ids share a class-based selector; only their labels differ.
+    const standard = { tag: 'input', selector: 'input.plan', text: 'Standard' };
+    const express = { tag: 'input', selector: 'input.plan', text: 'Express' };
+    const events: SessionEvent[] = [
+      // Clicking the radio that is already selected changes nothing.
+      ev({ type: 'click', t: 1000, payload: { descriptor: standard, modifiers: [] } } as any),
+      ev({ type: 'voice-segment', t: 1000, payload: { tStart: 1000, tEnd: 1100, transcript: 'keeping standard' } } as any),
+      ev({ type: 'click', t: 1200, payload: { descriptor: express, modifiers: [] } } as any),
+      ev({ type: 'input', t: 1900, payload: { descriptor: express, value: 'express', redacted: false, inputType: 'radio', checked: true } } as any),
+    ];
+    expect(buildAnchorMap(events).get('e1000')).toBe('clicking "Standard"');
+  });
+
   it('still prefers an error over a checkbox change', () => {
     const events: SessionEvent[] = [
       ev({ type: 'input', t: 4000, payload: { descriptor: { tag: 'input', text: 'Remember me' }, value: 'on', redacted: false, inputType: 'checkbox', checked: true } } as any),
