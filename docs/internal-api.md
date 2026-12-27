@@ -28,6 +28,8 @@ Content scripts capture interactions, uploaded files and annotations. They send 
 
 ## Annotations and speech
 
+Annotate and Markup use [closed shadow roots](../lib/dom/overlay.ts). The editors accept browser input and ignore synthetic actions. Browser tests inspect control positions from the extension and use the mouse and keyboard to operate them.
+
 [`lib/annotations/point-overlay.ts`](../lib/annotations/point-overlay.ts) implements page-element and freeform-rectangle selection. [`lib/annotations/reducer.ts`](../lib/annotations/reducer.ts) owns annotation state. [`lib/annotations/dictation.ts`](../lib/annotations/dictation.ts) merges speech with the active comment, while [`lib/annotations/page-vocabulary.ts`](../lib/annotations/page-vocabulary.ts) extracts bounded visible labels for optional vocabulary suggestions.
 
 [`lib/transcription/index.ts`](../lib/transcription/index.ts) dispatches personal or managed transcription. Personal Deepgram and ElevenLabs adapters can stream results; OpenAI-compatible transcription uses recorded segments. Managed transcription converts audio to the server's PCM contract through [`lib/transcription/pcm.ts`](../lib/transcription/pcm.ts).

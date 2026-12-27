@@ -1,3 +1,4 @@
+import { annotationControls } from './annotation-controls';
 import { test, expect, dispatch, tabIdForUrl, extUrl } from './support';
 import type { WebSocketRoute } from '@playwright/test';
 
@@ -38,47 +39,47 @@ for (const provider of ['deepgram', 'elevenlabs'] as const) test(`${provider}: d
   const started = await dispatch<{session:{id:string;startedAt:number}}>(background,{kind:'session/start',tabId});
   await dispatch(background,{kind:'point-annotation/toggle',on:true});
   const host = page.locator('#__session_recorder_point_annotation_host__');
+  const editor = annotationControls(page, background, tabId);
+  await expect(host).toBeAttached();
   const bounds = await page.locator('#btn-get').boundingBox();
   await page.mouse.click(bounds!.x+4,bounds!.y+4);
-  const input = host.getByRole('textbox',{name:'Comment',exact:true});
-  await expect(input).toBeVisible();
-  await host.getByRole('button',{name:'Dictate comment',exact:true}).click();
-  await expect(host.getByRole('button',{name:'Turn off dictation microphone'})).toHaveAttribute('aria-pressed','true');
+  await expect.poll(editor.value).toBe('');
+  expect(await host.evaluate(el => el.shadowRoot === null)).toBe(true);
+  expect(await host.evaluate(el => el.querySelector('textarea,button') === null)).toBe(true);
+  expect(socket).toBeUndefined();
+  await editor.click('button[aria-label="Dictate comment"]');
+  await expect.poll(async () => (await editor.inspect('button[aria-label="Turn off dictation microphone"]'))?.pressed).toBe('true');
   await expect.poll(()=>!!socket).toBe(true);
   await expect.poll(()=>dictionary).toContain('Proofline');
   const result = (text:string,final:boolean,start:number) => socket!.send(JSON.stringify(provider === 'elevenlabs' ? {message_type:final?'committed_transcript':'partial_transcript',text} : {type:'Results',start,duration:1,is_final:final,channel:{alternatives:[{transcript:text,words:[]}]}}));
   // Receive-to-render latency for an injected provider event; it excludes the
   // provider's own recognition time, which only a live measurement can show.
-  await page.evaluate(() => {
-    const field = document.querySelector('#__session_recorder_point_annotation_host__')!.shadowRoot!.querySelector('textarea')!;
-    const watch = () => (field.value ? ((window as any).__renderedAt = Date.now()) : setTimeout(watch, 1));
-    watch();
-  });
+  await editor.watch('Finishing recipe');
   const sentAt = Date.now();
   result('Finishing recipe',false,1);
-  await expect(input).toHaveValue('Finishing recipe');
-  console.log(`${provider} dictation: provider event to rendered comment ${(await page.evaluate(() => (window as any).__renderedAt)) - sentAt} ms`);
+  await expect.poll(editor.value).toBe('Finishing recipe');
+  console.log(`${provider} dictation: provider event to rendered comment ${(await editor.renderedAt()) - sentAt} ms`);
   result('Finishing recipes needs help.',true,1);
-  await expect(input).toHaveValue('Finishing recipes needs help.');
+  await expect.poll(editor.value).toBe('Finishing recipes needs help.');
   if (provider === 'deepgram') result('Finishing recipes needs help.',true,1);
-  await expect(input).toHaveValue('Finishing recipes needs help.');
-  await input.press('Enter');
-  await expect(host.getByRole('status')).toHaveText('Comment added to the recording.');
+  await expect.poll(editor.value).toBe('Finishing recipes needs help.');
+  await editor.press('Enter');
+  await expect.poll(editor.status).toBe('Comment added to the recording.');
   await page.mouse.click(bounds!.x+4,bounds!.y+4);
-  await expect(input).toHaveValue('');
+  await expect.poll(editor.value).toBe('');
   // A late result for the previous utterance must not leak into the new comment.
   const prior = {kind:'transcript/final',sessionId:started.session.id,tStart:0,tEnd:100,text:'old comment',provider:'deepgram'};
   await dispatch(background,prior);
-  await expect(input).toHaveValue('');
+  await expect.poll(editor.value).toBe('');
   // The mic stays on; no second mic click is needed for the next comment.
   result('Add a useful empty state.',true,60);
-  await expect(input).toHaveValue('Add a useful empty state.');
-  await input.fill('A manually corrected comment.');
+  await expect.poll(editor.value).toBe('Add a useful empty state.');
+  await editor.fill('A manually corrected comment.');
   await page.screenshot({path:`.impeccable/review/annotation-dictation-${provider}.png`});
   // A live socket failure reaches the open comment and keeps its text.
   await dispatch(background,{kind:'transcript/error',sessionId:started.session.id,error:'Live transcription disconnected.'});
-  await expect(host.getByRole('status')).toHaveText('Transcription failed: Live transcription disconnected. Type the rest of your comment.');
-  await expect(input).toHaveValue('A manually corrected comment.');
+  await expect.poll(editor.status).toBe('Transcription failed: Live transcription disconnected. Type the rest of your comment.');
+  await expect.poll(editor.value).toBe('A manually corrected comment.');
   await page.screenshot({path:`.impeccable/review/annotation-dictation-${provider}-error.png`});
   await dispatch(background,{kind:'session/stop'});
   // Dictated utterances belong to their comments; the earlier stray result stays narration.

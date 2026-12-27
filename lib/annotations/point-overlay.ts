@@ -1,5 +1,5 @@
 import { buildDescriptor, isSensitiveInput } from '@/lib/dom/descriptor';
-import { POINT_ANNOTATION_HOST_ID } from '@/lib/dom/overlay';
+import { POINT_ANNOTATION_HOST_ID, attachAnnotationRoot } from '@/lib/dom/overlay';
 import { sendMessage } from '@/lib/messaging';
 import type { Point, Rect } from '@/lib/session/types';
 import { dictationReducer, emptyDictationDraft } from './dictation';
@@ -37,7 +37,7 @@ textarea{display:block;flex:1;min-width:0;min-height:24px;max-height:120px;paddi
 export class PointAnnotationOverlay {
   private state = initialPointAnnotationState;
   private host = document.createElement('div');
-  private root = this.host.attachShadow({ mode: 'open' });
+  private root = attachAnnotationRoot(this.host);
   private abort = new AbortController();
   private disposed = false;
   private previousFocus = document.activeElement;

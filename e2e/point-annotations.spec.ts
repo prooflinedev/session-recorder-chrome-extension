@@ -1,3 +1,4 @@
+import { annotationControls } from './annotation-controls';
 import { test, expect, dispatch, tabIdForUrl, extUrl } from './support';
 
 test('toggles live comments without activating the page and preserves screenshot markup', async ({
@@ -26,16 +27,13 @@ test('toggles live comments without activating the page and preserves screenshot
 
   await panel.getByRole('button', { name: 'Annotate', exact: true }).click();
   const host = page.locator('#__session_recorder_point_annotation_host__');
-  await expect(
-    host.getByRole('button', { name: 'Turn off annotations' }),
-  ).toBeVisible();
-  await expect(host.getByRole('button', { name: 'Turn off annotations' })).toHaveCSS('outline-style', 'none');
+  const editor = annotationControls(page, background, tabId);
+  await expect.poll(async () => (await editor.inspect('button[aria-label="Turn off annotations"]'))?.outline).toBe('none');
+  expect(await host.evaluate(el => el.shadowRoot === null)).toBe(true);
   const bounds = await page.locator('#btn-get').boundingBox();
   await page.mouse.click(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
-  await expect(host.getByLabel('Comment', { exact: true })).toBeVisible();
-  await host
-    .getByLabel('Comment', { exact: true })
-    .fill('This fetch button should show a useful error.');
+  await expect.poll(editor.value).toBe('');
+  await editor.fill('This fetch button should show a useful error.');
   await page.screenshot({
     path: '.impeccable/review/annotation-element.png',
     animations: 'disabled',
@@ -45,12 +43,12 @@ test('toggles live comments without activating the page and preserves screenshot
     path: '.impeccable/review/annotation-mobile.png',
     animations: 'disabled',
   });
-  const composer = await host.getByRole('dialog').boundingBox();
+  const composer = await editor.inspect('[role="dialog"]');
   expect(composer!.x).toBeGreaterThanOrEqual(0);
   expect(composer!.x + composer!.width).toBeLessThanOrEqual(390);
   await page.setViewportSize({ width: 1280, height: 720 });
-  await host.getByRole('button', { name: 'Add comment', exact: true }).click();
-  await expect(host.getByRole('status')).toHaveText('Comment added to the recording.');
+  await editor.click('button[aria-label="Add comment"]');
+  await expect.poll(editor.status).toBe('Comment added to the recording.');
   await expect(
     panel.getByRole('button', { name: 'Annotate', exact: true }),
   ).toHaveAttribute('aria-pressed', 'true');
@@ -59,9 +57,7 @@ test('toggles live comments without activating the page and preserves screenshot
   await page.mouse.down();
   await page.mouse.move(180, 200, { steps: 8 });
   await page.mouse.up();
-  await host
-    .getByLabel('Comment', { exact: true })
-    .fill('This entire area needs attention.');
+  await editor.fill('This entire area needs attention.');
   await page.screenshot({
     path: '.impeccable/review/annotation-region.png',
     animations: 'disabled',
@@ -71,8 +67,8 @@ test('toggles live comments without activating the page and preserves screenshot
     path: '.impeccable/review/annotation-region-dark.png',
     animations: 'disabled',
   });
-  await host.getByLabel('Comment', { exact: true }).press('Enter');
-  await expect(host.getByRole('status')).toHaveText('Comment added to the recording.');
+  await editor.press('Enter');
+  await expect.poll(editor.status).toBe('Comment added to the recording.');
   await panel.getByRole('button', { name: 'Annotate', exact: true }).click();
   await expect(host).toHaveCount(0);
   const result = await dispatch<{ events: Array<{ type: string; payload: any }> }>(

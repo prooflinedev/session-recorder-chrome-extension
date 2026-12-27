@@ -7,6 +7,7 @@
  * manifest match indirectly: we start recording, then toggle annotation and
  * assert the overlay actually mounts and produces an annotation event.
  */
+import { annotationControls } from './annotation-controls';
 import { test, expect, dispatch, tabIdForUrl } from './support';
 import type { Page } from '@playwright/test';
 
@@ -41,38 +42,19 @@ test('annotation overlay mounts when recording an already-open tab', async ({
     .poll(() => overlayPresent(page), { timeout: 5000 })
     .toBe(true);
 
-  // Draw a rectangle and finish.
-  const btn = await page.evaluate(() => {
-    const root = document.getElementById(
-      '__session_recorder_annotation_host__',
-    )?.shadowRoot;
-    const b = [...(root?.querySelectorAll('button') ?? [])].find(
-      (x) => (x as HTMLButtonElement).title === 'Rectangle',
-    ) as HTMLButtonElement | undefined;
-    if (!b) return null;
-    const r = b.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-  });
-  expect(btn).not.toBeNull();
-  await page.mouse.click(btn!.x, btn!.y);
+  const host = page.locator('#__session_recorder_annotation_host__');
+  expect(await host.evaluate(el => el.shadowRoot === null)).toBe(true);
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+  await expect(host).toBeAttached();
+  const editor = annotationControls(page, background, tabId, true);
+  await editor.click('button[title="Rectangle"]');
   await page.mouse.move(300, 300);
   await page.mouse.down();
   await page.mouse.move(480, 400, { steps: 5 });
   await page.mouse.up();
   await page.waitForTimeout(150);
 
-  const doneBtn = await page.evaluate(() => {
-    const root = document.getElementById(
-      '__session_recorder_annotation_host__',
-    )?.shadowRoot;
-    const b = [...(root?.querySelectorAll('button') ?? [])].find(
-      (x) => (x as HTMLButtonElement).title === 'Done',
-    ) as HTMLButtonElement | undefined;
-    if (!b) return null;
-    const r = b.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-  });
-  await page.mouse.click(doneBtn!.x, doneBtn!.y);
+  await editor.click('button[title="Done"]');
   await page.waitForTimeout(1200);
 
   await expect.poll(() => overlayPresent(page)).toBe(false);

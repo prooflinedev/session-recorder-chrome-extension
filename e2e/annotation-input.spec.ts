@@ -1,3 +1,4 @@
+import { annotationControls } from './annotation-controls';
 import { test, expect, dispatch, tabIdForUrl, extUrl } from './support';
 import type { Page, Worker } from '@playwright/test';
 
@@ -58,15 +59,16 @@ test('annotation mode keeps incidental pointer, scroll and typing out of page ac
   await page.locator('#f-user').fill('ada');
   await dispatch(background, { kind: 'point-annotation/toggle', on: true });
   const host = pointHost(page);
-  await expect(host.getByRole('button', { name: 'Turn off annotations' })).toBeVisible();
+  const editor = annotationControls(page, background, tabId);
+  await expect.poll(() => editor.inspect('button[aria-label="Turn off annotations"]')).toBeTruthy();
 
   // Typing a comment and scrolling while annotation owns input, then leaving
   // before the scroll settles.
   const email = (await page.locator('#f-email').boundingBox())!;
   await page.mouse.click(email.x + 4, email.y + 4);
-  const comment = host.getByRole('textbox', { name: 'Comment', exact: true });
-  await comment.pressSequentially('Draft');
-  await comment.press('Escape');
+  await expect.poll(editor.value).toBe('');
+  await page.keyboard.type('Draft');
+  await page.keyboard.press('Escape');
   await page.mouse.move(300, 300);
   await page.mouse.wheel(0, -200);
   await expect.poll(() => page.evaluate(() => scrollY)).toBeLessThan(formY);
@@ -111,19 +113,19 @@ test('batch dictation fills the open comment promptly and stays out of narration
 
   await dispatch(background, { kind: 'point-annotation/toggle', on: true });
   const host = pointHost(page);
+  const editor = annotationControls(page, background, tabId);
   const get = (await page.locator('#btn-get').boundingBox())!;
   await page.mouse.click(get.x + 4, get.y + 4);
-  const comment = host.getByRole('textbox', { name: 'Comment', exact: true });
-  await expect(comment).toBeVisible();
+  await expect.poll(editor.value).toBe('');
   const openedAt = Date.now();
   // The session microphone keeps running; no mic toggle is needed to dictate.
-  await expect(comment).toHaveValue(/segment \d+/, { timeout: 8000 });
+  await expect.poll(editor.value, { timeout: 8000 }).toMatch(/segment \d+/);
   const firstText = Date.now() - openedAt;
   console.log(`batch dictation: comment opened to first dictated text ${firstText} ms (3 s segment cadence)`);
   await page.screenshot({ path: '.impeccable/review/annotation-batch-dictation.png' });
-  const dictated = await comment.inputValue();
-  await comment.press('Enter');
-  await expect(host.getByRole('status')).toHaveText('Comment added to the recording.');
+  const dictated = (await editor.value())!;
+  await editor.press('Enter');
+  await expect.poll(editor.status).toBe('Comment added to the recording.');
   await page.keyboard.press('Escape');
   await expect(host).toHaveCount(0);
   await page.waitForTimeout(1500); // narration after the comment
@@ -169,28 +171,24 @@ test('pending and failed dictation keep the comment, and late speech stays out o
 
   await dispatch(background, { kind: 'point-annotation/toggle', on: true });
   const host = pointHost(page);
+  const editor = annotationControls(page, background, tabId);
   const get = (await page.locator('#btn-get').boundingBox())!;
   await page.mouse.click(get.x + 4, get.y + 4);
-  const comment = host.getByRole('textbox', { name: 'Comment', exact: true });
-  await comment.fill('Typed start.');
+  await editor.fill('Typed start.');
   await page.waitForTimeout(50);
 
   await segment();
-  await expect(host.getByRole('status')).toHaveText('Transcribing your speech…');
+  await expect.poll(editor.status).toBe('Transcribing your speech…');
   await page.screenshot({ path: '.impeccable/review/annotation-dictation-pending.png' });
-  await page.evaluate(() => {
-    const field = document.querySelector('#__session_recorder_point_annotation_host__')!.shadowRoot!.querySelector('textarea')!;
-    const watch = () => (field.value.includes('needs a clear error') ? ((window as any).__renderedAt = Date.now()) : setTimeout(watch, 1));
-    watch();
-  });
+  await editor.watch('needs a clear error');
   await reply(background, { text: 'The fetch button needs a clear error.' });
-  await expect(comment).toHaveValue('Typed start. The fetch button needs a clear error.');
-  await expect(host.getByRole('status')).toBeHidden();
-  const latency = (await page.evaluate(() => (window as any).__renderedAt)) - (await background.evaluate(() => (globalThis as any).__stt.repliedAt));
+  await expect.poll(editor.value).toBe('Typed start. The fetch button needs a clear error.');
+  await expect.poll(editor.status).toBeUndefined();
+  const latency = (await editor.renderedAt()) - (await background.evaluate(() => (globalThis as any).__stt.repliedAt));
   console.log(`batch dictation: provider response to rendered comment ${latency} ms`);
 
   // Segments queued behind an in-flight one keep their spoken order.
-  await comment.fill('');
+  await editor.fill('');
   await segment('First,');
   await expect.poll(() => background.evaluate(() => (globalThis as any).__stt.waiting.length)).toBe(1);
   await page.waitForTimeout(5);
@@ -198,27 +196,27 @@ test('pending and failed dictation keep the comment, and late speech stays out o
   await page.waitForTimeout(5);
   await segment('third.');
   for (let i = 0; i < 3; i += 1) await reply(background, {});
-  await expect(comment).toHaveValue('First, second, third.');
-  await comment.fill('Typed start. The fetch button needs a clear error.');
+  await expect.poll(editor.value).toBe('First, second, third.');
+  await editor.fill('Typed start. The fetch button needs a clear error.');
 
   await segment();
   await reply(background, { error: true });
-  await expect(host.getByRole('status')).toContainText('Transcription failed:');
-  await expect(host.getByRole('status')).toContainText('Type the rest of your comment.');
-  await expect(comment).toHaveValue('Typed start. The fetch button needs a clear error.');
+  await expect.poll(editor.status).toContain('Transcription failed:');
+  await expect.poll(editor.status).toContain('Type the rest of your comment.');
+  await expect.poll(editor.value).toBe('Typed start. The fetch button needs a clear error.');
   await page.screenshot({ path: '.impeccable/review/annotation-dictation-failed.png' });
 
   // Speech still transcribing when the comment is cancelled never reaches the next one.
   await segment();
-  await comment.press('Escape');
+  await page.keyboard.press('Escape');
   const post = (await page.locator('#btn-post').boundingBox())!;
   await page.mouse.click(post.x + 4, post.y + 4);
-  await expect(comment).toHaveValue('');
+  await expect.poll(editor.value).toBe('');
   await reply(background, { text: 'Words for the cancelled comment.' });
   await expect.poll(async () => (await eventsOf(background, started.session.id))
     .some((e) => e.type === 'voice-segment' && e.payload.transcript === 'Words for the cancelled comment.')).toBe(true);
-  await expect(comment).toHaveValue('');
-  await expect(host.getByRole('status')).toBeHidden();
+  await expect.poll(editor.value).toBe('');
+  await expect.poll(editor.status).toBeUndefined();
   await dispatch(background, { kind: 'session/stop' });
 
   const voice = (await eventsOf(background, started.session.id)).filter((e) => e.type === 'voice-segment');
@@ -249,15 +247,15 @@ test('a streamed recording of dictation alone keeps its audio without becoming n
   const started = await dispatch<{ session: { id: string } }>(background, { kind: 'session/start', tabId });
   await dispatch(background, { kind: 'point-annotation/toggle', on: true });
   const host = pointHost(page);
+  const editor = annotationControls(page, background, tabId);
   const get = (await page.locator('#btn-get').boundingBox())!;
   await page.mouse.click(get.x + 4, get.y + 4);
-  const comment = host.getByRole('textbox', { name: 'Comment', exact: true });
-  await host.getByRole('button', { name: 'Dictate comment', exact: true }).click();
+  await editor.click('button[aria-label="Dictate comment"]');
   await expect.poll(() => !!socket).toBe(true);
   socket!.send(JSON.stringify({ type: 'Results', start: 1, duration: 1, is_final: true, channel: { alternatives: [{ transcript: 'Only a comment.', words: [] }] } }));
-  await expect(comment).toHaveValue('Only a comment.');
-  await comment.press('Enter');
-  await expect(host.getByRole('status')).toHaveText('Comment added to the recording.');
+  await expect.poll(editor.value).toBe('Only a comment.');
+  await editor.press('Enter');
+  await expect.poll(editor.status).toBe('Comment added to the recording.');
   await dispatch(background, { kind: 'session/stop' });
 
   // The full-session audio arrives at stop; it stays with the dictation and is not transcribed again.

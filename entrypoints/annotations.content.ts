@@ -14,7 +14,7 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import * as fabric from 'fabric';
 import { onContentMessage, sendMessage } from '@/lib/messaging';
-import { ANNOTATION_HOST_ID } from '@/lib/dom/overlay';
+import { ANNOTATION_HOST_ID, attachAnnotationRoot } from '@/lib/dom/overlay';
 import type { AnnotationShape, AnnotationTool } from '@/lib/session/types';
 
 const MAX_Z = 2147483647;
@@ -145,7 +145,7 @@ class AnnotationEditor {
 
     this.host = document.createElement('div');
     this.host.id = HOST_ID;
-    this.root = this.host.attachShadow({ mode: 'open' });
+    this.root = attachAnnotationRoot(this.host);
     const style = document.createElement('style');
     style.textContent = STYLES;
     this.root.appendChild(style);
@@ -176,6 +176,10 @@ class AnnotationEditor {
       selection: true,
     });
 
+    // Keep Fabric's text input with the canvas, including on undo and redo.
+    this.canvas.on('object:added', ({ target }) => {
+      if (target instanceof fabric.IText) target.hiddenTextareaContainer = wrap;
+    });
     this.buildToolbar(wrap);
     this.wireEvents();
     void this.loadImage(imageUrl);
@@ -395,7 +399,7 @@ class AnnotationEditor {
   }
 
   private readonly onKey = (e: KeyboardEvent): void => {
-    if (this.disposed) return;
+    if (!e.isTrusted || this.disposed) return;
     // Do not steal keys while editing a text label.
     const active = this.canvas.getActiveObject();
     const editing =
