@@ -406,7 +406,10 @@ export async function buildBundle(
 
   // Built from the UNTRIMMED events (see playwright-repro.ts) so the script is
   // identical at every level, the same reasoning as the OpenAPI spec above.
-  const repro = buildPlaywrightRepro(session, events);
+  // `har !== null` (not "did the raw capture see a request") decides whether
+  // the script routes through network.har, since a level that collapses away
+  // every request (static assets at L1+) leaves no such file in the zip.
+  const repro = buildPlaywrightRepro(session, events, har !== null);
   if (repro) files.push(repro);
 
   // 4) Every surviving (deduped) asset as raw bytes, written once.

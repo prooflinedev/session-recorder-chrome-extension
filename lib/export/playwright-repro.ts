@@ -5,10 +5,17 @@
  *
  * Built from the UNTRIMMED events, like the OpenAPI spec in `openapi.ts` —
  * L2/L3 strip selectors down to tag/text for the report, but the one artifact
- * whose whole job is driving a real page must not lose them. A step the
- * recorder has no selector for (or a value redaction hid) becomes a `TODO`
- * comment instead of a guess, the same "record the gap, don't fake it" rule
- * DEVELOPMENT.md states for degraded capture.
+ * whose whole job is driving a real page must not lose them. Whether to route
+ * through `network.har` is still the caller's call (`hasHar`), since a level
+ * that drops every request (static assets collapse away at L1+) must not
+ * leave this script pointing at a file the zip never writes.
+ *
+ * A step the recorder has no selector for, or a value redaction hid, becomes
+ * a `TODO` comment instead of a guess, the same "record the gap, don't fake
+ * it" rule DEVELOPMENT.md states for degraded capture — likewise a `<select>`
+ * gets `selectOption`, not `fill` (which Playwright rejects on it), and a
+ * file input gets a `TODO` pointing at `files/`, since its captured "value"
+ * is a browser-fabricated fake path, not a real one `setInputFiles` could use.
  */
 
 import { checkedState } from '@/lib/session/events';
@@ -61,10 +68,19 @@ function isAction(e: SessionEvent): boolean {
   return e.type === 'click' || e.type === 'input' || e.type === 'nav' || e.type === 'spa-route';
 }
 
-/** Returns null when there is no click, input or navigation to replay. */
+/**
+ * Returns null when there is no click, input or navigation to replay.
+ *
+ * `hasHar` must say whether `network.har` actually landed in this bundle
+ * (`buildHar(session, trimmed) !== null` in bundle.ts) — NOT whether the raw
+ * capture ever saw a request. A level that drops every net-request (static
+ * assets collapse away at L1+) would otherwise leave this script routing
+ * through a `network.har` the zip never writes.
+ */
 export function buildPlaywrightRepro(
   session: Session,
   events: SessionEvent[],
+  hasHar: boolean,
 ): ExportFile | null {
   // A single Playwright `page` fixture maps to one browser tab, so only the
   // primary tab's events are scriptable here; a session with no recorded
@@ -78,7 +94,6 @@ export function buildPlaywrightRepro(
   if (!scoped.some(isAction)) return null;
   const skippedOtherTab = ordered.some((e) => !inScope(e) && isAction(e));
 
-  const hasNetwork = ordered.some((e) => e.type === 'net-request');
   const body: string[] = [`  await page.goto(${jsString(session.initialUrl)});`];
   let lastUrl: string = session.initialUrl;
 
@@ -113,11 +128,24 @@ export function buildPlaywrightRepro(
           body.push(`  // TODO ${at}: fill the redacted value into${describeTarget(d)}`);
           break;
         }
+        if (e.payload.inputType === 'file') {
+          // The captured value is a browser-fabricated fake path, not a real
+          // file location, and attaching one needs `setInputFiles`, not
+          // `fill`. The actual bytes are under files/ in this export.
+          body.push(
+            `  // TODO ${at}: attach a file to${describeTarget(d)} with setInputFiles() — see files/ in this export`,
+          );
+          break;
+        }
         const loc = locatorFor(d);
         if (!loc) {
           body.push(
             `  // TODO ${at}: set${describeTarget(d)} to ${jsString(e.payload.value)} (no selector captured)`,
           );
+          break;
+        }
+        if (e.payload.inputType === 'select') {
+          body.push(`  await ${loc}.selectOption(${jsString(e.payload.value)}); // ${at}`);
           break;
         }
         const state = checkedState(e.payload);
@@ -137,7 +165,7 @@ export function buildPlaywrightRepro(
     `import { test } from '@playwright/test';`,
     '',
     `test('replay recorded session', async ({ page }) => {`,
-    ...(hasNetwork
+    ...(hasHar
       ? [
           `  await page.routeFromHAR('network.har', {`,
           `    url: '**/*',`,
