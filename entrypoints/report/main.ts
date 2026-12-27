@@ -17,7 +17,7 @@ import {
   collapseRepeatedRequests,
   dropStaticAssets,
 } from '@/lib/export/trimmer';
-import { checkedState, isDictatedSpeech } from '@/lib/session/events';
+import { checkedState, dialogOutcome, isDictatedSpeech } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
 import { captionsFor, narrationTranscript } from '@/lib/export/captions';
@@ -355,6 +355,15 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
       if (p.anchorContext) body.appendChild(el('div', 'r-signal__sub', `while ${p.anchorContext}`));
       b.appendChild(body);
       return b;
+    }
+    case 'dialog': {
+      const p = e.payload;
+      row.append(
+        clockOf(e),
+        tag('dialog'),
+        el('span', 'r-txt', `${p.kind} ${label(p.message)} → ${dialogOutcome(p)}`),
+      );
+      return row;
     }
     case 'marker': {
       const b = el('div', 'r-signal r-marker');

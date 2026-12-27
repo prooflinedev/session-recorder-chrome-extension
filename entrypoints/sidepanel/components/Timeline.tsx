@@ -16,6 +16,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  MessageSquare,
   MousePointer2,
   Pointer,
   Globe,
@@ -44,7 +45,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { formatClock } from '@/lib/export/markdown';
-import { assertNever, checkedState } from '@/lib/session/events';
+import { assertNever, checkedState, dialogOutcome } from '@/lib/session/events';
 import { feedEvents, type FeedFilter, type FeedLane, type LiveFeed } from '@/lib/session/live-feed';
 import type { SessionEvent } from '@/lib/session/types';
 import { useSidepanel } from '../store';
@@ -511,6 +512,13 @@ function visualFor(e: SessionEvent): Visual {
         tone: 'muted',
       };
     }
+    case 'dialog':
+      return {
+        Icon: MessageSquare,
+        label: truncate(`${e.payload.kind} "${e.payload.message}"`),
+        meta: truncate(dialogOutcome(e.payload), 24),
+        tone: 'default',
+      };
     case 'net-request': {
       const p = e.payload;
       const bad = p.failed || (typeof p.status === 'number' && p.status >= 400);

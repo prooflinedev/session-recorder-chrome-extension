@@ -71,6 +71,7 @@ import {
 import { DebuggerManager } from '@/lib/capture/debugger';
 import { NetworkCapturer } from '@/lib/capture/network';
 import { ConsoleCapturer } from '@/lib/capture/console';
+import { DialogCapturer } from '@/lib/capture/dialogs';
 import { ScreenshotScheduler } from '@/lib/capture/screenshots';
 import { MultiTabTracker } from '@/lib/capture/multitab';
 import { newId } from '@/lib/util/ids';
@@ -219,6 +220,7 @@ class Orchestrator {
   private readonly dbg: DebuggerManager;
   private readonly network: NetworkCapturer;
   private readonly console: ConsoleCapturer;
+  private readonly dialogs: DialogCapturer;
   private readonly screenshots: ScreenshotScheduler;
   private readonly multitab: MultiTabTracker;
 
@@ -234,6 +236,11 @@ class Orchestrator {
     });
 
     this.console = new ConsoleCapturer(
+      (raw) => this.recordEvent(raw),
+      () => this.activeSettings(),
+    );
+
+    this.dialogs = new DialogCapturer(
       (raw) => this.recordEvent(raw),
       () => this.activeSettings(),
     );
@@ -265,6 +272,8 @@ class Orchestrator {
         this.network.handle(tabId, method, params);
       } else if (CONSOLE_METHODS.has(method)) {
         this.console.handle(tabId, method, params);
+      } else if (method.startsWith('Page.javascriptDialog')) {
+        this.dialogs.handle(tabId, method, params);
       }
     });
     this.dbg.onDetach((tabId, reason) => this.onDebuggerDetach(tabId, reason));
@@ -424,6 +433,7 @@ class Orchestrator {
     this.writer = new EventWriter();
     this.network.reset();
     this.console.reset();
+    this.dialogs.reset();
     this.screenshots.reset();
 
     await createSession(session);
@@ -625,6 +635,7 @@ class Orchestrator {
     // Emit any still-open websockets (e.g. a chat socket) WITH their accumulated
     // frames before we detach — otherwise the conversation is lost.
     this.network.flushOpen();
+    this.dialogs.flush();
 
     await this.writer?.flush().catch(() => {});
     this.writer?.dispose();
@@ -760,6 +771,7 @@ class Orchestrator {
       info.attached = false;
       info.detachedAt = Date.now();
     }
+    this.dialogs.flush(tabId);
     this.recordEvent({
       type: 'session-note',
       tabId,
@@ -2084,6 +2096,7 @@ class Orchestrator {
       this.writer = new EventWriter();
       this.network.reset();
       this.console.reset();
+      this.dialogs.reset();
       this.screenshots.reset();
 
       // Restore the timeline's problems, notes and counts from the recording.

@@ -652,3 +652,18 @@ describe('renderManifest', () => {
     expect(md).toContain('Video segment (video/webm)');
   });
 });
+
+describe('renderReport dialogs', () => {
+  it('says which dialog opened and how it was answered', () => {
+    const input = buildSession();
+    input.events.push(
+      ev({
+        type: 'dialog',
+        t: 9000,
+        tabId: 1,
+        payload: { kind: 'confirm', message: 'Delete\nthis?', accepted: false },
+      }),
+    );
+    expect(renderReport(input)).toContain('DIALOG confirm "Delete this?" → Cancel');
+  });
+});
