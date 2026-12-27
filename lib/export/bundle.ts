@@ -23,6 +23,7 @@ import type { TrimContext } from './trimmer';
 import { renderManifest, renderReport } from './markdown';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
+import { buildPlaywrightRepro } from './playwright-repro';
 import { narrationTranscript, videoCaptions } from './captions';
 import { estimateTokens } from './tokens';
 
@@ -402,6 +403,11 @@ export async function buildBundle(
   if (openapiFile) files.push(openapiFile);
   const har = buildHar(session, trimmed);
   if (har) files.push({ path: 'network.har', text: JSON.stringify(har, null, 2) });
+
+  // Built from the UNTRIMMED events (see playwright-repro.ts) so the script is
+  // identical at every level, the same reasoning as the OpenAPI spec above.
+  const repro = buildPlaywrightRepro(session, events);
+  if (repro) files.push(repro);
 
   // 4) Every surviving (deduped) asset as raw bytes, written once.
   for (const [path, bytes] of bytesByPath) {
