@@ -41,7 +41,8 @@ test('side panel renders the Record button', async ({ context, extensionId }) =>
     path: '.impeccable/review/panel-idle.png',
     animations: 'disabled',
   });
-  await page.getByRole('button', { name: 'Capture options', exact: true }).click();
+  const capture = page.getByRole('button', { name: 'Capture options', exact: true });
+  await capture.click();
   const options = page.getByRole('dialog', { name: 'Capture options' });
   await expect(options).toBeInViewport();
   const bounds = await options.boundingBox();
@@ -51,6 +52,14 @@ test('side panel renders the Record button', async ({ context, extensionId }) =>
     path: '.impeccable/review/panel-options.png',
     animations: 'disabled',
   });
+  await page.setViewportSize({ width: 320, height: 320 });
+  const apiSpec = options.getByRole('switch', { name: 'API spec', exact: true });
+  await apiSpec.focus();
+  await expect(apiSpec).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  await expect(options).toBeHidden();
+  await expect(capture).toBeFocused();
+
   const settingsTab = context.waitForEvent('page');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const settings = await settingsTab;
@@ -133,6 +142,11 @@ test('options page renders its settings sections', async ({ context, extensionId
       }),
     );
     const before = await tabBounds();
+    if (width === 320) {
+      expect(before[0]![0]).toBe(before[2]![0]);
+      expect(before[1]![0]).toBe(before[3]![0]);
+      expect(before[0]![2]).toBe(before[1]![2]);
+    }
     for (const name of ['Capture', 'Publishing', 'GitHub', 'Storage']) {
       await page.getByRole('link', { name, exact: true }).click();
       expect(await tabBounds()).toEqual(before);

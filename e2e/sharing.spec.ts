@@ -240,7 +240,7 @@ test('files an issue in one click with an automatic summary and protected report
     fullPage: true,
     animations: 'disabled',
   });
-  await page.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
+  await page.getByRole('button', { name: 'File issue', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('Checking GitHub connection…');
   await expect(
     page.getByRole('button', { name: 'Cancel', exact: true }),
@@ -258,7 +258,7 @@ test('files an issue in one click with an automatic summary and protected report
   });
   expect(deployments).toBe(0);
   expect(summaries).toBe(0);
-  await page.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
+  await page.getByRole('button', { name: 'File issue', exact: true }).click();
   await expect(page.getByRole('link', { name: 'View issue #42' })).toBeVisible();
   expect(issues).toBe(1);
   expect(summaries).toBe(1);

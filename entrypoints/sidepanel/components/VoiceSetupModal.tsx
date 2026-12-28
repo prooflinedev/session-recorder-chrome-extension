@@ -10,7 +10,7 @@ import { useProoflineSettings } from './useProoflineSettings';
  * keeps the audio files). Closing cancels the mic action.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { AudioLines, X } from 'lucide-react';
 import {
   PROVIDERS,
@@ -84,14 +84,13 @@ export function VoiceSetupModal({
     }
   };
 
-  // Escape closes (= cancel the mic action).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onCancel]);
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
 
   const meta = providerMeta(provider);
 
@@ -106,23 +105,28 @@ export function VoiceSetupModal({
       };
       await chrome.storage.local.set({ [STORAGE_KEYS.transcription]: cfg });
       onDone();
+    } catch {
+      setError('Could not save your transcription settings. Try again.');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div
+    <dialog
       className="modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Voice setup"
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault();
+        onCancel();
+      }}
     >
       <div className="modal__scrim" onClick={onCancel} />
       <div className="modal__card">
         <div className="modal__head">
           <AudioLines size={16} strokeWidth={1.75} />
-          <h3 className="modal__title">Set up voice transcription</h3>
+          <h3 className="modal__title" id={titleId}>Set up voice transcription</h3>
           <button
             type="button"
             className="icon-btn"
@@ -148,7 +152,6 @@ export function VoiceSetupModal({
               <button
                 type="button"
                 className="btn btn--primary btn--sm"
-                autoFocus
                 disabled={saving}
                 onClick={() => void useProofline()}
               >
@@ -187,7 +190,10 @@ export function VoiceSetupModal({
                 value={apiKey}
                 placeholder="sk-…"
                 autoComplete="off"
-                autoFocus
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' || event.nativeEvent.isComposing || !apiKey.trim()) return;
+                  void saveAndContinue();
+                }}
                 onChange={(e) => setApiKey(e.target.value)}
               />
             </label>
@@ -226,6 +232,6 @@ export function VoiceSetupModal({
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

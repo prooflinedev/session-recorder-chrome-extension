@@ -8,18 +8,28 @@
   </head>
   <body>
     <header class="bar">
-      <div class="bar__brand">
-        <img src="/icon/128.png" width="20" height="20" alt="" />
-        <span id="bar-title">Session report</span>
+      <div class="bar__identity">
+        <div class="bar__brand">
+          <img src="/icon/128.png" width="20" height="20" alt="" />
+          <span id="bar-title">Session report</span>
+        </div>
+        <div class="bar__meta" id="bar-meta"></div>
       </div>
-      <div class="bar__meta" id="bar-meta"></div>
       <div class="bar__levels" id="bar-levels"></div>
-      <button type="button" class="btn btn--primary" id="download">
-        Download .zip
-      </button>
-      <button type="button" class="btn" id="download-markdown" disabled>Download Markdown</button>
-      <button type="button" class="btn" id="share">Share & create issue</button>
-      <span id="markdown-status" role="status"></span>
+      <div class="bar__actions">
+        <button type="button" class="btn btn--primary" id="download">
+          Download .zip
+        </button>
+        <button type="button" class="btn" id="download-markdown" aria-label="Download Markdown" disabled>
+          <span class="bar__action-label">Download Markdown</span>
+          <span class="bar__short-label">Markdown</span>
+        </button>
+        <button type="button" class="btn" id="share" aria-label="Share &amp; create issue">
+          <span class="bar__action-label">Share &amp; create issue</span>
+          <span class="bar__short-label">Share</span>
+        </button>
+        <span id="markdown-status" role="status"></span>
+      </div>
     </header>
     <main class="doc" id="report">
       <p class="loading">Loading report…</p>

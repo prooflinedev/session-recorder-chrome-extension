@@ -7,7 +7,7 @@
  * requests. All choices persist into the global capture defaults.
  */
 
-import React from 'react';
+import React, { useId, useRef } from 'react';
 import { ChevronDown, Video, Mic, FileJson2 } from 'lucide-react';
 import { CAPTURE_DETAIL_LEVELS } from '@/lib/session/settings';
 import { VoiceSetupModal } from './VoiceSetupModal';
@@ -27,11 +27,14 @@ function OptionRow({
   on: boolean;
   onChange: (on: boolean) => void;
 }): React.JSX.Element {
+  const hintId = useId();
   return (
     <button
       type="button"
       className="detail-opt"
       role="switch"
+      aria-label={label}
+      aria-describedby={hintId}
       aria-checked={on}
       onClick={() => onChange(!on)}
     >
@@ -40,7 +43,7 @@ function OptionRow({
       </span>
       <span className="detail-opt__text">
         <span className="detail-opt__label">{label}</span>
-        <span className="detail-opt__hint">{hint}</span>
+        <span className="detail-opt__hint" id={hintId}>{hint}</span>
       </span>
       <span className={`sw${on ? ' sw--on' : ''}`} aria-hidden="true">
         <span className="sw__knob" />
@@ -69,6 +72,7 @@ export function RecordButton(): React.JSX.Element {
     setVoiceSetupOpen,
     toggleOptions,
   } = useRecordSetup();
+  const optionsButton = useRef<HTMLButtonElement>(null);
   const preset = CAPTURE_DETAIL_LEVELS[detail];
 
   return (
@@ -82,7 +86,20 @@ export function RecordButton(): React.JSX.Element {
           onCancel={() => setVoiceSetupOpen(false)}
         />
       )}
-      <div className="record-split" ref={wrapRef}>
+      <div
+        className="record-split"
+        ref={wrapRef}
+        onBlur={(event) => {
+          if (open && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+            toggleOptions();
+          }
+        }}
+        onKeyDown={(event) => {
+          if (!open || event.key !== 'Escape') return;
+          toggleOptions();
+          optionsButton.current?.focus();
+        }}
+      >
         <button
           type="button"
           className="record-split__main"
@@ -96,9 +113,11 @@ export function RecordButton(): React.JSX.Element {
         <button
           type="button"
           className="record-split__caret"
+          ref={optionsButton}
           onClick={toggleOptions}
           aria-label="Capture options"
           aria-expanded={open}
+          aria-haspopup="dialog"
         >
           <ChevronDown size={16} strokeWidth={2.5} />
         </button>
@@ -111,6 +130,8 @@ export function RecordButton(): React.JSX.Element {
             </div>
             <input
               type="range"
+              aria-label="Capture detail"
+              aria-valuetext={preset?.label}
               className="detail-pop__range"
               min={0}
               max={CAPTURE_DETAIL_LEVELS.length - 1}

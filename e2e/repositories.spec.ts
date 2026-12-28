@@ -75,7 +75,7 @@ test('full-page filing can be cancelled and retried without losing a published r
   const report = await context.newPage();
   await report.setViewportSize({ width: 390, height: 844 });
   await report.goto(extUrl(extensionId, `share.html?session=${recording.session.id}`));
-  await report.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
+  await report.getByRole('button', { name: 'File issue', exact: true }).click();
   await expect(report.getByRole('heading', { name: 'Filing your issue' })).toBeInViewport();
   await expect(report.getByRole('navigation', { name: 'Report navigation' })).toHaveCount(0);
   await expect(report.getByRole('status')).toHaveText('Checking GitHub connection…');
@@ -91,7 +91,7 @@ test('full-page filing can be cancelled and retried without losing a published r
   await expect(report.getByRole('alert')).toContainText('Cancelled.');
   expect(issues).toBe(0);
   await expect(report.getByLabel('Issue title')).toHaveValue('Saved title');
-  await report.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
+  await report.getByRole('button', { name: 'File issue', exact: true }).click();
   await expect(report.getByRole('link', { name: 'View issue #8' })).toBeVisible();
   expect(issues).toBe(1);
 });

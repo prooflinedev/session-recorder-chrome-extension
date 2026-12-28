@@ -115,6 +115,7 @@ export function CaptureBar(): React.JSX.Element {
         <input
           type="text"
           className="capture__note-input"
+          aria-label="Add a note"
           placeholder="Add a note…"
           value={note}
           onChange={(e) => setNote(e.target.value)}
@@ -148,24 +149,24 @@ export function CaptureBar(): React.JSX.Element {
           type="button"
           className={`capture__mic ${micOn ? 'capture__mic--on' : ''}`}
           onClick={() => void onMicClick()}
-          aria-label={micOn ? 'Mic on' : 'Mic'}
+          aria-label="Mic"
           aria-pressed={micOn}
           title={micOn ? 'Turn the mic off' : 'Turn the mic on'}
         >
           <Mic size={16} strokeWidth={2} />
-          <span className="capture__label">{micOn ? 'Mic on' : 'Mic'}</span>
+          <span className="capture__label">Mic</span>
           {micOn && <Waveform level={level} on={micOn} />}
         </button>
         <button
           type="button"
           className={`capture__action ${videoOn ? 'capture__action--on' : ''}`}
           onClick={() => void toggleVideo()}
-          aria-label={videoOn ? 'Video on' : 'Video'}
+          aria-label="Video"
           aria-pressed={videoOn}
           title={videoOn ? 'Stop video recording' : 'Record the tab as video'}
         >
           <Video size={15} />
-          <span className="capture__label">{videoOn ? 'Video on' : 'Video'}</span>
+          <span className="capture__label">Video</span>
         </button>
         <button
           type="button"
