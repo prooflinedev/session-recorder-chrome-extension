@@ -23,7 +23,10 @@ afterEach(() => {
 });
 
 function render(attachedTabIds: number[], events: SessionEvent[] = []) {
-  useSidepanel.setState({ attachedTabIds, feed: events.reduce(appendToFeed, emptyFeed()) });
+  useSidepanel.setState({
+    attachedTabIds,
+    feed: events.reduce((feed, event) => appendToFeed(feed, event), emptyFeed()),
+  });
   act(() => root.render(<Timeline />));
 }
 

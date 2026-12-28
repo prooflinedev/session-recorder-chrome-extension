@@ -1,0 +1,412 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BroadcastMessage } from '@/lib/messaging';
+import { FEED_HIGHLIGHT_LIMIT, feedEvents } from './live-feed';
+import type { NetRequestPayload, SessionEvent } from './types';
+
+type DebuggerEventFn = (
+  source: chrome.debugger.Debuggee,
+  method: string,
+  params?: object,
+) => void;
+type BroadcastListenerFn = (msg: unknown) => void;
+
+const harness = vi.hoisted(() => ({
+  savedEvents: [] as SessionEvent[],
+  appendedEvents: [] as SessionEvent[],
+  assets: new Map<string, { id: string; blob: Blob; mime: string }>(),
+  broadcasts: [] as BroadcastMessage[],
+  broadcastListeners: [] as BroadcastListenerFn[],
+  debuggerListeners: [] as DebuggerEventFn[],
+  transcribeImpl: null as null | (() => Promise<{ text: string; words: [] }>),
+}));
+
+vi.mock('wxt/utils/define-background', () => ({
+  defineBackground: (fn: () => void) => {
+    fn();
+    return {};
+  },
+}));
+
+vi.mock('@/lib/storage', () => ({
+  EventWriter: class {
+    add(event: SessionEvent): void {
+      harness.savedEvents.push(event);
+    }
+    async flush(): Promise<void> {}
+    dispose(): void {}
+  },
+  appendEvents: vi.fn(async (events: SessionEvent[]) => {
+    harness.appendedEvents.push(...events);
+  }),
+  createSession: vi.fn(async () => {}),
+  updateSession: vi.fn(async () => {}),
+  deleteSession: vi.fn(async () => {}),
+  getSession: vi.fn(async () => undefined),
+  listSessions: vi.fn(async () => []),
+  getEvents: vi.fn(async () => [...harness.savedEvents]),
+  putAsset: vi.fn(async (asset: { id: string; blob: Blob; mime: string }) => {
+    harness.assets.set(asset.id, asset);
+  }),
+  getAsset: vi.fn(async (id: string) => harness.assets.get(id)),
+  getAssetsMeta: vi.fn(async () => []),
+  storageEstimate: vi.fn(async () => ({ usage: 0, quota: 0 })),
+}));
+
+vi.mock('@/lib/capture/screenshots', () => ({
+  ScreenshotScheduler: class {
+    reset(): void {}
+    onEvent(): void {}
+    async capture(): Promise<void> {}
+  },
+}));
+
+vi.mock('@/lib/capture/multitab', () => ({
+  MultiTabTracker: class {
+    start(): void {}
+    stop(): void {}
+  },
+}));
+
+vi.mock('@/lib/sharing/session-title', () => ({
+  nameRecordedSession: vi.fn(async () => null),
+}));
+
+vi.mock('@/lib/transcription', () => ({
+  transcribe: vi.fn(() => {
+    if (harness.transcribeImpl) return harness.transcribeImpl();
+    return Promise.resolve({ text: 'ok', words: [] });
+  }),
+}));
+
+function installChromeStub(storageData: Record<string, unknown> = {}): void {
+  const noop = () => {};
+  const event = () => ({ addListener: noop, removeListener: noop });
+  const stub = {
+    storage: {
+      local: {
+        setAccessLevel: vi.fn(async () => {}),
+        get: vi.fn(async (keys?: string | string[]) => {
+          if (!keys) return { ...storageData };
+          if (typeof keys === 'string') {
+            return keys in storageData ? { [keys]: storageData[keys] } : {};
+          }
+          const out: Record<string, unknown> = {};
+          for (const k of keys) if (k in storageData) out[k] = storageData[k];
+          return out;
+        }),
+        set: vi.fn(async (items: Record<string, unknown>) => {
+          Object.assign(storageData, items);
+        }),
+      },
+    },
+    debugger: {
+      onEvent: {
+        addListener: (fn: DebuggerEventFn) => harness.debuggerListeners.push(fn),
+        removeListener: noop,
+      },
+      onDetach: event(),
+      attach: vi.fn((_target: unknown, _ver: string, cb?: () => void) => cb?.()),
+      detach: vi.fn((_target: unknown, cb?: () => void) => cb?.()),
+      sendCommand: vi.fn((_target: unknown, _method: string, _params: unknown, cb?: (res?: unknown) => void) =>
+        cb?.({}),
+      ),
+    },
+    runtime: {
+      onMessage: {
+        addListener: (fn: BroadcastListenerFn) => harness.broadcastListeners.push(fn),
+        removeListener: (fn: BroadcastListenerFn) => {
+          const i = harness.broadcastListeners.indexOf(fn);
+          if (i >= 0) harness.broadcastListeners.splice(i, 1);
+        },
+      },
+      onStartup: event(),
+      onInstalled: event(),
+      sendMessage: vi.fn(async (msg: unknown) => {
+        const record = msg as Record<string, unknown>;
+        if (record && record.__sr_broadcast__) {
+          harness.broadcasts.push(msg as BroadcastMessage);
+          for (const listener of harness.broadcastListeners) listener(msg);
+          return undefined;
+        }
+        const dispatch = (globalThis as Record<string, unknown>).__srTest as Dispatch | undefined;
+        return dispatch ? dispatch(record) : undefined;
+      }),
+      getURL: (p: string) => `chrome-extension://test/${p}`,
+      getContexts: vi.fn(async () => []),
+      ContextType: { OFFSCREEN_DOCUMENT: 'OFFSCREEN_DOCUMENT' },
+    },
+    commands: { onCommand: event() },
+    alarms: { onAlarm: event(), create: noop, clear: noop },
+    action: { onClicked: event() },
+    tabs: {
+      get: vi.fn(async (tabId: number) => ({
+        id: tabId,
+        url: 'https://shop.test/',
+        title: 'Shop',
+      })),
+      query: vi.fn(async () => []),
+      create: vi.fn(async () => ({})),
+      sendMessage: vi.fn(async () => {}),
+    },
+    webNavigation: {
+      onCommitted: event(),
+      onHistoryStateUpdated: event(),
+      onReferenceFragmentUpdated: event(),
+    },
+    scripting: { executeScript: vi.fn(async () => []) },
+  };
+  vi.stubGlobal('chrome', stub);
+}
+
+type Dispatch = <T = unknown>(msg: Record<string, unknown>) => Promise<T>;
+
+async function bootOrchestrator(storageData: Record<string, unknown> = {}) {
+  harness.savedEvents = [];
+  harness.appendedEvents = [];
+  harness.assets.clear();
+  harness.broadcasts = [];
+  harness.broadcastListeners = [];
+  harness.debuggerListeners = [];
+  harness.transcribeImpl = null;
+  installChromeStub(storageData);
+  vi.resetModules();
+  await import('../../entrypoints/background');
+  const { useSidepanel } = await import('../../entrypoints/sidepanel/store');
+  const dispatch = (globalThis as Record<string, unknown>).__srTest as Dispatch;
+  const emitCdp = (method: string, params: Record<string, unknown>) => {
+    for (const fn of harness.debuggerListeners) fn({ tabId: 1 }, method, params);
+  };
+  await useSidepanel.getState().init();
+  await dispatch({ kind: 'session/start', tabId: 1 });
+  return { dispatch, emitCdp, useSidepanel };
+}
+
+function unreadResponse(
+  emitCdp: (method: string, params: Record<string, unknown>) => void,
+  requestId: string,
+  status: number,
+): void {
+  emitCdp('Network.requestWillBeSent', {
+    requestId,
+    request: { method: 'GET', url: `https://shop.test/${requestId}`, headers: {} },
+    type: 'Fetch',
+  });
+  emitCdp('Network.responseReceived', {
+    requestId,
+    hasExtraInfo: false,
+    response: { status, headers: {} },
+    type: 'Fetch',
+  });
+}
+
+function failedResponse(
+  emitCdp: (method: string, params: Record<string, unknown>) => void,
+  requestId: string,
+  status: number,
+): void {
+  unreadResponse(emitCdp, requestId, status);
+  emitCdp('Network.loadingFailed', { requestId, errorText: 'net::ERR_FAILED' });
+}
+
+function netRequests(): Array<Extract<SessionEvent, { type: 'net-request' }>> {
+  return harness.savedEvents.filter(
+    (e): e is Extract<SessionEvent, { type: 'net-request' }> => e.type === 'net-request',
+  );
+}
+
+describe('Orchestrator pause boundary without clock comparisons', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps an unread 200 and drops a paused 204 with a 0 ms gap on a frozen clock', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator();
+
+    unreadResponse(emitCdp, 'pre-200', 200);
+    await dispatch({ kind: 'session/pause' });
+    unreadResponse(emitCdp, 'paused-204', 204);
+    await dispatch({ kind: 'session/stop' });
+
+    const saved = netRequests();
+    expect(saved.map((e) => (e.payload as NetRequestPayload).requestId)).toEqual(['pre-200']);
+    // Internal flush marker must not leak onto the persisted SessionEvent.
+    expect(Object.keys(saved[0]!).sort()).toEqual([
+      'id',
+      'importance',
+      'payload',
+      'protected',
+      'sessionId',
+      't',
+      'tabId',
+      'type',
+    ]);
+  });
+
+  it('keeps an unread 200 and drops a paused 204 with a 1 ms gap', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator();
+
+    unreadResponse(emitCdp, 'pre-200', 200);
+    vi.advanceTimersByTime(1);
+    await dispatch({ kind: 'session/pause' });
+    vi.advanceTimersByTime(1);
+    unreadResponse(emitCdp, 'paused-204', 204);
+    await dispatch({ kind: 'session/resume' });
+    await dispatch({ kind: 'session/stop' });
+
+    expect(netRequests().map((e) => e.payload.requestId)).toEqual(['pre-200']);
+  });
+
+  it('drops responses first received during pause (both 200 and 500)', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator();
+
+    await dispatch({ kind: 'session/pause' });
+    unreadResponse(emitCdp, 'paused-200', 200);
+    unreadResponse(emitCdp, 'paused-500', 500);
+    vi.advanceTimersByTime(10_000);
+    await dispatch({ kind: 'session/resume' });
+    vi.advanceTimersByTime(10_000);
+    await dispatch({ kind: 'session/stop' });
+
+    expect(netRequests()).toHaveLength(0);
+  });
+
+  it('handles several pause cycles on a frozen clock and stop while paused', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator();
+
+    unreadResponse(emitCdp, 'cycle1-ok', 200);
+    await dispatch({ kind: 'session/pause' });
+    unreadResponse(emitCdp, 'cycle1-paused', 204);
+    await dispatch({ kind: 'session/resume' });
+
+    unreadResponse(emitCdp, 'cycle2-ok', 200);
+    unreadResponse(emitCdp, 'cycle2-err', 500);
+    await dispatch({ kind: 'session/pause' });
+    unreadResponse(emitCdp, 'cycle2-paused-err', 500);
+    // Stop directly while still paused, at the exact same timestamp.
+    await dispatch({ kind: 'session/stop' });
+
+    expect(netRequests().map((e) => e.payload.requestId).sort()).toEqual([
+      'cycle1-ok',
+      'cycle2-err',
+      'cycle2-ok',
+    ]);
+    for (const ev of netRequests()) {
+      expect(Object.keys(ev).sort()).toEqual([
+        'id',
+        'importance',
+        'payload',
+        'protected',
+        'sessionId',
+        't',
+        'tabId',
+        'type',
+      ]);
+    }
+  });
+});
+
+describe('Orchestrator and side panel feed parity', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([99, 100, 105])(
+    'keeps background and panel totals at %i + 1 when an older unread 500 arrives late',
+    async (newerCount) => {
+      const { dispatch, emitCdp, useSidepanel } = await bootOrchestrator();
+
+      unreadResponse(emitCdp, 'older-500', 500);
+      vi.advanceTimersByTime(100);
+      for (let i = 0; i < newerCount; i++) {
+        failedResponse(emitCdp, `newer-${i}`, 500);
+        vi.advanceTimersByTime(10);
+      }
+
+      // Trigger older-500's 5s inactivity timer.
+      vi.advanceTimersByTime(5_000);
+
+      const state = await dispatch<{ feed: ReturnType<typeof useSidepanel.getState>['feed'] }>({
+        kind: 'session/getState',
+      });
+      const panelFeed = useSidepanel.getState().feed;
+
+      expect(state.feed.tally.problem).toBe(newerCount + 1);
+      expect(feedEvents(state.feed, 'problem')).toHaveLength(
+        Math.min(newerCount + 1, FEED_HIGHLIGHT_LIMIT),
+      );
+      if (newerCount < FEED_HIGHLIGHT_LIMIT) {
+        expect(feedEvents(state.feed, 'problem')[0]!.payload).toMatchObject({
+          requestId: 'older-500',
+        });
+      }
+      expect(panelFeed).toEqual(state.feed);
+    },
+  );
+
+  it('ignores a late updateFeedEvent for an evicted voice segment on both background and panel', async () => {
+    let finishTranscription!: (res: { text: string; words: [] }) => void;
+    const storageData = {
+      transcription: { provider: 'deepgram', apiKey: 'test-key' },
+    };
+    const { dispatch, useSidepanel } = await bootOrchestrator(storageData);
+    harness.transcribeImpl = () =>
+      new Promise((resolve) => {
+        finishTranscription = resolve;
+      });
+    const origFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('audio', { status: 200 })),
+    );
+
+    try {
+      const started = await dispatch<{ session: { id: string } }>({ kind: 'session/getState' });
+      await dispatch({
+        kind: 'audio/segment',
+        sessionId: started.session.id,
+        tStart: 0,
+        tEnd: 500,
+        dataUrl: 'data:audio/webm;base64,AAAA',
+        mime: 'audio/webm',
+      });
+      for (let i = 0; i < FEED_HIGHLIGHT_LIMIT; i++) {
+        vi.advanceTimersByTime(10);
+        await dispatch({ kind: 'note/add', text: `note-${i}` });
+      }
+
+      for (let i = 0; i < 20 && !finishTranscription; i++) await Promise.resolve();
+      expect(finishTranscription).toBeTypeOf('function');
+      finishTranscription({ text: 'late transcript', words: [] });
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(harness.appendedEvents.some((e) => e.type === 'voice-segment')).toBe(true);
+
+      const state = await dispatch<{ feed: ReturnType<typeof useSidepanel.getState>['feed'] }>({
+        kind: 'session/getState',
+      });
+      const panelFeed = useSidepanel.getState().feed;
+
+      const lastTick = harness.broadcasts.filter((b) => b.kind === 'event/tick').at(-1);
+      expect(lastTick).toMatchObject({
+        kind: 'event/tick',
+        event: { type: 'voice-segment' },
+        update: true,
+      });
+      expect(state.feed.tally.note).toBe(FEED_HIGHLIGHT_LIMIT + 1);
+      expect(panelFeed).toEqual(state.feed);
+    } finally {
+      vi.stubGlobal('fetch', origFetch);
+    }
+  });
+});

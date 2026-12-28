@@ -75,7 +75,7 @@ interface PartialRequest {
   hasResponse?: boolean;
   /** Epoch ms when the response arrived, used as event `at` when flushed after the fact. */
   responseAt?: number;
-  /** True when the response arrived while paused, so timers and flush paths skip it without affecting normal completion. */
+  /** True when the response (or redirect response) arrived while paused, so timers and flush paths skip it without affecting normal completion. */
   receivedWhilePaused?: boolean;
   /** True while onLoadingFinished awaits getResponseBody, preventing flush paths from double-emitting it. */
   finishing?: boolean;
@@ -300,6 +300,7 @@ export class NetworkCapturer {
       this.clearErrorTimer(requestId);
       applyResponse(prev, redirect);
       prev.responseAt ??= Date.now();
+      if (this.deps.isPaused?.()) prev.receivedWhilePaused = true;
       if (prev.timing && prev.startMonotonic !== undefined && typeof params.timestamp === 'number') {
         prev.timing.durationMs = Math.max(0, Math.round((params.timestamp - prev.startMonotonic) * 1000));
       }
@@ -508,10 +509,20 @@ export class NetworkCapturer {
       this.clearErrorTimer(requestId);
     }
     for (const p of toEmit) {
+      // Always consume this hop's queued ExtraInfo so a later hop never inherits it.
       applyQueuedExtraInfo(p, chain);
+      const tabId = p.completed?.tabId ?? p.tabId;
+      if (
+        p.websocket === true ||
+        p.finishing ||
+        p.receivedWhilePaused ||
+        (opts.tabId !== undefined && tabId !== opts.tabId)
+      ) {
+        continue;
+      }
       try {
         if (p.completed) {
-          this.emitRequest(p.completed.tabId, p, p.completed.extra, p.responseAt);
+          this.emitRequest(p.completed.tabId, p, p.completed.extra, p.responseAt, true);
         } else {
           this.pending.delete(requestId);
           this.emitRequest(
@@ -519,6 +530,7 @@ export class NetworkCapturer {
             p,
             { responseBody: { present: false } },
             p.responseAt,
+            true,
           );
         }
       } catch {
@@ -778,6 +790,7 @@ export class NetworkCapturer {
     p: PartialRequest,
     extra: RequestCompletion,
     at?: number,
+    fromFlush?: boolean,
   ): void {
     const settings = this.deps.getSettings();
     const rules = settings.customRedaction;
@@ -848,7 +861,7 @@ export class NetworkCapturer {
     const id = p.requestId;
     const prior = this.emitQueue.get(id);
     if (!storeRequestBody && !prior) {
-      this.finishEmit(tabId, payload, at);
+      this.finishEmit(tabId, payload, at, fromFlush);
       return;
     }
     const stored = storeRequestBody
@@ -856,7 +869,7 @@ export class NetworkCapturer {
       : undefined;
     const gen = this.generation;
     const done = Promise.all([prior, stored]).then(() => {
-      if (gen === this.generation) this.finishEmit(tabId, payload, at);
+      if (gen === this.generation) this.finishEmit(tabId, payload, at, fromFlush);
     });
     this.emitQueue.set(id, done);
     void done.then(() => {
@@ -877,10 +890,16 @@ export class NetworkCapturer {
     }
   }
 
-  private finishEmit(tabId: number, payload: NetRequestPayload, at?: number): void {
+  private finishEmit(
+    tabId: number,
+    payload: NetRequestPayload,
+    at?: number,
+    fromFlush?: boolean,
+  ): void {
     try {
       const raw: RawEvent<'net-request'> = { type: 'net-request', tabId, payload };
       if (at !== undefined) raw.at = at;
+      if (fromFlush) raw.fromFlush = true;
       this.deps.emit(raw);
     } catch {
       /* funnel errors must not propagate back into the CDP listener */
