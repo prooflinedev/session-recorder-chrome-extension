@@ -325,6 +325,7 @@ body {
 .r-txt {
   color: var(--ink);
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .r-muted .r-txt {
