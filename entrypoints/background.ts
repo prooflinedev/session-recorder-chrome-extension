@@ -175,6 +175,7 @@ class Orchestrator {
   private current: Session | null = null;
   private sessionStartEpoch = 0;
   private paused = false;
+  private pausedAt: number | undefined;
   private micOn = false;
   private videoOn = false;
   private annotating = false;
@@ -231,6 +232,7 @@ class Orchestrator {
       emit: (raw) => this.recordEvent(raw),
       storeBodyAsset: this.storeBodyAsset,
       sessionStart: () => this.sessionStartEpoch,
+      isPaused: () => this.paused,
     });
 
     this.console = new ConsoleCapturer(
@@ -311,8 +313,20 @@ class Orchestrator {
     if (!session) return undefined;
 
     const type = raw.type;
-    // While paused, drop capture events but keep the user's explicit signals.
-    if (this.paused && !ALLOWED_WHILE_PAUSED.has(type)) return undefined;
+    // While paused, drop capture events except explicit signals and net-request
+    // events whose response arrived before the pause began.
+    if (
+      this.paused &&
+      !ALLOWED_WHILE_PAUSED.has(type) &&
+      !(
+        type === 'net-request' &&
+        raw.at !== undefined &&
+        this.pausedAt !== undefined &&
+        raw.at < this.pausedAt
+      )
+    ) {
+      return undefined;
+    }
 
     const at = raw.at ?? Date.now();
     const event = {
@@ -340,8 +354,14 @@ class Orchestrator {
     this.feed.apply(event);
     broadcast({ kind: 'event/tick', event, counts: session.counts });
 
-    // Let the screenshot policy react to the just-recorded event.
-    this.screenshots.onEvent(event);
+    // Let the screenshot policy react to the just-recorded event, unless the
+    // session is stopping or the target tab's debugger is already detached.
+    if (
+      session.status !== 'stopping' &&
+      (event.tabId === undefined || this.dbg.isAttached(event.tabId))
+    ) {
+      this.screenshots.onEvent(event);
+    }
 
     return event;
   }
@@ -413,6 +433,7 @@ class Orchestrator {
     this.lastStopped = null;
     this.sessionStartEpoch = now;
     this.paused = false;
+    this.pausedAt = undefined;
     this.micOn = false;
     this.videoOn = false;
     this.annotating = false;
@@ -622,9 +643,10 @@ class Orchestrator {
       await this.closeOffscreen().catch(() => {});
     }
 
-    // Emit any still-open websockets (e.g. a chat socket) WITH their accumulated
-    // frames before we detach — otherwise the conversation is lost.
+    // Emit any still-open websockets (e.g. a chat socket) and unfinished HTTP
+    // responses before we detach and dispose the event writer.
     this.network.flushOpen();
+    await this.network.waitForEmits();
 
     await this.writer?.flush().catch(() => {});
     this.writer?.dispose();
@@ -658,6 +680,7 @@ class Orchestrator {
     this.lastStopped = session;
     this.writer = null;
     this.paused = false;
+    this.pausedAt = undefined;
     this.micOn = false;
     this.videoOn = false;
     this.annotating = false;
@@ -687,6 +710,11 @@ class Orchestrator {
   private async pause(): Promise<{ ok: boolean }> {
     const session = this.current;
     if (!session) return { ok: false };
+    // Flush error responses still waiting on their timer before pausing so
+    // recordEvent accepts them; record when pause began so pre-pause responses
+    // can still be saved if the user stops without resuming.
+    this.network.flushPendingErrors();
+    this.pausedAt = Date.now();
     this.paused = true;
     await this.setPointing(false);
     session.status = 'paused';
@@ -706,6 +734,7 @@ class Orchestrator {
     const session = this.current;
     if (!session) return { ok: false };
     this.paused = false;
+    this.pausedAt = undefined;
     session.status = 'recording';
     if (this.micOn) void this.sendToOffscreen({ kind: 'audio/resume' });
     if (this.videoOn) await this.resumeVideo();
@@ -754,6 +783,8 @@ class Orchestrator {
   private onDebuggerDetach(tabId: number, reason: string): void {
     const session = this.current;
     if (!session) return;
+
+    this.network.flushTab(tabId);
 
     const info = session.tabs.find((t) => t.tabId === tabId);
     if (info) {
@@ -2071,6 +2102,7 @@ class Orchestrator {
       this.current = live;
       this.sessionStartEpoch = live.startedAt;
       this.paused = live.status === 'paused';
+      this.pausedAt = undefined;
       this.micOn = false;
       // The offscreen doc survives SW restarts and may still be recording; its
       // next video/segment still lands correctly, but the UI shows video off
