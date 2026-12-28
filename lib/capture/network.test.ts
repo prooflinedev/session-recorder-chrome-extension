@@ -1588,4 +1588,153 @@ describe('NetworkCapturer paused redirects', () => {
     expect(header(hop2!.requestHeaders, 'x-req-hop')).toBe('final');
     expect(header(hop2!.responseHeaders, 'x-resp-hop')).toBe('final');
   });
+
+  it.each(['stop', 'detach', 'resume-stop'] as const)(
+    'emits nothing on %s when a redirected request fails during a pause without a response',
+    (end) => {
+      let paused = true;
+      const { cap, emitted } = makeCapturer({ isPaused: () => paused });
+
+      startHop(cap, 'r-paused-fail', 'https://app.example/a');
+      startHop(cap, 'r-paused-fail', 'https://app.example/b', {
+        status: 302,
+        redirectHasExtraInfo: true,
+      });
+      cap.handle(1, 'Network.loadingFailed', {
+        requestId: 'r-paused-fail',
+        errorText: 'net::ERR_FAILED',
+      });
+      if (end === 'resume-stop') paused = false;
+      flush(cap, end === 'detach' ? 'detach' : 'stop');
+
+      expect(emitted).toHaveLength(0);
+    },
+  );
+
+  it('emits only the active 302 when the redirected request fails during a pause', () => {
+    let paused = false;
+    const { cap, emitted } = makeCapturer({ isPaused: () => paused });
+
+    startHop(cap, 'r-active-302-paused-fail', 'https://app.example/a');
+    startHop(cap, 'r-active-302-paused-fail', 'https://app.example/b', {
+      status: 302,
+      redirectHasExtraInfo: true,
+    });
+    paused = true;
+    cap.handle(1, 'Network.loadingFailed', {
+      requestId: 'r-active-302-paused-fail',
+      errorText: 'net::ERR_FAILED',
+    });
+    cap.flushOpen();
+
+    expect(emitted).toHaveLength(1);
+    expect(payloadOf(emitted[0]!)).toMatchObject({
+      url: 'https://app.example/a',
+      status: 302,
+    });
+  });
+
+  it.each([false, true])(
+    'emits active 302 and active failure with the failure time after waiting a minute (pause before stop: %s)',
+    (pauseBeforeStop) => {
+      let paused = false;
+      const { cap, emitted } = makeCapturer({ isPaused: () => paused });
+
+      startHop(cap, 'r-active-fail-at', 'https://app.example/a');
+      const redirectAt = Date.now();
+      startHop(cap, 'r-active-fail-at', 'https://app.example/b', {
+        status: 302,
+        redirectHasExtraInfo: true,
+      });
+      vi.advanceTimersByTime(500);
+      const failAt = Date.now();
+      cap.handle(1, 'Network.loadingFailed', {
+        requestId: 'r-active-fail-at',
+        errorText: 'net::ERR_FAILED',
+      });
+      vi.advanceTimersByTime(60_000);
+      if (pauseBeforeStop) {
+        cap.flushPendingErrors();
+        paused = true;
+      }
+      cap.flushOpen();
+
+      expect(emitted).toHaveLength(2);
+      expect(emitted[0]!.at).toBe(redirectAt);
+      expect(emitted[1]!.at).toBe(failAt);
+      if (pauseBeforeStop) {
+        expect(emitted[0]!.fromFlush).toBe(true);
+        expect(emitted[1]!.fromFlush).toBe(true);
+      }
+      expect(payloadOf(emitted[0]!)).toMatchObject({
+        url: 'https://app.example/a',
+        status: 302,
+      });
+      expect(payloadOf(emitted[1]!)).toMatchObject({
+        url: 'https://app.example/b',
+        failed: true,
+        failureReason: 'net::ERR_FAILED',
+      });
+    },
+  );
+});
+
+describe('NetworkCapturer responses without a known start', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([200, 500])(
+    'does not emit a duplicate empty-URL record when a %i responseReceived repeats after finish',
+    async (status) => {
+      const { cap, emitted } = makeCapturer({
+        send: vi.fn(async () => ({ body: 'ok', base64Encoded: false })),
+      });
+      const rid = `repeat-${status}`;
+      cap.handle(1, 'Network.requestWillBeSent', {
+        requestId: rid,
+        request: { method: 'POST', url: `https://app.example/${rid}`, headers: {} },
+      });
+      const responseEvent = {
+        requestId: rid,
+        hasExtraInfo: false,
+        response: { status, headers: {} },
+      };
+      cap.handle(1, 'Network.responseReceived', responseEvent);
+      cap.handle(1, 'Network.loadingFinished', { requestId: rid });
+      await vi.runAllTimersAsync();
+      expect(emitted).toHaveLength(1);
+
+      cap.handle(1, 'Network.responseReceived', responseEvent);
+      vi.advanceTimersByTime(5_000);
+      cap.flushOpen();
+
+      expect(emitted).toHaveLength(1);
+      expect(payloadOf(emitted[0]!)).toMatchObject({
+        method: 'POST',
+        url: `https://app.example/${rid}`,
+        status,
+      });
+    },
+  );
+
+  it('skips a 500 response whose start was never seen after 5 seconds and on stop', () => {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: 'orphan-500',
+      hasExtraInfo: false,
+      response: { status: 500, headers: {} },
+    });
+
+    vi.advanceTimersByTime(5_000);
+    expect(emitted).toHaveLength(0);
+
+    cap.flushOpen();
+    expect(emitted).toHaveLength(0);
+  });
 });

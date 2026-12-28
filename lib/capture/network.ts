@@ -168,6 +168,14 @@ function isErrorStatus(status: number | undefined): boolean {
   return typeof status === 'number' && status >= 400;
 }
 
+function canFlushHop(p: PartialRequest, opts: { tabId?: number }): boolean {
+  if (p.websocket === true || p.finishing || p.receivedWhilePaused || !p.url) {
+    return false;
+  }
+  const tabId = p.completed?.tabId ?? p.tabId;
+  return opts.tabId === undefined || tabId === opts.tabId;
+}
+
 export class NetworkCapturer {
   private readonly pending = new Map<string, PartialRequest>();
   private readonly httpChains = new Map<string, HttpChain>();
@@ -450,6 +458,10 @@ export class NetworkCapturer {
     this.clearErrorTimer(requestId);
     const p = this.pending.get(requestId);
     if (!p) return;
+    if (!p.hasResponse) {
+      p.responseAt ??= Date.now();
+      if (this.deps.isPaused?.()) p.receivedWhilePaused = true;
+    }
     this.pending.delete(requestId);
     const failureReason = failureReasonOf(params);
     this.completeHttp(tabId, p, { failed: true, failureReason });
@@ -488,9 +500,7 @@ export class NetworkCapturer {
     let eligibleIndex = -1;
     for (let i = chain.hops.length - 1; i >= 0; i--) {
       const p = chain.hops[i]!;
-      if (p.websocket === true || p.finishing || p.receivedWhilePaused) continue;
-      const tabId = p.completed?.tabId ?? p.tabId;
-      if (opts.tabId !== undefined && tabId !== opts.tabId) continue;
+      if (!canFlushHop(p, opts)) continue;
       if (opts.errorsOnly) {
         if (!p.completed && p.hasResponse && isErrorStatus(p.status)) {
           eligibleIndex = i;
@@ -511,15 +521,7 @@ export class NetworkCapturer {
     for (const p of toEmit) {
       // Always consume this hop's queued ExtraInfo so a later hop never inherits it.
       applyQueuedExtraInfo(p, chain);
-      const tabId = p.completed?.tabId ?? p.tabId;
-      if (
-        p.websocket === true ||
-        p.finishing ||
-        p.receivedWhilePaused ||
-        (opts.tabId !== undefined && tabId !== opts.tabId)
-      ) {
-        continue;
-      }
+      if (!canFlushHop(p, opts)) continue;
       try {
         if (p.completed) {
           this.emitRequest(p.completed.tabId, p, p.completed.extra, p.responseAt, true);
