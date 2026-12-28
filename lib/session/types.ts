@@ -356,6 +356,8 @@ export interface ErrorPayload {
   message: string;
   stack?: string;
   origin: 'exception' | 'console' | 'network' | 'log';
+  /** `url[:line[:column]]` from 1, when the top stack frame does not name it. */
+  source?: string;
   linkedRequestId?: string;
   /** Consecutive-duplicate collapse count (set by the trimmer). */
   repeat?: number;

@@ -149,6 +149,8 @@ export class ConsoleCapturer {
 
     const payload: ErrorPayload = { origin: 'exception', message };
     if (stack !== undefined) payload.stack = capText(stack);
+    const source = errorSource(details, (url) => this.redactUrl(url));
+    if (source !== undefined) payload.source = source;
 
     // Preserve ordering: flush any pending console before the error.
     this.flush();
@@ -187,6 +189,8 @@ export class ConsoleCapturer {
       const payload: ErrorPayload = { origin: 'log', message: text };
       const stack = formatStack(stackTrace, (url) => this.redactUrl(url));
       if (stack !== undefined) payload.stack = capText(stack);
+      const errorAt = errorSource(entry, (url) => this.redactUrl(url));
+      if (errorAt !== undefined) payload.source = errorAt;
       this.flush();
       this.emit(this.raw('error', tabId, payload));
       return;
@@ -341,6 +345,28 @@ function sourceFromStack(
   }
   const line = typeof frame.lineNumber === 'number' ? frame.lineNumber : 0;
   return `${cleanUrl(frame.url)}:${line}`;
+}
+
+/**
+ * Where Chrome says an error happened, as `url[:line[:column]]` counted from 1
+ * like DevTools. Scripts that fail to parse and resources that fail to load have
+ * no stack, so this is the only record of the file. Undefined when the top stack
+ * frame already names it.
+ */
+function errorSource(
+  at: Record<string, unknown>,
+  cleanUrl: (url: string) => string,
+): string | undefined {
+  const { url, lineNumber, columnNumber } = at;
+  if (typeof url !== 'string' || url.length === 0) return undefined;
+  const stackTrace = at['stackTrace'] as StackTraceLike | undefined;
+  if (stackTrace?.callFrames?.[0]?.url === url) return undefined;
+  let source = capText(cleanUrl(url));
+  if (typeof lineNumber === 'number') {
+    source += `:${lineNumber + 1}`;
+    if (typeof columnNumber === 'number') source += `:${columnNumber + 1}`;
+  }
+  return source;
 }
 
 /** Format call frames into a readable multi-line stack, or undefined. */

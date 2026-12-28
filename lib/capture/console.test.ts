@@ -140,6 +140,70 @@ describe('ConsoleCapturer', () => {
     expect(p.message).toBe('CSP violation');
   });
 
+  describe('error source', () => {
+    const errorOf = (method: string, params: Record<string, unknown>) => {
+      cap.handle(1, method, params);
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]!.type).toBe('error');
+      return emitted[0]!.payload as import('@/lib/session/types').ErrorPayload;
+    };
+    const syntaxError = {
+      text: 'Uncaught',
+      url: 'https://x/app.js?token=secret&v=2',
+      lineNumber: 2,
+      columnNumber: 9,
+      exception: { type: 'object', subtype: 'error', description: "SyntaxError: Unexpected token '<'" },
+    };
+    const missingFile = {
+      source: 'network',
+      level: 'error',
+      text: 'Failed to load resource: the server responded with a status of 404 (Not Found)',
+      url: 'https://x/missing.js',
+    };
+
+    it.each([true, false])('names the script that failed to parse with redaction %s', (enabled) => {
+      settings.redactionEnabled = enabled;
+      const p = errorOf('Runtime.exceptionThrown', { exceptionDetails: syntaxError });
+      expect(p.stack).toBeUndefined();
+      expect(p.source).toBe(`https://x/app.js?token=${enabled ? '«redacted»' : 'secret'}&v=2:3:10`);
+    });
+
+    it('names the resource that failed to load', () => {
+      expect(errorOf('Log.entryAdded', { entry: missingFile }).source).toBe('https://x/missing.js');
+    });
+
+    it('counts the line of a log entry from 1', () => {
+      const p = errorOf('Log.entryAdded', {
+        entry: { level: 'error', text: 'CSP violation', url: 'https://x/', lineNumber: 4 },
+      });
+      expect(p.source).toBe('https://x/:5');
+    });
+
+    it('is left out when the top stack frame already names the file', () => {
+      const p = errorOf('Runtime.exceptionThrown', {
+        exceptionDetails: {
+          ...syntaxError,
+          stackTrace: { callFrames: [{ functionName: 'f', url: syntaxError.url, lineNumber: 2, columnNumber: 9 }] },
+        },
+      });
+      expect(p.stack).toContain('at f (https://x/app.js');
+      expect(p).not.toHaveProperty('source');
+    });
+
+    it('is kept when the stack names a different file', () => {
+      const p = errorOf('Log.entryAdded', {
+        entry: { ...missingFile, stackTrace: { callFrames: [{ url: 'https://x/loader.js', lineNumber: 0 }] } },
+      });
+      expect(p.stack).toContain('https://x/loader.js');
+      expect(p.source).toBe('https://x/missing.js');
+    });
+
+    it.each([undefined, ''])('is left out when Chrome sends url %j', (url) => {
+      expect(errorOf('Runtime.exceptionThrown', { exceptionDetails: { ...syntaxError, url } }))
+        .not.toHaveProperty('source');
+    });
+  });
+
   it('Log.entryAdded non-error -> console event with mapped level', () => {
     cap.handle(3, 'Log.entryAdded', {
       entry: { level: 'warning', text: 'deprecated', url: 'https://x/app.js', lineNumber: 7 },

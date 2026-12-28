@@ -17,6 +17,7 @@ import type {
   AnnotationShape,
   AssetMeta,
   ElementDescriptor,
+  ErrorPayload,
   NetBody,
   Session,
   SessionEvent,
@@ -361,7 +362,9 @@ function renderEvent(
       const p = e.payload;
       const repeat = p.repeat && p.repeat > 1 ? ` (×${p.repeat})` : '';
       lines.push('');
-      lines.push(`⚠ **ERROR ${clock}**${repeat} (${p.origin}) ${oneLine(p.message)}`);
+      lines.push(
+        `⚠ **ERROR ${clock}**${repeat} (${p.origin}) ${oneLine(p.message)}${errorAt(p)}`,
+      );
       if (p.stack) pushFenced(lines, p.stack);
       lines.push('');
       break;
@@ -619,7 +622,7 @@ function renderAppendices(
     const dump = consoles.map((e) => {
       const stamp = `[${formatClock(e.t)}]`;
       if (e.type === 'error') {
-        return `${stamp} ERROR (${e.payload.origin}) ${oneLine(e.payload.message)}`;
+        return `${stamp} ERROR (${e.payload.origin}) ${oneLine(e.payload.message)}${errorAt(e.payload)}`;
       }
       const repeat =
         e.payload.repeat && e.payload.repeat > 1 ? ` (×${e.payload.repeat})` : '';
@@ -742,6 +745,11 @@ function humanBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** ` @ file:line` for an error whose stack does not name the file. */
+function errorAt(p: ErrorPayload): string {
+  return p.source ? ` @ ${escapeInline(oneLine(p.source))}` : '';
 }
 
 function oneLine(s: string): string {

@@ -245,6 +245,7 @@ renderer isolates these with a `⚠` prefix.
 | `message`        | `string`                                         | Error message. |
 | `stack`          | `string` (optional)                              | Stack trace. |
 | `origin`         | `'exception' \| 'console' \| 'network' \| 'log'` | Where it came from: an uncaught exception, `console.error`, a network failure, or an error-level `Log.entryAdded`. |
+| `source`         | `string` (optional)                              | The file Chrome blames, as `url`, `url:line` or `url:line:column`, counted from 1 as in DevTools. Set when the top stack frame does not already name that file: a script that failed to parse, or a resource that failed to load. |
 | `linkedRequestId`| `string` (optional)                              | The `net-request` this error is tied to. Its captured body is preserved by trimming. |
 | `repeat` | `number` (optional) | Number of consecutive duplicate errors collapsed by the trimmer. |
 
