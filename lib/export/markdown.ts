@@ -18,11 +18,13 @@ import type {
   AssetMeta,
   ElementDescriptor,
   NetBody,
+  NetRequestPayload,
   Session,
   SessionEvent,
   VerbosityLevel,
 } from '@/lib/session/types';
 import { buildAnchorMap } from './anchor';
+import { graphqlErrorNote, graphqlOf, operationLabel } from './graphql';
 
 export interface RenderInput {
   session: Session;
@@ -470,7 +472,9 @@ function renderNetRequest(
   const path = urlPath(p.url);
   const ws = p.websocket ? ' [ws]' : '';
   lines.push('');
-  lines.push(`${clock} 🌐 ${status} ${p.method} ${escapeInline(path)}${ws}`);
+  lines.push(
+    `${clock} 🌐 ${status} ${p.method} ${escapeInline(path)}${ws}${graphqlSuffix(p)}`,
+  );
 
   // Collapsed repeated requests take precedence — the body was thrown away.
   if (p.collapsed) {
@@ -511,6 +515,19 @@ function renderNetRequest(
   renderBody('Request', p.requestBody, input, lines);
   renderBody('Response', p.responseBody, input, lines);
   lines.push('');
+}
+
+/**
+ * ` (GetCart)`, or ` (ApplyCoupon) ⚠ 1 GraphQL error`, for a GraphQL request:
+ * its operations share one path, and a 200 status hides its errors. A response
+ * cut before its errors could be ruled out says so, without the `⚠`.
+ */
+function graphqlSuffix(p: NetRequestPayload): string {
+  const gql = graphqlOf(p);
+  if (!gql) return '';
+  const note = graphqlErrorNote(gql);
+  const suffix = note ? ` ${gql.errors ? '⚠' : '—'} ${note}` : '';
+  return ` (${escapeInline(operationLabel(gql))})${suffix}`;
 }
 
 function renderBody(
@@ -607,7 +624,7 @@ function renderAppendices(
       const p = e.payload;
       const status = p.failed ? 'FAIL' : p.status != null ? String(p.status) : '—';
       lines.push(
-        `- [${formatClock(e.t)}] ${status} ${p.method} ${escapeInline(p.url)}`,
+        `- [${formatClock(e.t)}] ${status} ${p.method} ${escapeInline(p.url)}${graphqlSuffix(p)}`,
       );
     }
   }

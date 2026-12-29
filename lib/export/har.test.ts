@@ -202,6 +202,58 @@ describe('network.har in the export bundle', () => {
     expect(entries.some((e: any) => /Shown once for/.test(e.comment))).toBe(true);
   });
 
+  it('names GraphQL operations and flags errors that answered 200', async () => {
+    const b = new SessionBuilder();
+    const op = (name: string, response: unknown) =>
+      b.net('POST', 'https://shop.example.com/graphql', {
+        reqBody: JSON.stringify({ operationName: name, query: `query ${name} { x }` }),
+        resBody: JSON.stringify(response),
+      });
+    op('GetCart', { data: { cart: { total: 1 } } });
+    op('ApplyCoupon', { data: null, errors: [{ message: 'Coupon expired' }] });
+    for (const level of ['L0', 'L2', 'L3'] as const) {
+      const entries = harFile(await buildBundle({ ...b.build(), level })).log.entries;
+      expect(entries.map((e: any) => e._graphql), level).toEqual([
+        { operations: ['GetCart'], errors: 0 },
+        { operations: ['ApplyCoupon'], errors: 1 },
+      ]);
+      expect(entries[1].response.status).toBe(200);
+      expect(entries[1].comment).toBe('GraphQL ApplyCoupon returned 1 GraphQL error.');
+    }
+  });
+
+  it('says when a GraphQL response was cut before its errors could be ruled out', async () => {
+    const b = new SessionBuilder().net('POST', 'https://shop.example.com/graphql', {
+      reqBody: JSON.stringify({ operationName: 'GetCart', query: 'query GetCart { x }' }),
+      resBody: '{"data":{"cart":{"items":[{"id":1',
+    });
+    const built = b.build();
+    for (const e of built.events)
+      if (e.type === 'net-request' && e.payload.responseBody)
+        e.payload.responseBody.truncated = true;
+    for (const level of ['L0', 'L2', 'L3'] as const) {
+      const entry = harFile(await buildBundle({ ...built, level })).log.entries[0];
+      expect(entry._graphql, level).toEqual({ operations: ['GetCart'], errors: 0, errorsCut: true });
+      expect(entry.comment).toBe(
+        'GraphQL GetCart: response cut at capture, GraphQL errors may be missing.',
+      );
+    }
+  });
+
+  it('joins the collapse note and the GraphQL note on a collapsed operation', async () => {
+    const b = new SessionBuilder();
+    for (let i = 0; i < 3; i += 1)
+      b.net('POST', 'https://shop.example.com/graphql', {
+        reqBody: JSON.stringify({ operationName: 'GetCart', query: 'query GetCart { x }' }),
+        resBody: '{"data":{"cart":null}}',
+      });
+    const entries = harFile(await buildBundle({ ...b.build(), level: 'L2' })).log.entries;
+    expect(entries).toHaveLength(2);
+    expect(entries[1].comment).toBe(
+      'Shown once for 2 similar requests (statuses: 200). GraphQL GetCart.',
+    );
+  });
+
   it('is omitted when no request was captured', async () => {
     const quiet = new SessionBuilder().click('Save').build();
     const files = await buildBundle({ ...quiet, level: 'L0' });

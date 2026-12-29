@@ -16,7 +16,9 @@ import {
   applyLevel,
   collapseRepeatedRequests,
   dropStaticAssets,
+  markGraphQL,
 } from '@/lib/export/trimmer';
+import { graphqlErrorNote, graphqlOf, operationLabel } from '@/lib/export/graphql';
 import { checkedState, isDictatedSpeech } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
@@ -91,7 +93,8 @@ function trimForLevel(
   // render megabytes of identical responses. The Full-level *download* stays
   // truly full — this only tames the on-screen view.
   if (lvl === 'L0') {
-    return collapseRepeatedRequests()(dropStaticAssets()(events, ctx), ctx);
+    const marked = markGraphQL()(events, ctx);
+    return collapseRepeatedRequests()(dropStaticAssets()(marked, ctx), ctx);
   }
   return applyLevel(events, lvl, ctx);
 }
@@ -402,14 +405,27 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
   }
 }
 
+/** A failed request, an error status, or a GraphQL answer that reported errors. */
+function isBadRequest(p: NetRequestPayload): boolean {
+  return (
+    p.failed === true ||
+    (typeof p.status === 'number' && p.status >= 400) ||
+    (graphqlOf(p)?.errors ?? 0) > 0
+  );
+}
+
 function netRow(p: NetRequestPayload, e: SessionEvent): HTMLElement {
-  const bad = p.failed || (typeof p.status === 'number' && p.status >= 400);
+  const bad = isBadRequest(p);
+  const gql = graphqlOf(p);
   const row = el('div', 'r-net' + (bad ? ' r-err' : ''));
   const line = el('div', 'r-netline');
   line.append(clockOf(e), tag('net'));
-  line.appendChild(el('span', 'r-net__meth', `${p.method} ${pathOf(p.url)}`));
+  const op = gql ? ` (${operationLabel(gql)})` : '';
+  line.appendChild(el('span', 'r-net__meth', `${p.method} ${pathOf(p.url)}${op}`));
   const status = p.failed ? 'failed' : netMeta(p.status, p.timing?.durationMs);
   if (status) line.appendChild(el('span', 'r-net__status', status));
+  const note = gql && graphqlErrorNote(gql);
+  if (note) line.appendChild(el('span', 'r-net__status', note));
   row.appendChild(line);
   if (p.collapsed) {
     row.appendChild(el('div', 'r-net__note', `(×${p.collapsed.count} similar, statuses ${p.collapsed.statuses.join(', ')})`));
@@ -424,9 +440,7 @@ function netRow(p: NetRequestPayload, e: SessionEvent): HTMLElement {
 }
 
 function netGroup(run: SessionEvent[]): HTMLElement {
-  const errors = run.filter(
-    (e) => e.type === 'net-request' && (e.payload.failed || (typeof e.payload.status === 'number' && e.payload.status >= 400)),
-  ).length;
+  const errors = run.filter((e) => e.type === 'net-request' && isBadRequest(e.payload)).length;
   const wrap = el('div', 'r-netgroup');
   const details = el('details');
   const summary = el('summary', 'r-net');
