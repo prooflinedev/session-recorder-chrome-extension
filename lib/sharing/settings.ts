@@ -102,12 +102,28 @@ export async function loadSharingSettings(): Promise<SharingSettings> {
   };
 }
 
-export async function saveSharingSettings(settings: SharingSettings): Promise<void> {
+export async function saveSharingSettings(
+  section: 'github' | 'publishing' | 'summaries',
+  settings: SharingSettings,
+): Promise<void> {
   // Content scripts have no reason to access provider credentials.
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-  const { lastRepository: _last, proofline: _proofline, ...rest } = settings;
-  await chrome.storage.local.set({
-    [SHARING_KEY]: { ...rest, repository: '', githubToken: '' },
+  // All three sections share one storage key. Read it inside the lock so overlapping
+  // saves from different options tabs cannot both merge into the same stale snapshot.
+  await navigator.locks.request(SHARING_KEY, async () => {
+    const stored = await chrome.storage.local.get(SHARING_KEY);
+    const current: Partial<SharingSettings> = stored[SHARING_KEY] ?? {};
+    if (section === 'github') {
+      current.repositories = settings.repositories;
+      current.repository = '';
+      current.githubToken = '';
+    } else if (section === 'publishing') {
+      current.cloudflare = settings.cloudflare;
+    } else {
+      current.provider = settings.provider;
+      current.models = settings.models;
+    }
+    await chrome.storage.local.set({ [SHARING_KEY]: current });
   });
 }
 

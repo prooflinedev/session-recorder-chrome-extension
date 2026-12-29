@@ -95,3 +95,42 @@ test('full-page filing can be cancelled and retried without losing a published r
   await expect(report.getByRole('link', { name: 'View issue #8' })).toBeVisible();
   expect(issues).toBe(1);
 });
+
+test('saving summaries and GitHub settings in separate tabs preserves both sections', async ({
+  context, extensionId, background,
+}) => {
+  await context.route('https://api.github.com/repos/demo/checkout', route =>
+    route.fulfill({ json: { has_issues: true } }),
+  );
+  const summaries = await context.newPage();
+  await summaries.goto(extUrl(extensionId, 'options.html#summaries'));
+  await summaries.getByLabel('Summary provider').selectOption('openai');
+  const model = summaries.getByLabel('Summary model', { exact: true });
+  await model.fill('demo-model');
+
+  const github = await context.newPage();
+  await github.goto(extUrl(extensionId, 'options.html#github'));
+  await github.getByRole('button', { name: 'Add repository' }).click();
+  const repository = github.getByLabel('GitHub repository', { exact: true });
+  await repository.fill('demo/checkout');
+  await github.getByLabel('GitHub API token', { exact: true }).fill('test-token');
+  const saveGitHub = github.getByRole('button', { name: 'Save GitHub settings' });
+  await saveGitHub.click();
+  await expect(github.getByRole('status')).toHaveText('Repositories verified and saved.');
+  await github.reload();
+  await expect(repository).toHaveValue('demo/checkout');
+
+  await summaries.getByRole('button', { name: 'Save summary settings' }).click();
+  await expect(summaries.getByText('Sharing settings saved.', { exact: true })).toBeVisible();
+
+  const saved = await background.evaluate(async () => (await chrome.storage.local.get('sharingSettings')).sharingSettings);
+  expect(saved.repositories).toMatchObject([{ repository: 'demo/checkout', token: 'test-token' }]);
+
+  // This tab still has the original model. Saving here must not undo the summary edit either.
+  await saveGitHub.click();
+  await expect(github.getByRole('status')).toHaveText('Repositories verified and saved.');
+  await summaries.reload();
+  await expect(model).toHaveValue('demo-model');
+  await github.reload();
+  await expect(repository).toHaveValue('demo/checkout');
+});
