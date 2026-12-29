@@ -10,7 +10,7 @@ import { OFFSCREEN_MARKER } from '@/lib/messaging';
 
 import { DeepgramProvider } from './deepgram';
 import { ElevenLabsProvider } from './elevenlabs';
-import { OpenAiCompatibleProvider } from './openai-compatible';
+import { defaultOpenAiModel, OpenAiCompatibleProvider } from './openai-compatible';
 import type {
   TranscriptionConfig,
   TranscriptionProvider,
@@ -142,4 +142,16 @@ export function providerMeta(
   id: TranscriptionConfig['provider'],
 ): ProviderMeta | undefined {
   return PROVIDERS.find((p) => p.id === id);
+}
+
+/**
+ * Resolves the model placeholder/default for a provider and optional custom base URL.
+ * Custom OpenAI-compatible endpoints default to `whisper-1` rather than `gpt-4o-transcribe`.
+ */
+export function defaultTranscriptionModel(
+  id: TranscriptionConfig['provider'],
+  baseUrl?: string,
+): string {
+  if (id === 'openai') return defaultOpenAiModel(baseUrl);
+  return providerMeta(id)?.defaultModel ?? '';
 }

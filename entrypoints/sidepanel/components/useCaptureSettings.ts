@@ -206,7 +206,7 @@ export function useCaptureSettings() {
             const result = await transcribe(silentWavBlob(), {
               ...state.tx,
               baseUrl: state.tx.baseUrl?.trim() || providerMeta?.defaultBaseUrl,
-              model: state.tx.model?.trim() || providerMeta?.defaultModel,
+              model: state.tx.model?.trim() || undefined,
               language: state.tx.language?.trim() || undefined,
             });
             dispatch({
