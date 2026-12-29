@@ -679,6 +679,11 @@ class AnnotationEditor {
     this.teardown();
   }
 
+  /** Close without telling the background, which already ended this markup. */
+  dismiss(): void {
+    this.teardown();
+  }
+
   private teardown(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -706,6 +711,14 @@ export default defineContentScript({
     w.__srAnnotate = true;
 
     let editor: AnnotationEditor | null = null;
+
+    // Leaving the page ends its markup (the background closes it on the
+    // navigation commit), so a cached copy must not come back with the editor
+    // still open.
+    window.addEventListener('pagehide', () => {
+      editor?.dismiss();
+      editor = null;
+    });
 
     onContentMessage((msg) => {
       if (msg.kind !== 'content/annotate') return;

@@ -141,7 +141,7 @@ export type ResponseFor = {
   'session/rename': { ok: boolean };
   'capture/event': { ok: boolean };
   'capture/fileBlob': { ok: boolean };
-  'content/hello': { active: boolean; annotating: boolean; pointing: boolean; micOn: boolean };
+  'content/hello': { active: boolean; annotating: boolean; pointing: boolean; micOn: boolean; hoverDwellMs?: number };
   'dictation/focus': { ok: boolean; micOn: boolean };
   'dictation/blur': { ok: boolean };
   'dictation/mic': { ok: boolean; micOn: boolean; error?: string };
@@ -228,13 +228,14 @@ const CONTENT_MARKER = '__sr_content__';
  */
 export const OFFSCREEN_MARKER = '__sr_offscreen__';
 
-/** Send a content-directed message to a specific tab (all frames). */
+/** Send a content-directed message to a specific tab (all frames, or only `documentId`). */
 export async function sendToTab(
   tabId: number,
   msg: ContentMessage,
+  documentId?: string,
 ): Promise<void> {
   try {
-    await chrome.tabs.sendMessage(tabId, { ...msg, [CONTENT_MARKER]: true });
+    await chrome.tabs.sendMessage(tabId, { ...msg, [CONTENT_MARKER]: true }, { documentId });
   } catch {
     /* no content script in that tab yet — fine */
   }
