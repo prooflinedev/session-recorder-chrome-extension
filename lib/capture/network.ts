@@ -165,6 +165,8 @@ const WS_FRAME_TEXT_CAP = 2 * 1024;
 const WS_FRAME_CAP = 100;
 /** Wait after the last Network event before emitting an unfinished error response. */
 const UNFINISHED_ERROR_TIMEOUT_MS = 5_000;
+/** Maximum time stop waits for queued async emits (e.g. API-spec body stores). */
+const WAIT_FOR_EMITS_LIMIT_MS = 5_000;
 
 function isErrorStatus(status: number | undefined): boolean {
   return typeof status === 'number' && status >= 400;
@@ -287,10 +289,20 @@ export class NetworkCapturer {
     }
   }
 
-  /** Resolve once all queued async emits (e.g. API-spec body stores) settle. */
+  /** Wait once for async emits already queued when called, for at most 5 seconds. */
   async waitForEmits(): Promise<void> {
-    while (this.emitQueue.size > 0) {
-      await Promise.allSettled([...this.emitQueue.values()]);
+    if (this.emitQueue.size === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, WAIT_FOR_EMITS_LIMIT_MS);
+    });
+    try {
+      await Promise.race([
+        Promise.allSettled([...this.emitQueue.values()]),
+        timeout,
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 

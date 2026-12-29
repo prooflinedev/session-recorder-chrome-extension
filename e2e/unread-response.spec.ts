@@ -184,7 +184,7 @@ for (const spec of CASES) {
   });
 }
 
-test('E. pause flushes pending unread error and ignores unread error received while paused', async ({ context, background }) => {
+test('E. saves an unread error from before a pause and ignores one received while paused', async ({ context, background }) => {
   const before = uniquePath('pause-before');
   const during = uniquePath('pause-during');
   const after = uniquePath('pause-after');
