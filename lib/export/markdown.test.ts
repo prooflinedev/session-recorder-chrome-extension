@@ -20,6 +20,7 @@ import { makeDefaultSettings } from '@/lib/session/settings';
 import { scoreEvent } from '@/lib/session/events';
 import { formatClock, renderManifest, renderReport } from './markdown';
 import type { RenderInput } from './markdown';
+import { applyLevel } from './trimmer';
 
 const SESSION_ID = 'sess_test';
 const SHOT_ASSET = 'asset_shot_1';
@@ -285,6 +286,22 @@ describe('renderReport', () => {
   it("contains a known click's text", () => {
     const md = renderReport(buildSession());
     expect(md).toContain('CLICK "Submit order" (button#checkout, tab 1)');
+  });
+
+  it.each(['L0', 'L1', 'L2', 'L3'] as const)('names the file of each error without a stack at %s', (level) => {
+    const message = 'Failed to load resource: the server responded with a status of 404 (Not Found)';
+    const events = ['https://x/a.js', 'https://x/b.js'].map((source, i) =>
+      ev({ t: 1000 + i, tabId: 1, type: 'error', payload: { message, origin: 'log', source } }),
+    );
+    const md = renderReport({
+      ...buildSession(),
+      events: applyLevel(events, level, { settings: makeDefaultSettings(), assetsById: new Map() }),
+    });
+    const [timeline, appendix] = md.split('## Appendix: Console Dump');
+    for (const part of [timeline, appendix]) {
+      expect(part).toContain(`(log) ${message} @ https://x/a.js`);
+      expect(part).toContain(`(log) ${message} @ https://x/b.js`);
+    }
   });
 
   it('marks errors loudly with the warning glyph', () => {

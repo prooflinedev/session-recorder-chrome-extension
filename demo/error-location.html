@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Error location</title>
+  <link rel="icon" href="data:,">
+  <h1>Error location</h1>
+  <p>Chrome reports both of these failures without a stack trace.</p>
+  <button data-src="error-location-broken.js?token=demo-secret">Load a script with a syntax error</button>
+  <button data-src="error-location-missing.js">Load a missing script</button>
+  <script>
+    for (const button of document.querySelectorAll('button')) {
+      button.onclick = () => {
+        const script = document.createElement('script');
+        script.src = button.dataset.src;
+        document.body.append(script);
+      };
+    }
+  </script>
+</html>

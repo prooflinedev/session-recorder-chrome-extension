@@ -362,7 +362,8 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
     case 'error': {
       const rep = e.payload.repeat && e.payload.repeat > 1 ? ` (×${e.payload.repeat})` : '';
       row.className = 'r-row r-err';
-      row.append(clockOf(e), tag('error'), el('span', 'r-txt', e.payload.message + rep));
+      const at = e.payload.source ? ` @ ${e.payload.source}` : '';
+      row.append(clockOf(e), tag('error'), el('span', 'r-txt', e.payload.message + at + rep));
       return row;
     }
     case 'screenshot':
