@@ -1308,7 +1308,7 @@ describe('NetworkCapturer unfinished responses', () => {
     expect(p.responseBody).toEqual({ present: false });
   });
 
-  it('waitForEmits waits for an unfinished response storing an API-spec request body', async () => {
+  it('flushOpen emits an unread redirect destination at once while the 303 body is still being stored', async () => {
     let finishStore!: (id: string) => void;
     const storeBodyAsset = vi.fn(
       () => new Promise<string>((resolve) => (finishStore = resolve)),
@@ -1317,30 +1317,54 @@ describe('NetworkCapturer unfinished responses', () => {
       getSettings: () => ({ ...SETTINGS, captureApiSpec: true }),
       storeBodyAsset,
     });
-    sendRequestAndResponse(cap, 1, 'api-unfinished', {
-      status: 200,
-      reqHeaders: { 'content-type': 'application/json' },
-      postData: `{"data":"${'x'.repeat(100 * 1024)}"}`,
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'redir-store',
+      request: {
+        method: 'POST',
+        url: 'https://api.example.com/upload',
+        headers: { 'content-type': 'application/json' },
+        postData: `{"data":"${'x'.repeat(100 * 1024)}"}`,
+      },
       type: 'XHR',
     });
-    cap.flushOpen();
-    expect(emitted).toHaveLength(0);
-
-    let done = false;
-    const waiting = cap.waitForEmits().then(() => {
-      done = true;
+    const redirectAt = Date.now();
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'redir-store',
+      request: { method: 'GET', url: 'https://api.example.com/result', headers: {} },
+      redirectHasExtraInfo: false,
+      redirectResponse: { status: 303, headers: { Location: '/result' } },
+      type: 'XHR',
     });
-    await Promise.resolve();
-    expect(done).toBe(false);
+    expect(storeBodyAsset).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(250);
+    const destAt = Date.now();
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: 'redir-store',
+      hasExtraInfo: false,
+      response: { status: 200, headers: {} },
+      type: 'XHR',
+    });
 
-    finishStore('asset-unfinished-req');
-    await waiting;
-    expect(done).toBe(true);
+    cap.flushOpen();
     expect(emitted).toHaveLength(1);
+    expect(emitted[0]!.at).toBe(destAt);
     expect(payloadOf(emitted[0]!)).toMatchObject({
+      method: 'GET',
+      url: 'https://api.example.com/result',
       status: 200,
-      requestBody: { assetId: 'asset-unfinished-req' },
       responseBody: { present: false },
+    });
+
+    finishStore('asset-303');
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    expect(emitted).toHaveLength(2);
+    expect(emitted[1]!.at).toBe(redirectAt);
+    expect(payloadOf(emitted[1]!)).toMatchObject({
+      method: 'POST',
+      url: 'https://api.example.com/upload',
+      status: 303,
+      requestBody: { assetId: 'asset-303' },
     });
   });
 });

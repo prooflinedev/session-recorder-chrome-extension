@@ -642,7 +642,6 @@ class Orchestrator {
     // Emit any still-open websockets (e.g. a chat socket) and unfinished HTTP
     // responses before we detach and dispose the event writer.
     this.network.flushOpen();
-    await this.network.waitForEmits();
 
     await this.writer?.flush().catch(() => {});
     this.writer?.dispose();

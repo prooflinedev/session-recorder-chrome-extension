@@ -163,7 +163,10 @@ function installChromeStub(storageData: Record<string, unknown> = {}): void {
   vi.stubGlobal('chrome', stub);
 }
 
-type Dispatch = <T = unknown>(msg: Record<string, unknown>) => Promise<T>;
+type Dispatch = <T = unknown>(
+  msg: Record<string, unknown>,
+  senderTabId?: number,
+) => Promise<T>;
 
 async function bootOrchestrator(
   storageData: Record<string, unknown> = {},
@@ -544,7 +547,7 @@ describe('Orchestrator single pause rule', () => {
   });
 });
 
-describe('Orchestrator stop waitForEmits bound', () => {
+describe('Orchestrator stop without waiting', () => {
   const largeBody = `{"data":"${'x'.repeat(70 * 1024)}"}`;
 
   beforeEach(() => {
@@ -560,7 +563,7 @@ describe('Orchestrator stop waitForEmits bound', () => {
   function sendLargePost(
     emitCdp: (method: string, params: Record<string, unknown>) => void,
     requestId: string,
-    failImmediately = false,
+    opts: { status?: number; finish?: boolean } = {},
   ): void {
     emitCdp('Network.requestWillBeSent', {
       requestId,
@@ -572,95 +575,22 @@ describe('Orchestrator stop waitForEmits bound', () => {
       },
       type: 'XHR',
     });
-    if (failImmediately) {
-      emitCdp('Network.loadingFailed', { requestId, errorText: 'net::ERR_FAILED' });
-      return;
-    }
     emitCdp('Network.responseReceived', {
       requestId,
       hasExtraInfo: false,
       response: {
-        status: 200,
+        status: opts.status ?? 200,
         headers: { 'content-type': 'application/json' },
         mimeType: 'application/json',
       },
       type: 'XHR',
     });
+    if (opts.finish) {
+      emitCdp('Network.loadingFinished', { requestId });
+    }
   }
 
-  it('ends within 6 seconds under steady traffic with slow serial storage and saves all 10 pre-stop POSTs once', async () => {
-    const { dispatch, emitCdp } = await bootOrchestrator(
-      {},
-      { captureApiSpec: true, inlineBodyCapBytes: 65536 },
-    );
-    let queue = Promise.resolve();
-    harness.putAssetImpl = (asset) => {
-      const next = queue.then(
-        () =>
-          new Promise<void>((resolve) => {
-            setTimeout(() => {
-              harness.assets.set(asset.id, asset);
-              resolve();
-            }, 120);
-          }),
-      );
-      queue = next;
-      return next;
-    };
-
-    for (let i = 0; i < 10; i++) {
-      sendLargePost(emitCdp, `pre-${i}`);
-      if (i < 9) await vi.advanceTimersByTimeAsync(100);
-    }
-
-    let extraSeq = 0;
-    const keepSending = setInterval(() => {
-      sendLargePost(emitCdp, `extra-${extraSeq++}`, true);
-    }, 100);
-
-    try {
-      let stopDone = false;
-      const stopping = dispatch({ kind: 'session/stop' }).then(() => {
-        stopDone = true;
-      });
-      for (let elapsed = 0; elapsed < 6_000 && !stopDone; elapsed += 100) {
-        await vi.advanceTimersByTimeAsync(100);
-      }
-
-      expect(stopDone).toBe(true);
-      await stopping;
-      const saved = netRequests();
-      for (let i = 0; i < 10; i++) {
-        expect(saved.filter((e) => e.payload.requestId === `pre-${i}`)).toHaveLength(1);
-      }
-    } finally {
-      clearInterval(keepSending);
-    }
-  });
-
-  it('ends within 6 seconds when a storage write never settles and lets a new recording start', async () => {
-    const { dispatch, emitCdp } = await bootOrchestrator(
-      {},
-      { captureApiSpec: true, inlineBodyCapBytes: 65536 },
-    );
-    harness.putAssetImpl = () => new Promise<void>(() => {});
-
-    sendLargePost(emitCdp, 'hung-write');
-    let stopDone = false;
-    const stopping = dispatch({ kind: 'session/stop' }).then(() => {
-      stopDone = true;
-    });
-    await vi.advanceTimersByTimeAsync(6_000);
-
-    expect(stopDone).toBe(true);
-    await stopping;
-
-    harness.putAssetImpl = null;
-    const restarted = await dispatch<{ ok: boolean }>({ kind: 'session/start', tabId: 1 });
-    expect(restarted.ok).toBe(true);
-  });
-
-  it('waits for a 2 second storage write and saves the request once', async () => {
+  it('does not record console, exception, failed request or click arriving after Stop while a body write is still running', async () => {
     const { dispatch, emitCdp } = await bootOrchestrator(
       {},
       { captureApiSpec: true, inlineBodyCapBytes: 65536 },
@@ -670,21 +600,106 @@ describe('Orchestrator stop waitForEmits bound', () => {
         setTimeout(() => {
           harness.assets.set(asset.id, asset);
           resolve();
-        }, 2_000);
+        }, 3_000);
       });
 
-    sendLargePost(emitCdp, 'slow-2s');
+    sendLargePost(emitCdp, 'slow-finish-3s', { finish: true });
+    // Let onLoadingFinished finish getResponseBody and start the 3s request-body write.
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    const stopping = dispatch({ kind: 'session/stop' });
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    emitCdp('Runtime.consoleAPICalled', {
+      type: 'error',
+      args: [{ type: 'string', value: 'post-stop-console' }],
+    });
+    emitCdp('Runtime.exceptionThrown', {
+      exceptionDetails: { text: 'post-stop-exception' },
+    });
+    emitCdp('Network.requestWillBeSent', {
+      requestId: 'post-stop-req',
+      request: { method: 'GET', url: 'https://shop.test/api/post-stop-req', headers: {} },
+      type: 'Fetch',
+    });
+    emitCdp('Network.loadingFailed', {
+      requestId: 'post-stop-req',
+      errorText: 'net::ERR_FAILED',
+    });
+    await dispatch(
+      {
+        kind: 'capture/event',
+        event: {
+          type: 'click',
+          payload: { descriptor: { tag: 'button' }, modifiers: [] },
+        },
+      },
+      1,
+    );
+
+    // Let the 3s write and any 1s console coalescing timer settle.
+    await vi.advanceTimersByTimeAsync(3_000);
+    await stopping;
+
+    expect(harness.savedEvents.filter((e) => e.type === 'console')).toHaveLength(0);
+    expect(harness.savedEvents.filter((e) => e.type === 'error')).toHaveLength(0);
+    expect(harness.savedEvents.filter((e) => e.type === 'click')).toHaveLength(0);
+    expect(
+      netRequests().filter((e) => e.payload.requestId === 'post-stop-req'),
+    ).toHaveLength(0);
+  });
+
+  it('stops within 100 ms with an unread 500 large body even when storage never settles, keeping the truncated inline body', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator(
+      {},
+      { captureApiSpec: true, inlineBodyCapBytes: 65536 },
+    );
+    let putCalls = 0;
+    harness.putAssetImpl = () => {
+      putCalls += 1;
+      return new Promise<void>(() => {});
+    };
+
+    sendLargePost(emitCdp, 'unread-70kb-500', { status: 500 });
     let stopDone = false;
     const stopping = dispatch({ kind: 'session/stop' }).then(() => {
       stopDone = true;
     });
+    await vi.advanceTimersByTimeAsync(100);
 
-    await vi.advanceTimersByTimeAsync(1_999);
-    expect(stopDone).toBe(false);
-
-    await vi.advanceTimersByTimeAsync(1);
-    await stopping;
     expect(stopDone).toBe(true);
-    expect(netRequests().map((e) => e.payload.requestId)).toEqual(['slow-2s']);
+    await stopping;
+    expect(putCalls).toBe(0);
+
+    const saved = netRequests();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.payload.requestId).toBe('unread-70kb-500');
+    expect(saved[0]!.payload.requestBody).toMatchObject({
+      present: true,
+      truncated: true,
+    });
+    expect(saved[0]!.payload.requestBody?.assetId).toBeUndefined();
+
+    harness.putAssetImpl = null;
+    const restarted = await dispatch<{ ok: boolean }>({ kind: 'session/start', tabId: 1 });
+    expect(restarted.ok).toBe(true);
+  });
+
+  it('saves a normally finished large POST with its assetId when storage completes before Stop', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator(
+      {},
+      { captureApiSpec: true, inlineBodyCapBytes: 65536 },
+    );
+
+    sendLargePost(emitCdp, 'normal-70kb', { finish: true });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+
+    await dispatch({ kind: 'session/stop' });
+
+    const saved = netRequests();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.payload.requestId).toBe('normal-70kb');
+    expect(saved[0]!.payload.requestBody?.truncated).toBe(true);
+    expect(saved[0]!.payload.requestBody?.assetId).toBeTruthy();
   });
 });
