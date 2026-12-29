@@ -18,7 +18,6 @@ const harness = vi.hoisted(() => ({
   broadcastListeners: [] as BroadcastListenerFn[],
   debuggerListeners: [] as DebuggerEventFn[],
   screenshotEvents: [] as SessionEvent[],
-  putAssetImpl: null as null | ((asset: { id: string; blob: Blob; mime: string }) => Promise<void>),
   transcribeImpl: null as null | (() => Promise<{ text: string; words: [] }>),
 }));
 
@@ -47,7 +46,6 @@ vi.mock('@/lib/storage', () => ({
   listSessions: vi.fn(async () => []),
   getEvents: vi.fn(async () => [...harness.savedEvents]),
   putAsset: vi.fn(async (asset: { id: string; blob: Blob; mime: string }) => {
-    if (harness.putAssetImpl) return harness.putAssetImpl(asset);
     harness.assets.set(asset.id, asset);
   }),
   getAsset: vi.fn(async (id: string) => harness.assets.get(id)),
@@ -176,7 +174,6 @@ async function bootOrchestrator(
   harness.broadcastListeners = [];
   harness.debuggerListeners = [];
   harness.screenshotEvents = [];
-  harness.putAssetImpl = null;
   harness.transcribeImpl = null;
   installChromeStub(storageData);
   vi.resetModules();
@@ -421,7 +418,7 @@ describe('Orchestrator and side panel feed parity', () => {
   });
 });
 
-describe('Orchestrator automatic screenshots during pause', () => {
+describe('Orchestrator single pause rule', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);
@@ -432,100 +429,114 @@ describe('Orchestrator automatic screenshots during pause', () => {
     vi.unstubAllGlobals();
   });
 
-  function sendLargeUnreadError(
-    emitCdp: (method: string, params: Record<string, unknown>) => void,
-    requestId: string,
-  ): void {
+  it('A: saves nothing when a POST is sent during a pause and its 200 arrives after resume', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator();
+
+    await dispatch({ kind: 'session/pause' });
     emitCdp('Network.requestWillBeSent', {
-      requestId,
+      requestId: 'paused-post',
       request: {
         method: 'POST',
-        url: `https://shop.test/api/${requestId}`,
-        headers: { 'content-type': 'application/json' },
-        postData: `{"data":"${'x'.repeat(300 * 1024)}"}`,
+        url: 'https://shop.test/secret',
+        headers: { 'x-secret': 'top-secret' },
+        postData: '{"token":"abc"}',
       },
-      type: 'XHR',
+      type: 'Fetch',
     });
+    await dispatch({ kind: 'session/resume' });
     emitCdp('Network.responseReceived', {
-      requestId,
+      requestId: 'paused-post',
       hasExtraInfo: false,
-      response: {
-        status: 500,
-        headers: { 'content-type': 'application/json' },
-        mimeType: 'application/json',
-      },
-      type: 'XHR',
+      response: { status: 200, headers: {} },
+      type: 'Fetch',
     });
-  }
+    await dispatch({ kind: 'session/stop' });
 
-  it('does not notify the screenshot scheduler when a flushed error finishes storing its body during a pause', async () => {
-    const { dispatch, emitCdp } = await bootOrchestrator(
-      {},
-      { screenshotPolicy: 'key-moments', captureApiSpec: true },
-    );
-    let releaseAsset!: () => void;
-    harness.putAssetImpl = (asset) =>
-      new Promise<void>((resolve) => {
-        releaseAsset = () => {
-          harness.assets.set(asset.id, asset);
-          resolve();
-        };
-      });
-
-    sendLargeUnreadError(emitCdp, 'paused-flush-500');
-    await dispatch({ kind: 'session/pause' });
-    expect(releaseAsset).toBeTypeOf('function');
     expect(netRequests()).toHaveLength(0);
-
-    releaseAsset();
-    for (let i = 0; i < 10; i++) await Promise.resolve();
-
-    expect(netRequests()).toHaveLength(1);
-    expect(netRequests()[0]!.payload.requestId).toBe('paused-flush-500');
-    expect(harness.screenshotEvents).toHaveLength(0);
   });
 
-  it('notifies the screenshot scheduler once for the same flushed error when not paused', async () => {
-    const { emitCdp } = await bootOrchestrator(
-      {},
-      { screenshotPolicy: 'key-moments', captureApiSpec: true },
-    );
-    let releaseAsset!: () => void;
-    harness.putAssetImpl = (asset) =>
-      new Promise<void>((resolve) => {
-        releaseAsset = () => {
-          harness.assets.set(asset.id, asset);
-          resolve();
-        };
+  it.each(['extraInfo', 'loadingFinished', 'loadingFailed'] as const)(
+    'B: saves nothing on stop when %s arrives during a pause for a pre-pause 200 waiting on ExtraInfo',
+    async (duringPause) => {
+      const { dispatch, emitCdp } = await bootOrchestrator();
+      const rid = `pre-200-${duringPause}`;
+
+      emitCdp('Network.requestWillBeSent', {
+        requestId: rid,
+        request: { method: 'GET', url: `https://shop.test/${rid}`, headers: {} },
+        type: 'Fetch',
+      });
+      emitCdp('Network.responseReceived', {
+        requestId: rid,
+        hasExtraInfo: true,
+        response: { status: 200, headers: {} },
+        type: 'Fetch',
       });
 
-    sendLargeUnreadError(emitCdp, 'active-flush-500');
+      await dispatch({ kind: 'session/pause' });
+      if (duringPause === 'extraInfo') {
+        emitCdp('Network.requestWillBeSentExtraInfo', {
+          requestId: rid,
+          headers: { 'x-req': '1' },
+        });
+        emitCdp('Network.responseReceivedExtraInfo', {
+          requestId: rid,
+          statusCode: 200,
+          headers: { 'x-resp': '1' },
+        });
+      } else if (duringPause === 'loadingFinished') {
+        emitCdp('Network.loadingFinished', { requestId: rid });
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+      } else {
+        emitCdp('Network.loadingFailed', { requestId: rid, errorText: 'net::ERR_FAILED' });
+      }
+      await dispatch({ kind: 'session/stop' });
+
+      expect(netRequests()).toHaveLength(0);
+    },
+  );
+
+  it('control: saves an unread 200 on stop when only dataReceived arrives during the pause', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator();
+
+    unreadResponse(emitCdp, 'pre-200-data', 200);
+    await dispatch({ kind: 'session/pause' });
+    emitCdp('Network.dataReceived', { requestId: 'pre-200-data', dataLength: 64 });
+    await dispatch({ kind: 'session/stop' });
+
+    expect(netRequests().map((e) => e.payload.requestId)).toEqual(['pre-200-data']);
+  });
+
+  it('control: saves an unread 500 during a 6 second pause with its response arrival time', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator();
+
+    vi.advanceTimersByTime(123);
+    unreadResponse(emitCdp, 'pre-500-pause', 500);
+    await dispatch({ kind: 'session/pause' });
+    vi.advanceTimersByTime(6_000);
+
+    const saved = netRequests();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.payload.requestId).toBe('pre-500-pause');
+    expect(saved[0]!.t).toBe(123);
+  });
+
+  it('C: does not call the screenshot scheduler for a timer-flushed 500, but still calls it for a normal 500', async () => {
+    const { emitCdp } = await bootOrchestrator({}, { screenshotPolicy: 'key-moments' });
+
+    unreadResponse(emitCdp, 'timer-500', 500);
     vi.advanceTimersByTime(5_000);
-    expect(releaseAsset).toBeTypeOf('function');
-    expect(netRequests()).toHaveLength(0);
 
-    releaseAsset();
+    expect(netRequests().map((e) => e.payload.requestId)).toEqual(['timer-500']);
+    expect(harness.screenshotEvents).toHaveLength(0);
+
+    unreadResponse(emitCdp, 'normal-500', 500);
+    emitCdp('Network.loadingFinished', { requestId: 'normal-500' });
     for (let i = 0; i < 10; i++) await Promise.resolve();
 
     const saved = netRequests();
-    expect(saved).toHaveLength(1);
-    expect(saved[0]!.payload.requestId).toBe('active-flush-500');
+    expect(saved.map((e) => e.payload.requestId)).toEqual(['timer-500', 'normal-500']);
     expect(harness.screenshotEvents).toHaveLength(1);
-    expect(harness.screenshotEvents[0]!.id).toBe(saved[0]!.id);
-  });
-
-  it('does not notify the screenshot scheduler when pause flushes a small unread 500', async () => {
-    const { dispatch, emitCdp } = await bootOrchestrator(
-      {},
-      { screenshotPolicy: 'key-moments' },
-    );
-
-    unreadResponse(emitCdp, 'small-pause-500', 500);
-    await dispatch({ kind: 'session/pause' });
-
-    const saved = netRequests();
-    expect(saved).toHaveLength(1);
-    expect(saved[0]!.payload.requestId).toBe('small-pause-500');
-    expect(harness.screenshotEvents).toHaveLength(0);
+    expect(harness.screenshotEvents[0]!.id).toBe(saved[1]!.id);
   });
 });
