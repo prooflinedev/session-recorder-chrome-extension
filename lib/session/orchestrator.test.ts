@@ -513,4 +513,19 @@ describe('Orchestrator automatic screenshots during pause', () => {
     expect(harness.screenshotEvents).toHaveLength(1);
     expect(harness.screenshotEvents[0]!.id).toBe(saved[0]!.id);
   });
+
+  it('does not notify the screenshot scheduler when pause flushes a small unread 500', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator(
+      {},
+      { screenshotPolicy: 'key-moments' },
+    );
+
+    unreadResponse(emitCdp, 'small-pause-500', 500);
+    await dispatch({ kind: 'session/pause' });
+
+    const saved = netRequests();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.payload.requestId).toBe('small-pause-500');
+    expect(harness.screenshotEvents).toHaveLength(0);
+  });
 });

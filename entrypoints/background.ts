@@ -245,6 +245,7 @@ class Orchestrator {
       getSettings: () => this.activeSettings(),
       emit: (raw) => this.recordEvent(raw),
       storeScreenshot: this.storeScreenshot,
+      isPaused: () => this.paused,
     });
 
     this.multitab = new MultiTabTracker({
@@ -705,9 +706,10 @@ class Orchestrator {
   private async pause(): Promise<{ ok: boolean }> {
     const session = this.current;
     if (!session) return { ok: false };
-    // Flush error responses still waiting on their timer before pausing.
-    this.network.flushPendingErrors();
+    // Pause first so flushed errors cannot trigger screenshots; they carry
+    // fromFlush and are still saved by recordEvent.
     this.paused = true;
+    this.network.flushPendingErrors();
     await this.setPointing(false);
     session.status = 'paused';
     // The offscreen doc may still be recording even when the flags are off

@@ -92,7 +92,13 @@ function findNet(events: SessionEvent[], path: string) {
   );
 }
 
-async function startSession(context: BrowserContext, background: Worker, target: string, readBody = false): Promise<{
+async function startSession(
+  context: BrowserContext,
+  background: Worker,
+  target: string,
+  readBody = false,
+  screenshotPolicy: 'on-demand' | 'key-moments' = 'on-demand',
+): Promise<{
   page: Page;
   tabId: number;
   sessionId: string;
@@ -104,7 +110,7 @@ async function startSession(context: BrowserContext, background: Worker, target:
   const started = await dispatch<{ ok: boolean; session?: { id: string }; error?: string }>(background, {
     kind: 'session/start',
     tabId,
-    settings: { screenshotPolicy: 'on-demand' },
+    settings: { screenshotPolicy },
   });
   expect(started.ok, started.error).toBe(true);
   const state = await dispatch<{ attachedTabIds: number[]; error?: string }>(background, { kind: 'session/getState' });
@@ -242,6 +248,67 @@ test('F. unread 200 with no-store arriving before pause is recorded when stopped
       status: 200,
       responseBody: { present: false },
     });
+  } finally {
+    await stopWatch().catch(() => {});
+    if (!stopped) await dispatch(background, { kind: 'session/stop' }).catch(() => {});
+  }
+});
+
+test('G. key-moments screenshots an active unread 500 but takes none when paused right after', async ({ context, background }) => {
+  const activeErr = uniquePath('shot-active-500');
+  const pausedErr = uniquePath('shot-paused-500');
+  for (const p of [activeErr, pausedErr]) server.register(p, { status: 500, noStore: true });
+
+  const { page, tabId, sessionId } = await startSession(
+    context,
+    background,
+    activeErr,
+    false,
+    'key-moments',
+  );
+  const stopWatch = await watchResponseReceived(background, tabId);
+  const shotCount = async () =>
+    (await getEvents(background, sessionId)).filter((e) => e.type === 'screenshot').length;
+  const paintPattern = (mode: 'top' | 'left') =>
+    page.evaluate((m) => {
+      document.body.style.margin = '0';
+      document.body.style.minHeight = '100vh';
+      document.body.style.background =
+        m === 'top'
+          ? 'linear-gradient(to bottom, #111 0 50%, #fff 50% 100%)'
+          : 'linear-gradient(to right, #111 0 50%, #fff 50% 100%)';
+    }, mode);
+
+  let stopped = false;
+  try {
+    await expect.poll(shotCount, { timeout: TIMEOUT_MS }).toBeGreaterThanOrEqual(1);
+    const initialShots = await shotCount();
+
+    // High-contrast halves guarantee a large perceptual hash gap so dedup cannot hide a shot.
+    await paintPattern('top');
+    await fetchUnread(page, activeErr, 500);
+    await expect.poll(
+      async () => findNet(await getEvents(background, sessionId), activeErr)?.payload,
+      { timeout: TIMEOUT_MS },
+    ).toMatchObject({ status: 500, responseBody: { present: false } });
+    await expect.poll(shotCount, { timeout: TIMEOUT_MS }).toBeGreaterThan(initialShots);
+    const shotsAfterActive = await shotCount();
+
+    await paintPattern('left');
+    await fetchUnread(page, pausedErr, 500);
+    await waitResponseReceived(background, pausedErr);
+    await dispatch(background, { kind: 'session/pause' });
+    await page.waitForTimeout(2_000);
+
+    const events = await getEvents(background, sessionId);
+    expect(findNet(events, pausedErr)?.payload).toMatchObject({
+      status: 500,
+      responseBody: { present: false },
+    });
+    expect(events.filter((e) => e.type === 'screenshot')).toHaveLength(shotsAfterActive);
+
+    await dispatch(background, { kind: 'session/stop' });
+    stopped = true;
   } finally {
     await stopWatch().catch(() => {});
     if (!stopped) await dispatch(background, { kind: 'session/stop' }).catch(() => {});

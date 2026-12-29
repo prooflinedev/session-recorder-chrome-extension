@@ -25,6 +25,7 @@ export interface ScreenshotDeps {
   storeScreenshot: (
     jpegBase64: string,
   ) => Promise<{ assetId: string; size: number }>;
+  isPaused: () => boolean;
 }
 
 /** Per-tab debounce window for the `every-interaction` policy. */
@@ -147,11 +148,19 @@ export class ScreenshotScheduler {
     contextText?: string,
   ): Promise<void> {
     try {
+      // Explicit, user-driven captures keep working during a pause and are
+      // never deduped: a manual shot is always wanted, and an annotation-exit
+      // shot MUST produce an asset so the annotation event has a backing image.
+      // Only automatic capture (interaction / nav / key-moment / error) is
+      // skipped while paused or suppressed as a near-duplicate.
+      const explicit = trigger === 'manual' || trigger === 'annotation';
+      if (!explicit && this.deps.isPaused()) return;
       const settings = this.deps.getSettings();
       const { data } = await this.deps.captureScreenshot(
         tabId,
         settings.screenshotQuality,
       );
+      if (!explicit && this.deps.isPaused()) return;
 
       const originalBlob = base64ToBlob(data, 'image/jpeg');
       const bitmap = await createImageBitmap(originalBlob);
@@ -191,11 +200,6 @@ export class ScreenshotScheduler {
       // Hash the image we actually store so dedup compares like-for-like.
       const ahash = await averageHashFromBlob(storeBlob);
 
-      // Explicit, user-driven captures are never deduped: a manual shot is
-      // always wanted, and an annotation-exit shot MUST produce an asset so the
-      // annotation event has a backing image. Only automatic capture (interaction
-      // / nav / key-moment / error) is subject to near-duplicate suppression.
-      const explicit = trigger === 'manual' || trigger === 'annotation';
       const last = this.lastHashByTab.get(tabId);
       if (
         !explicit &&
