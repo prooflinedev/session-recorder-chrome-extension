@@ -185,7 +185,7 @@ export type ResponseFor = {
 export type BroadcastMessage =
   | { kind: 'state/update'; state: AppState }
   | { kind: 'session/updated'; session: Session }
-  | { kind: 'event/tick'; event: SessionEvent; counts: Partial<Record<EventType, number>> }
+  | { kind: 'event/tick'; event: SessionEvent; counts: Partial<Record<EventType, number>>; update?: boolean }
   | { kind: 'export/progress'; sessionId: string; phase: string; pct: number }
   | { kind: 'transcription/progress'; sessionId: string; done: number; total: number }
   | { kind: 'mic/level'; level: number }

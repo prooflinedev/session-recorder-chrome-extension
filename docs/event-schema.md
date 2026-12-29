@@ -195,7 +195,7 @@ bodies before emit.
 | `responseHeaders`| `NetHeader[]`           | Response headers (redacted). |
 | `requestBody`    | `NetBody` (optional)    | Request body (see below). |
 | `responseBody`   | `NetBody` (optional)    | Response body (see below). |
-| `timing`         | `{ startedAt: number; durationMs?: number; phases?: NetTimingPhases }` (optional) | Start (epoch ms) and duration until the body finished or the next redirect hop began. `phases` is present when Chrome reported network timing. |
+| `timing`         | `{ startedAt: number; durationMs?: number; phases?: NetTimingPhases }` (optional) | Start (epoch ms) and duration until the body finished or the next redirect hop began; `durationMs` is omitted when an unfinished response is recorded before `loadingFinished` or `loadingFailed`. `phases` is present when Chrome reported network timing. |
 | `protocol`       | `string` (optional)     | Response protocol as Chrome reports it: `http/1.1`, `h2`, `h3`, and so on. |
 | `initiator`      | `string` (optional)     | Initiator type or description. |
 | `failed`         | `boolean` (optional)    | True when the request failed with a network error. Scores highest. |
@@ -208,7 +208,7 @@ bodies before emit.
 | `bodyShape`      | `{ request?: string; response?: string }` (optional) | The trimmer sets this when it reduces a body to a JSON shape summary. |
 
 `NetBody` is `{ present, mime?, text?, truncated?, originalSize?, assetId?, base64? }`:
-- `present` is whether a body exists. It is false when the CDP body was evicted.
+- `present` is whether a body exists. It is false when the CDP body was evicted or when an unfinished response was recorded before `loadingFinished`/`loadingFailed` arrived.
 - `mime` is the body MIME type
 - `text` is the body text, possibly truncated or redacted
 - `truncated` is true when `text` was cut to the inline cap

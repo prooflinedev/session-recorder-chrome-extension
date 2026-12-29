@@ -37,7 +37,7 @@ const voice = (id: string, extra: Partial<EventPayloadMap['voice-segment']> = {}
   ev('voice-segment', { tStart: 0, tEnd: 1000, ...extra } as EventPayloadMap['voice-segment'], id);
 
 function feedOf(events: SessionEvent[]): LiveFeed {
-  return events.reduce(appendToFeed, emptyFeed());
+  return events.reduce((feed, event) => appendToFeed(feed, event), emptyFeed());
 }
 
 describe('laneOf', () => {
@@ -166,7 +166,7 @@ describe('appendToFeed', () => {
     );
     const filler = Array.from({ length: FEED_RECENT_LIMIT }, () => click());
     const feed = feedOf([early, ...later, ...filler]);
-    const after = appendToFeed(feed, { ...early, payload: { ...early.payload, transcript: 'late' } } as SessionEvent);
+    const after = appendToFeed(feed, { ...early, payload: { ...early.payload, transcript: 'late' } } as SessionEvent, true);
 
     expect(after.recent).toBe(feed.recent);
     expect(after.highlights).toBe(feed.highlights);
@@ -339,5 +339,188 @@ describe('SessionFeed', () => {
     await restoring;
 
     expect(feedEvents(feed.current, 'note')).toEqual([note]);
+  });
+});
+
+describe('feed ordering and exact tally', () => {
+  const at = (event: SessionEvent, t: number): SessionEvent => ({ ...event, t }) as SessionEvent;
+
+  it('orders both recent and highlights by t when an older error arrives late', () => {
+    const late500 = at(request(500), 0);
+    const newer404 = at(request(404), 1500);
+    const feed = feedOf([newer404, late500]);
+
+    expect(feedEvents(feed, 'all').map((e) => e.id)).toEqual([late500.id, newer404.id]);
+    expect(feedEvents(feed, 'problem').map((e) => e.id)).toEqual([late500.id, newer404.id]);
+  });
+
+  it('preserves delivery order for equal timestamps in both lists', () => {
+    const first = at(ev('console', { level: 'error', text: 'first' }), 100);
+    const second = at(ev('console', { level: 'error', text: 'second' }), 100);
+    const newer = at(ev('console', { level: 'error', text: 'newer' }), 500);
+    const third = at(ev('console', { level: 'error', text: 'third' }), 100);
+    const feed = feedOf([first, second, newer, third]);
+
+    expect(feedEvents(feed, 'all').map((e) => e.id)).toEqual([
+      first.id,
+      second.id,
+      third.id,
+      newer.id,
+    ]);
+    expect(feedEvents(feed, 'problem').map((e) => e.id)).toEqual([
+      first.id,
+      second.id,
+      third.id,
+      newer.id,
+    ]);
+  });
+
+  it('drops the oldest by t when recent or a highlight lane is full', () => {
+    const recentFirst = at(click(), 100);
+    const recentRest = Array.from({ length: FEED_RECENT_LIMIT - 1 }, (_, i) =>
+      at(click(), (i + 2) * 100),
+    );
+    const outOfOrderRecent = at(click(), 150);
+    const tooOldRecent = at(click(), 50);
+    const recentFeed = feedOf([recentFirst, ...recentRest, outOfOrderRecent, tooOldRecent]);
+
+    expect(feedEvents(recentFeed, 'all')).toHaveLength(FEED_RECENT_LIMIT);
+    expect(feedEvents(recentFeed, 'all').map((e) => e.id)).not.toContain(recentFirst.id);
+    expect(feedEvents(recentFeed, 'all').map((e) => e.id)).not.toContain(tooOldRecent.id);
+    expect(feedEvents(recentFeed, 'all')[0]!.id).toBe(outOfOrderRecent.id);
+
+    const probFirst = at(ev('console', { level: 'error', text: 'p0' }), 100);
+    const probRest = Array.from({ length: FEED_HIGHLIGHT_LIMIT - 1 }, (_, i) =>
+      at(ev('console', { level: 'error', text: `p${i + 1}` }), (i + 2) * 100),
+    );
+    const probMid = at(ev('console', { level: 'error', text: 'pmid' }), 150);
+    const probFeed = feedOf([probFirst, ...probRest, probMid]);
+
+    expect(feedEvents(probFeed, 'problem')).toHaveLength(FEED_HIGHLIGHT_LIMIT);
+    expect(feedEvents(probFeed, 'problem').map((e) => e.id)).not.toContain(probFirst.id);
+    expect(feedEvents(probFeed, 'problem')[0]!.id).toBe(probMid.id);
+    expect(probFeed.tally.problem).toBe(FEED_HIGHLIGHT_LIMIT + 1);
+  });
+
+  it('keeps a replacement in place when t is unchanged and moves it when t changes', () => {
+    const v1 = at(voice('v1'), 100);
+    const v2 = at(voice('v2'), 100);
+    const v3 = at(voice('v3'), 200);
+    let feed = feedOf([v1, v2, v3]);
+
+    const sameTime = { ...v1, payload: { ...v1.payload, transcript: 'same t' } } as SessionEvent;
+    feed = appendToFeed(feed, sameTime, true);
+    expect(feedEvents(feed, 'all').map((e) => e.id)).toEqual(['v1', 'v2', 'v3']);
+    expect(feedEvents(feed, 'note').map((e) => e.id)).toEqual(['v1', 'v2', 'v3']);
+
+    const moved = { ...v1, t: 300, payload: { ...v1.payload, transcript: 'later t' } } as SessionEvent;
+    feed = appendToFeed(feed, moved, true);
+    expect(feedEvents(feed, 'all').map((e) => e.id)).toEqual(['v2', 'v3', 'v1']);
+    expect(feedEvents(feed, 'note').map((e) => e.id)).toEqual(['v2', 'v3', 'v1']);
+  });
+
+  it('keeps order and tally consistent when a replacement changes lane', () => {
+    const vEarly = at(voice('v-early', { dictation: true }), 100);
+    const vSame = at(voice('v-same', { dictation: true }), 200);
+    const nLate = at(ev('note', { text: 'late' }), 300);
+    let feed = feedOf([nLate, vEarly, vSame]);
+
+    // Move vSame into notes with unchanged t -> goes between nothing and nLate,
+    // then move vEarly into notes with unchanged t -> before vSame.
+    feed = appendToFeed(feed, { ...vSame, payload: { tStart: 0, tEnd: 1000 } } as SessionEvent, true);
+    feed = appendToFeed(feed, { ...vEarly, payload: { tStart: 0, tEnd: 1000 } } as SessionEvent, true);
+    expect(feedEvents(feed, 'note').map((e) => e.id)).toEqual(['v-early', 'v-same', nLate.id]);
+    expect(feed.tally.note).toBe(3);
+
+    // Move vSame back out of notes.
+    feed = appendToFeed(feed, { ...vSame, payload: { tStart: 0, tEnd: 1000, dictation: true } } as SessionEvent, true);
+    expect(feedEvents(feed, 'note').map((e) => e.id)).toEqual(['v-early', nLate.id]);
+    expect(feed.tally.note).toBe(2);
+  });
+
+  it('restores out-of-order stored and captured events ordered by t and counted once', () => {
+    const newer = at(ev('console', { level: 'error', text: 'newer' }), 500);
+    const tie1 = at(ev('console', { level: 'error', text: 'tie1' }), 100);
+    const tie2 = at(ev('console', { level: 'error', text: 'tie2' }), 100);
+    const v = at(voice('v-upd'), 100);
+    const vUpd = { ...v, payload: { ...v.payload, transcript: 'updated' } } as SessionEvent;
+    const restored = restoreFeed([newer, v, tie1], [vUpd, tie2]);
+
+    expect(feedEvents(restored, 'problem').map((e) => e.id)).toEqual([tie1.id, tie2.id, newer.id]);
+    expect(feedEvents(restored, 'note').map((e) => e.id)).toEqual(['v-upd']);
+    expect(restored.tally).toEqual({ problem: 3, note: 1 });
+
+    // Full lane with an older event arriving via captured still counts it once.
+    const full = Array.from({ length: FEED_HIGHLIGHT_LIMIT }, (_, i) =>
+      at(ev('console', { level: 'error', text: `e${i}` }), (i + 1) * 100),
+    );
+    const older = at(ev('console', { level: 'error', text: 'older' }), 0);
+    const restoredFull = restoreFeed(full, [older, full[0]!]);
+    expect(feedEvents(restoredFull, 'problem')).toHaveLength(FEED_HIGHLIGHT_LIMIT);
+    expect(feedEvents(restoredFull, 'problem').map((e) => e.id)).not.toContain(older.id);
+    expect(restoredFull.tally.problem).toBe(FEED_HIGHLIGHT_LIMIT + 1);
+  });
+
+  it.each([99, 100, 105])(
+    'counts an older new problem after %i newer problems without losing the count',
+    (newerCount) => {
+      const newer = Array.from({ length: newerCount }, (_, i) =>
+        at(ev('console', { level: 'error', text: `n${i}` }), (i + 1) * 100),
+      );
+      const older = at(request(500), 0);
+      const feed = appendToFeed(feedOf(newer), older, false);
+
+      expect(feed.tally.problem).toBe(newerCount + 1);
+      expect(feedEvents(feed, 'problem')).toHaveLength(Math.min(newerCount + 1, FEED_HIGHLIGHT_LIMIT));
+      if (newerCount < FEED_HIGHLIGHT_LIMIT) {
+        expect(feedEvents(feed, 'problem')[0]!.id).toBe(older.id);
+      } else {
+        expect(feedEvents(feed, 'problem').map((e) => e.id)).not.toContain(older.id);
+      }
+    },
+  );
+
+  it('SessionFeed.apply distinguishes new events from updates on a full lane', () => {
+    const feed = new SessionFeed();
+    feed.begin('s');
+    const newer = Array.from({ length: FEED_HIGHLIGHT_LIMIT }, (_, i) =>
+      at(ev('console', { level: 'error', text: `n${i}` }), (i + 1) * 100),
+    );
+    for (const e of newer) feed.apply(e, false);
+
+    const olderNew = at(request(500), 0);
+    feed.apply(olderNew, false);
+    expect(feed.current.tally.problem).toBe(FEED_HIGHLIGHT_LIMIT + 1);
+    expect(feedEvents(feed.current, 'problem')).toHaveLength(FEED_HIGHLIGHT_LIMIT);
+
+    const lateUpdate = at(ev('console', { level: 'error', text: 'old-update' }), 0);
+    feed.apply(lateUpdate, true);
+    expect(feed.current.tally.problem).toBe(FEED_HIGHLIGHT_LIMIT + 1);
+  });
+
+  it('ignores an update with the same t as the oldest shown event in a full lane while still counting a new one', () => {
+    const dropped = at(voice('v-dropped-tie'), 100);
+    const kept = Array.from({ length: FEED_HIGHLIGHT_LIMIT }, (_, i) =>
+      at(ev('note', { text: `n${i}` }), i === 0 ? 100 : (i + 1) * 100),
+    );
+    const feed = feedOf([dropped, ...kept]);
+    expect(feedEvents(feed, 'note')).toHaveLength(FEED_HIGHLIGHT_LIMIT);
+    expect(feedEvents(feed, 'note')[0]!.t).toBe(100);
+    expect(feed.tally.note).toBe(FEED_HIGHLIGHT_LIMIT + 1);
+
+    const lateUpdate = {
+      ...dropped,
+      payload: { ...dropped.payload, transcript: 'late' },
+    } as SessionEvent;
+    const afterUpdate = appendToFeed(feed, lateUpdate, true);
+    expect(afterUpdate.highlights).toBe(feed.highlights);
+    expect(afterUpdate.tally.note).toBe(FEED_HIGHLIGHT_LIMIT + 1);
+
+    // A brand-new event with the same t as the oldest shown event is still inserted and counted.
+    const freshTie = at(ev('note', { text: 'fresh-tie' }), 100);
+    const afterNew = appendToFeed(afterUpdate, freshTie, false);
+    expect(afterNew.tally.note).toBe(FEED_HIGHLIGHT_LIMIT + 2);
+    expect(feedEvents(afterNew, 'note').map((e) => e.id)).toContain(freshTie.id);
+    expect(feedEvents(afterNew, 'note').map((e) => e.id)).not.toContain(kept[0]!.id);
   });
 });

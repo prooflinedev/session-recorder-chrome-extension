@@ -75,14 +75,20 @@ export function laneOf(e: SessionEvent): FeedLane | undefined {
 
 /**
  * Add a new event or replace an existing one with the same id (for example a
- * voice segment whose transcript has just arrived). Returns a new feed; the
- * input is not modified.
+ * voice segment whose transcript has just arrived). Pass `update = true` for
+ * replacements so a late update for an evicted event stays ignored while a new
+ * event that is too old for a full lane is still counted. Returns a new feed;
+ * the input is not modified.
  */
-export function appendToFeed(feed: LiveFeed, incoming: SessionEvent): LiveFeed {
+export function appendToFeed(
+  feed: LiveFeed,
+  incoming: SessionEvent,
+  update = false,
+): LiveFeed {
   const event = forDisplay(incoming);
   return {
     recent: upsertCapped(feed.recent, event, FEED_RECENT_LIMIT),
-    ...updateHighlights(feed, event),
+    ...updateHighlights(feed, event, update),
   };
 }
 
@@ -129,7 +135,10 @@ export function restoreFeed(stored: SessionEvent[], captured: SessionEvent[]): L
   const merged = new Map<string, SessionEvent>();
   for (const event of stored) merged.set(event.id, event);
   for (const event of captured) merged.set(event.id, event);
-  return [...merged.values()].reduce(appendToFeed, emptyFeed());
+  return [...merged.values()].reduce(
+    (feed, event) => appendToFeed(feed, event),
+    emptyFeed(),
+  );
 }
 
 /**
@@ -156,11 +165,11 @@ export class SessionFeed {
     this.captured = undefined;
   }
 
-  /** Add or replace an event. Returns false if it belongs to another recording. */
-  apply(event: SessionEvent): boolean {
+  /** Add a new event or replace an existing one (`update = true`). Returns false if it belongs to another recording. */
+  apply(event: SessionEvent, update = false): boolean {
     if (event.sessionId !== this.sessionId) return false;
     this.captured?.push(forDisplay(event));
-    this.feed = appendToFeed(this.feed, event);
+    this.feed = appendToFeed(this.feed, event, update);
     return true;
   }
 
@@ -187,28 +196,49 @@ export function feedEvents(feed: LiveFeed, filter: FeedFilter): SessionEvent[] {
 function updateHighlights(
   feed: LiveFeed,
   event: SessionEvent,
+  update: boolean,
 ): Pick<LiveFeed, 'highlights' | 'tally'> {
   const lane = laneOf(event);
   const index = feed.highlights.findIndex((e) => e.id === event.id);
   if (index < 0) {
-    if (!lane || evicted(feedEvents(feed, lane), event, FEED_HIGHLIGHT_LIMIT)) {
+    if (!lane) return { highlights: feed.highlights, tally: feed.tally };
+    const inLane = feedEvents(feed, lane);
+    if (update && inLane.length >= FEED_HIGHLIGHT_LIMIT && event.t <= inLane[0]!.t) {
       return { highlights: feed.highlights, tally: feed.tally };
     }
+    if (evicted(inLane, event, FEED_HIGHLIGHT_LIMIT)) {
+      return {
+        highlights: feed.highlights,
+        tally: { ...feed.tally, [lane]: feed.tally[lane] + 1 },
+      };
+    }
     return {
-      highlights: capLane([...feed.highlights, event], lane),
+      highlights: capLane(insertByTime(feed.highlights, event), lane),
       tally: { ...feed.tally, [lane]: feed.tally[lane] + 1 },
     };
   }
 
   // A replacement can move an event between lanes or out of the highlights.
-  const previous = laneOf(feed.highlights[index]!);
+  const current = feed.highlights[index]!;
+  const previous = laneOf(current);
   const tally = { ...feed.tally };
   if (previous) tally[previous] = Math.max(0, tally[previous] - 1);
   if (lane) tally[lane] += 1;
-  const highlights = feed.highlights.slice();
-  if (lane) highlights[index] = event;
-  else highlights.splice(index, 1);
-  return { highlights: lane ? capLane(highlights, lane) : highlights, tally };
+  let highlights: SessionEvent[];
+  if (!lane) {
+    highlights = feed.highlights.slice();
+    highlights.splice(index, 1);
+    return { highlights, tally };
+  }
+  if (current.t === event.t) {
+    highlights = feed.highlights.slice();
+    highlights[index] = event;
+  } else {
+    highlights = feed.highlights.slice();
+    highlights.splice(index, 1);
+    highlights = insertByTime(highlights, event);
+  }
+  return { highlights: capLane(highlights, lane), tally };
 }
 
 /** Drop the oldest events of `lane` beyond its cap; other lanes are untouched. */
@@ -219,6 +249,15 @@ function capLane(highlights: SessionEvent[], lane: FeedLane): SessionEvent[] {
   return highlights.filter((e) => !dropped.has(e.id));
 }
 
+/** Insert in ascending `t` order, keeping delivery order for equal timestamps. */
+function insertByTime(list: SessionEvent[], event: SessionEvent): SessionEvent[] {
+  let at = list.length;
+  while (at > 0 && list[at - 1]!.t > event.t) at -= 1;
+  const next = list.slice();
+  next.splice(at, 0, event);
+  return next;
+}
+
 function upsertCapped(
   list: SessionEvent[],
   event: SessionEvent,
@@ -227,9 +266,14 @@ function upsertCapped(
   const index = list.findIndex((e) => e.id === event.id);
   if (index < 0) {
     if (evicted(list, event, limit)) return list;
-    return [...list, event].slice(-limit);
+    return insertByTime(list, event).slice(-limit);
   }
-  const next = list.slice();
-  next[index] = event;
-  return next;
+  if (list[index]!.t === event.t) {
+    const next = list.slice();
+    next[index] = event;
+    return next;
+  }
+  const without = list.slice();
+  without.splice(index, 1);
+  return insertByTime(without, event);
 }

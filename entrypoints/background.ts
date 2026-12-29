@@ -111,6 +111,13 @@ const ALLOWED_WHILE_PAUSED: ReadonlySet<EventType> = new Set<EventType>([
   'file-attached',
 ]);
 
+/** Events that come from the debugger. */
+const DEEP_CAPTURE_TYPES: ReadonlySet<EventType> = new Set<EventType>([
+  'net-request',
+  'console',
+  'error',
+]);
+
 /** Console methods routed to the console capturer (everything else is Network.*). */
 const CONSOLE_METHODS = new Set<string>([
   'Runtime.consoleAPICalled',
@@ -231,6 +238,7 @@ class Orchestrator {
       emit: (raw) => this.recordEvent(raw),
       storeBodyAsset: this.storeBodyAsset,
       sessionStart: () => this.sessionStartEpoch,
+      isPaused: () => this.paused || this.current?.status === 'stopping',
     });
 
     this.console = new ConsoleCapturer(
@@ -261,6 +269,10 @@ class Orchestrator {
   init(): void {
     // CDP fan-out: one shared listener in DebuggerManager, routed here.
     this.dbg.onEvent((tabId, method, params) => {
+      // After Stop, only requests that began before it may still finish.
+      if (this.current?.status === 'stopping' && !this.network.isOpen(params.requestId)) {
+        return;
+      }
       if (method.startsWith('Network.')) {
         this.network.handle(tabId, method, params);
       } else if (CONSOLE_METHODS.has(method)) {
@@ -311,8 +323,25 @@ class Orchestrator {
     if (!session) return undefined;
 
     const type = raw.type;
-    // While paused, drop capture events but keep the user's explicit signals.
-    if (this.paused && !ALLOWED_WHILE_PAUSED.has(type)) return undefined;
+    // While paused, drop capture events except explicit signals and net-request
+    // events flushed for responses that arrived while unpaused.
+    if (
+      this.paused &&
+      !ALLOWED_WHILE_PAUSED.has(type) &&
+      !(type === 'net-request' && raw.fromFlush === true)
+    ) {
+      return undefined;
+    }
+
+    // After Stop, drop page activity. New requests and console messages are
+    // stopped where they arrive, so that earlier ones can still be saved here.
+    if (
+      session.status === 'stopping' &&
+      !ALLOWED_WHILE_PAUSED.has(type) &&
+      !DEEP_CAPTURE_TYPES.has(type)
+    ) {
+      return undefined;
+    }
 
     const at = raw.at ?? Date.now();
     const event = {
@@ -337,11 +366,19 @@ class Orchestrator {
     }
 
     // Live timeline.
-    this.feed.apply(event);
-    broadcast({ kind: 'event/tick', event, counts: session.counts });
+    this.feed.apply(event, false);
+    broadcast({ kind: 'event/tick', event, counts: session.counts, update: false });
 
-    // Let the screenshot policy react to the just-recorded event.
-    this.screenshots.onEvent(event);
+    // Let the screenshot policy react to the just-recorded event, unless it is
+    // a saved unfinished response (older than what the page shows now), the
+    // session is stopping, or the target tab's debugger is already detached.
+    if (
+      !raw.fromFlush &&
+      session.status !== 'stopping' &&
+      (event.tabId === undefined || this.dbg.isAttached(event.tabId))
+    ) {
+      this.screenshots.onEvent(event);
+    }
 
     return event;
   }
@@ -349,7 +386,7 @@ class Orchestrator {
   private updateFeedEvent(event: SessionEvent): void {
     // A transcript can finish after its recording stopped and another started.
     // It is saved with its own recording, but must not reach this timeline.
-    if (!this.feed.apply(event)) return;
+    if (!this.feed.apply(event, true)) return;
     // Re-broadcast so the live timeline reflects the change (for example a
     // voice segment whose transcript just finished). The store upserts by id.
     if (this.current) {
@@ -357,6 +394,7 @@ class Orchestrator {
         kind: 'event/tick',
         event,
         counts: this.current.counts,
+        update: true,
       });
     }
   }
@@ -622,8 +660,8 @@ class Orchestrator {
       await this.closeOffscreen().catch(() => {});
     }
 
-    // Emit any still-open websockets (e.g. a chat socket) WITH their accumulated
-    // frames before we detach — otherwise the conversation is lost.
+    // Emit any still-open websockets (e.g. a chat socket) and unfinished HTTP
+    // responses before we detach and dispose the event writer.
     this.network.flushOpen();
 
     await this.writer?.flush().catch(() => {});
@@ -754,6 +792,8 @@ class Orchestrator {
   private onDebuggerDetach(tabId: number, reason: string): void {
     const session = this.current;
     if (!session) return;
+
+    this.network.flushTab(tabId);
 
     const info = session.tabs.find((t) => t.tabId === tabId);
     if (info) {

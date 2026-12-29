@@ -126,7 +126,7 @@ export const useSidepanel = create<SidepanelStore>((set, get) => ({
             // existing event (for example a voice segment whose transcript just
             // arrived) replaces it in place rather than duplicating it.
             set((s) => ({
-              feed: appendToFeed(s.feed, evt.event),
+              feed: appendToFeed(s.feed, evt.event, evt.update),
               session: s.session ? { ...s.session, counts: evt.counts } : s.session,
             }));
             break;

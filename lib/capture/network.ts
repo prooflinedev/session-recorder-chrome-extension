@@ -42,6 +42,8 @@ export interface NetworkDeps {
   ) => Promise<string>;
   /** ms epoch of session start, used for WebSocket frame timestamps. */
   sessionStart: () => number;
+  /** True while recording is paused; avoids storing paused state twice. */
+  isPaused?: () => boolean;
 }
 
 /** In-flight accumulation for a single request or WebSocket. */
@@ -69,6 +71,14 @@ interface PartialRequest {
   hasExtraInfo?: boolean;
   requestExtraReceived?: boolean;
   responseExtraReceived?: boolean;
+  /** True after Network.responseReceived arrived; distinguishes unread responses from requests with no response yet. */
+  hasResponse?: boolean;
+  /** Epoch ms when the response arrived, used as event `at` when flushed after the fact or after a redirect drains late. */
+  responseAt?: number;
+  /** True for a hop closed by a redirect, so normal completion keeps its redirect time. */
+  redirected?: boolean;
+  /** True while onLoadingFinished awaits getResponseBody, preventing flush paths from double-emitting it. */
+  finishing?: boolean;
   completed?: { tabId: number; extra: RequestCompletion };
 }
 
@@ -82,6 +92,8 @@ interface HttpChain {
   hops: PartialRequest[];
   requests: Record<string, unknown>[];
   responses: Record<string, unknown>[];
+  /** True if any non-dataReceived event for this chain arrived while paused. */
+  seenWhilePaused?: boolean;
 }
 
 /** Copy a CDP Response (or a redirect hop's `redirectResponse`) onto a record. */
@@ -151,10 +163,27 @@ export function timingPhases(
 const WS_FRAME_TEXT_CAP = 2 * 1024;
 /** Max WebSocket frames retained per socket. */
 const WS_FRAME_CAP = 100;
+/** Wait after the last Network event before emitting an unfinished error response. */
+const UNFINISHED_ERROR_TIMEOUT_MS = 5_000;
+
+function isErrorStatus(status: number | undefined): boolean {
+  return typeof status === 'number' && status >= 400;
+}
+
+function canFlushHop(p: PartialRequest, opts: { tabId?: number }): boolean {
+  if (p.websocket === true || p.finishing || !p.url) {
+    return false;
+  }
+  const tabId = p.completed?.tabId ?? p.tabId;
+  return opts.tabId === undefined || tabId === opts.tabId;
+}
 
 export class NetworkCapturer {
   private readonly pending = new Map<string, PartialRequest>();
   private readonly httpChains = new Map<string, HttpChain>();
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Request IDs already emitted by a timer or flush, so late CDP events cannot duplicate them or leak state. */
+  private readonly flushed = new Set<string>();
   /** Last in-flight emit per requestId, so redirect hops sharing one id emit in order. */
   private readonly emitQueue = new Map<string, Promise<void>>();
   /** Bumped on reset so deferred emits from a previous recording are dropped. */
@@ -173,10 +202,13 @@ export class NetworkCapturer {
           this.onRequestExtraInfo(params);
           break;
         case 'Network.responseReceived':
-          this.onResponseReceived(params);
+          this.onResponseReceived(tabId, params);
           break;
         case 'Network.responseReceivedExtraInfo':
           this.onResponseExtraInfo(params);
+          break;
+        case 'Network.dataReceived':
+          this.onDataReceived(tabId, params);
           break;
         case 'Network.loadingFinished':
           // Async: fetch the body NOW before CDP evicts it.
@@ -203,10 +235,26 @@ export class NetworkCapturer {
     } catch {
       /* never let a malformed CDP event escape into the debugger listener */
     }
+    if (method !== 'Network.dataReceived' && this.deps.isPaused?.()) {
+      const requestId = asString(params.requestId);
+      const chain = requestId ? this.httpChains.get(requestId) : undefined;
+      if (chain) chain.seenWhilePaused = true;
+    }
   }
 
-  /** Drop all in-flight state (e.g. between sessions). */
+  /** Whether a request or socket with this ID has begun and is not yet emitted. */
+  isOpen(requestId: unknown): boolean {
+    return (
+      typeof requestId === 'string' &&
+      (this.pending.has(requestId) || this.httpChains.has(requestId))
+    );
+  }
+
+  /** Drop all in-flight state and pending timers (e.g. between sessions). */
   reset(): void {
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+    this.flushed.clear();
     this.pending.clear();
     this.httpChains.clear();
     this.emitQueue.clear();
@@ -214,18 +262,36 @@ export class NetworkCapturer {
   }
 
   /**
-   * Emit every still-pending WebSocket record with its accumulated frames, then
-   * drop it from `pending`. Called by the background on session stop: a socket
-   * that never fired `webSocketClosed` would otherwise be lost entirely (with
-   * all of its frames). In-flight normal requests are left untouched — only
-   * WebSockets are flushed here. A record flushed this way is removed from
-   * `pending`, so a later `webSocketClosed` will not double-emit it.
+   * Emit still-open WebSockets (with accumulated frames), completed HTTP
+   * requests still waiting on ExtraInfo, and unfinished HTTP requests that
+   * already received a response. Called on session stop. Requests that never
+   * got a response stay untouched.
    */
   flushOpen(): void {
     for (const [requestId, p] of Array.from(this.pending.entries())) {
       if (p.websocket !== true) continue;
       this.pending.delete(requestId);
-      this.emitRequest(p.tabId ?? -1, p, {});
+      try {
+        this.emitRequest(p.tabId ?? -1, p, {});
+      } catch {
+        /* keep flushing remaining sockets and requests */
+      }
+    }
+    this.flushChains({});
+  }
+
+  /** Emit completed and unfinished HTTP responses belonging to a tab that just detached. */
+  flushTab(tabId: number): void {
+    this.flushChains({ tabId });
+  }
+
+  private flushChains(opts: { tabId?: number }): void {
+    for (const requestId of Array.from(this.httpChains.keys())) {
+      try {
+        this.flushChain(requestId, opts);
+      } catch {
+        /* keep flushing remaining requests */
+      }
     }
   }
 
@@ -235,14 +301,17 @@ export class NetworkCapturer {
 
   private onRequestWillBeSent(tabId: number, params: Record<string, unknown>): void {
     const requestId = asString(params.requestId);
-    if (!requestId) return;
+    if (!requestId || this.flushed.has(requestId)) return;
 
     // Chrome reuses the requestId for each hop of a redirect and reports the previous
     // hop's response here, so close that hop out before recording the next one.
     const redirect = asRecord(params.redirectResponse);
     const prev = this.pending.get(requestId);
     if (redirect && prev) {
+      this.clearErrorTimer(requestId);
       applyResponse(prev, redirect);
+      prev.responseAt ??= Date.now();
+      prev.redirected = true;
       if (prev.timing && prev.startMonotonic !== undefined && typeof params.timestamp === 'number') {
         prev.timing.durationMs = Math.max(0, Math.round((params.timestamp - prev.startMonotonic) * 1000));
       }
@@ -252,6 +321,7 @@ export class NetworkCapturer {
     }
 
     const p = this.ensureHttp(requestId);
+    p.tabId = tabId;
 
     const request = asRecord(params.request);
     if (request) {
@@ -282,32 +352,49 @@ export class NetworkCapturer {
 
   private onRequestExtraInfo(params: Record<string, unknown>): void {
     const requestId = asString(params.requestId);
-    if (!requestId) return;
+    if (!requestId || this.flushed.has(requestId)) return;
     this.httpChain(requestId).requests.push({ headers: params.headers });
     this.drainHttp(requestId);
+    this.resetErrorTimer(requestId);
   }
 
-  private onResponseReceived(params: Record<string, unknown>): void {
+  private onResponseReceived(tabId: number, params: Record<string, unknown>): void {
     const requestId = asString(params.requestId);
-    if (!requestId) return;
+    if (!requestId || this.flushed.has(requestId)) return;
     const p = this.ensureHttp(requestId);
+    p.tabId = tabId;
     p.hasExtraInfo = params.hasExtraInfo === true;
+    p.hasResponse = true;
+    p.responseAt ??= Date.now();
 
     const response = asRecord(params.response);
     if (response) applyResponse(p, response);
     const type = asString(params.type);
     if (type) p.resourceType = type;
     this.drainHttp(requestId);
+    if (this.pending.get(requestId) === p && isErrorStatus(p.status)) {
+      this.armErrorTimer(requestId);
+    }
   }
 
   private onResponseExtraInfo(params: Record<string, unknown>): void {
     const requestId = asString(params.requestId);
-    if (!requestId) return;
+    if (!requestId || this.flushed.has(requestId)) return;
     this.httpChain(requestId).responses.push({
       headers: params.headers,
       statusCode: params.statusCode,
     });
     this.drainHttp(requestId);
+    this.resetErrorTimer(requestId);
+  }
+
+  private onDataReceived(tabId: number, params: Record<string, unknown>): void {
+    const requestId = asString(params.requestId);
+    if (!requestId || this.flushed.has(requestId)) return;
+    const p = this.pending.get(requestId);
+    if (!p) return;
+    p.tabId ??= tabId;
+    this.resetErrorTimer(requestId);
   }
 
   private async onLoadingFinished(
@@ -316,10 +403,12 @@ export class NetworkCapturer {
   ): Promise<void> {
     try {
       const requestId = asString(params.requestId);
-      if (!requestId) return;
+      if (!requestId || this.flushed.has(requestId)) return;
+      this.clearErrorTimer(requestId);
       const p = this.pending.get(requestId);
       if (!p) return;
       this.pending.delete(requestId);
+      p.finishing = true;
 
       if (
         p.timing &&
@@ -367,12 +456,95 @@ export class NetworkCapturer {
     params: Record<string, unknown>,
   ): void {
     const requestId = asString(params.requestId);
-    if (!requestId) return;
+    if (!requestId || this.flushed.has(requestId)) return;
+    this.clearErrorTimer(requestId);
     const p = this.pending.get(requestId);
     if (!p) return;
+    if (!p.hasResponse) {
+      p.responseAt ??= Date.now();
+    }
     this.pending.delete(requestId);
     const failureReason = failureReasonOf(params);
     this.completeHttp(tabId, p, { failed: true, failureReason });
+  }
+
+  private armErrorTimer(requestId: string): void {
+    this.clearErrorTimer(requestId);
+    const timer = setTimeout(() => {
+      this.timers.delete(requestId);
+      try {
+        this.flushChain(requestId, { errorsOnly: true });
+      } catch {
+        /* never let a single bad record throw out of the timer callback */
+      }
+    }, UNFINISHED_ERROR_TIMEOUT_MS);
+    this.timers.set(requestId, timer);
+  }
+
+  private resetErrorTimer(requestId: string): void {
+    if (this.timers.has(requestId)) this.armErrorTimer(requestId);
+  }
+
+  private clearErrorTimer(requestId: string): void {
+    const timer = this.timers.get(requestId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.timers.delete(requestId);
+  }
+
+  private flushChain(
+    requestId: string,
+    opts: { tabId?: number; errorsOnly?: boolean },
+  ): void {
+    const chain = this.httpChains.get(requestId);
+    if (!chain || chain.seenWhilePaused) return;
+    let eligibleIndex = -1;
+    for (let i = chain.hops.length - 1; i >= 0; i--) {
+      const p = chain.hops[i]!;
+      if (!canFlushHop(p, opts)) continue;
+      if (opts.errorsOnly) {
+        if (!p.completed && p.hasResponse && isErrorStatus(p.status)) {
+          eligibleIndex = i;
+          break;
+        }
+      } else if (p.completed || p.hasResponse) {
+        eligibleIndex = i;
+        break;
+      }
+    }
+    if (eligibleIndex === -1) return;
+
+    const toEmit = chain.hops.splice(0, eligibleIndex + 1);
+    const flushedActive = toEmit.some((p) => !p.completed);
+    if (flushedActive || chain.hops.length === 0) {
+      this.clearErrorTimer(requestId);
+    }
+    for (const p of toEmit) {
+      // Always consume this hop's queued ExtraInfo so a later hop never inherits it.
+      applyQueuedExtraInfo(p, chain);
+      if (!canFlushHop(p, opts)) continue;
+      try {
+        if (p.completed) {
+          this.emitRequest(p.completed.tabId, p, p.completed.extra, p.responseAt, true);
+        } else {
+          this.pending.delete(requestId);
+          this.emitRequest(
+            p.tabId ?? -1,
+            p,
+            { responseBody: { present: false } },
+            p.responseAt,
+            true,
+          );
+        }
+      } catch {
+        /* keep flushing remaining hops */
+      }
+    }
+
+    if (chain.hops.length === 0) {
+      this.flushed.add(requestId);
+      this.httpChains.delete(requestId);
+    }
   }
 
   private httpChain(requestId: string): HttpChain {
@@ -398,6 +570,7 @@ export class NetworkCapturer {
   ): void {
     // A body fetch may finish after reset; it must not resurrect the old chain.
     if (!this.httpChains.get(p.requestId)?.hops.includes(p)) return;
+    p.finishing = false;
     p.completed = { tabId, extra };
     this.drainHttp(p.requestId);
   }
@@ -411,18 +584,7 @@ export class NetworkCapturer {
     for (const p of chain.hops) {
       if (p.hasExtraInfo === undefined && !p.completed) break;
       if (p.hasExtraInfo === false) continue;
-      if (!p.requestExtraReceived && chain.requests.length) {
-        mergeHeaders(p.reqHeaders, asRecord(chain.requests.shift()!.headers));
-        p.requestExtraReceived = true;
-      }
-      if (!p.responseExtraReceived && chain.responses.length) {
-        const info = chain.responses.shift()!;
-        mergeHeaders(p.respHeaders, asRecord(info.headers));
-        if (typeof info.statusCode === 'number' && p.status === undefined) {
-          p.status = info.statusCode;
-        }
-        p.responseExtraReceived = true;
-      }
+      applyQueuedExtraInfo(p, chain);
       if (p.hasExtraInfo && (!p.requestExtraReceived || !p.responseExtraReceived)) {
         break;
       }
@@ -434,7 +596,12 @@ export class NetworkCapturer {
         (p.hasExtraInfo && (!p.requestExtraReceived || !p.responseExtraReceived))
       ) break;
       chain.hops.shift();
-      this.emitRequest(p.completed.tabId, p, p.completed.extra);
+      this.emitRequest(
+        p.completed.tabId,
+        p,
+        p.completed.extra,
+        p.redirected ? p.responseAt : undefined,
+      );
     }
     if (
       !chain.hops.length &&
@@ -630,6 +797,8 @@ export class NetworkCapturer {
     tabId: number,
     p: PartialRequest,
     extra: RequestCompletion,
+    at?: number,
+    fromFlush?: boolean,
   ): void {
     const settings = this.deps.getSettings();
     const rules = settings.customRedaction;
@@ -697,10 +866,12 @@ export class NetworkCapturer {
     // Emission stays synchronous unless a full request body must be persisted
     // first (API-spec capture), or an earlier redirect hop with the same
     // requestId is still waiting on that store — then this hop queues behind it.
+    // Flushed responses (timer, stop, detach) emit at once so they never wait
+    // for storage; a large request body keeps its truncated inline copy only.
     const id = p.requestId;
     const prior = this.emitQueue.get(id);
-    if (!storeRequestBody && !prior) {
-      this.finishEmit(tabId, payload);
+    if (fromFlush || (!storeRequestBody && !prior)) {
+      this.finishEmit(tabId, payload, at, fromFlush);
       return;
     }
     const stored = storeRequestBody
@@ -708,7 +879,7 @@ export class NetworkCapturer {
       : undefined;
     const gen = this.generation;
     const done = Promise.all([prior, stored]).then(() => {
-      if (gen === this.generation) this.finishEmit(tabId, payload);
+      if (gen === this.generation) this.finishEmit(tabId, payload, at, fromFlush);
     });
     this.emitQueue.set(id, done);
     void done.then(() => {
@@ -729,9 +900,17 @@ export class NetworkCapturer {
     }
   }
 
-  private finishEmit(tabId: number, payload: NetRequestPayload): void {
+  private finishEmit(
+    tabId: number,
+    payload: NetRequestPayload,
+    at?: number,
+    fromFlush?: boolean,
+  ): void {
     try {
-      this.deps.emit({ type: 'net-request', tabId, payload });
+      const raw: RawEvent<'net-request'> = { type: 'net-request', tabId, payload };
+      if (at !== undefined) raw.at = at;
+      if (fromFlush) raw.fromFlush = true;
+      this.deps.emit(raw);
     } catch {
       /* funnel errors must not propagate back into the CDP listener */
     }
@@ -769,6 +948,23 @@ function failureReasonOf(params: Record<string, unknown>): string | undefined {
     .join('; ');
   if (!reasons) return errorText;
   return errorText ? `${errorText} (${reasons})` : reasons;
+}
+
+/** Copy the next queued ExtraInfo pair onto a hop when CDP says it has one. */
+function applyQueuedExtraInfo(p: PartialRequest, chain: HttpChain): void {
+  if (p.hasExtraInfo === false) return;
+  if (!p.requestExtraReceived && chain.requests.length) {
+    mergeHeaders(p.reqHeaders, asRecord(chain.requests.shift()!.headers));
+    p.requestExtraReceived = true;
+  }
+  if (!p.responseExtraReceived && chain.responses.length) {
+    const info = chain.responses.shift()!;
+    mergeHeaders(p.respHeaders, asRecord(info.headers));
+    if (typeof info.statusCode === 'number' && p.status === undefined) {
+      p.status = info.statusCode;
+    }
+    p.responseExtraReceived = true;
+  }
 }
 
 /** Merge a CDP header map ({name: value}) into an accumulator, stringifying. */

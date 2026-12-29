@@ -541,6 +541,8 @@ export type RawEvent<T extends EventType = EventType> = {
   tabId?: number;
   /** Optional explicit timestamp (ms epoch); the funnel defaults to now. */
   at?: number;
+  /** Internal funnel flag: emitted from a flush path for a response that arrived unpaused. Never persisted. */
+  fromFlush?: boolean;
   payload: EventPayloadMap[T];
 };
 
