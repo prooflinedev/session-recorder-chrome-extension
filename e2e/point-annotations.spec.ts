@@ -129,7 +129,12 @@ test('toggles live comments without activating the page and preserves screenshot
     report.getByText('This fetch button should show a useful error.', { exact: true }),
   ).toBeVisible();
   await expect(report.getByRole('button', { name: 'Download .zip', exact: true })).toBeInViewport({ ratio: 1 });
-  expect(await report.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  // The document's available width excludes a classic vertical scrollbar.
+  const horizontalOverflow = () => report.evaluate(() => {
+    const { scrollWidth, clientWidth } = document.documentElement;
+    return scrollWidth - clientWidth;
+  });
+  expect(await horizontalOverflow()).toBe(0);
   const detail = report.getByRole('combobox', { name: 'Report detail' });
   await detail.focus();
   await detail.selectOption({ label: 'Compact' });
@@ -138,7 +143,7 @@ test('toggles live comments without activating the page and preserves screenshot
   await expect(report.getByRole('button', { name: 'Share & create issue' })).toBeInViewport({ ratio: 1 });
   await report.setViewportSize({ width: 768, height: 620 });
   await expect(report.getByRole('button', { name: 'Compact' })).toHaveAttribute('aria-pressed', 'true');
-  expect(await report.evaluate(() => document.documentElement.scrollWidth)).toBe(768);
+  expect(await horizontalOverflow()).toBe(0);
   expect(
     final.events.some(
       (e) => e.type === 'click' && e.payload.descriptor?.id === 'btn-get',
