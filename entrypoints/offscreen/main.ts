@@ -15,6 +15,7 @@ import { normalizeKeyterms } from '@/lib/transcription/keyterms';
  * messages dispatched at the bottom of this file.
  */
 import { sendMessage } from '@/lib/messaging';
+import { StreamClock } from '@/lib/transcription/stream-clock';
 import type { RequestMessage, StreamTranscriptionConfig } from '@/lib/messaging';
 import {
   handleVideoPause,
@@ -281,9 +282,13 @@ async function startStreaming(
     streamOffset = Math.max(0, elapsed() - Math.round(bufferedBytes / 32));
     sock.binaryType = 'arraybuffer';
     const inRate = audioCtx.sampleRate;
+    // ElevenLabs results are timed on arrival; Deepgram's use its audio clock.
+    const clock = isEleven ? undefined : new StreamClock(DEEPGRAM_SAMPLE_RATE);
+    const sessionTime = (seconds: number, boundary?: 'start' | 'end') =>
+      clock?.at(seconds, boundary) ?? Math.round(streamOffset + seconds * 1000);
 
     const pushPcm = (input: Float32Array) => {
-      if (state !== 'recording' || flushingStream) return;
+      if (state !== 'recording' || flushingStream) { clock?.skipped(); return; }
       const pcm = downsampleToPcm16(input, inRate, DEEPGRAM_SAMPLE_RATE);
       if (!pcm.byteLength) return;
       if (changingStream || sock.readyState !== WebSocket.OPEN) {
@@ -293,6 +298,7 @@ async function startStreaming(
       for (const buffered of pendingPcm) sock.send(isEleven ? elevenLabsAudioMessage(buffered) : buffered);
       pendingPcm = []; bufferedBytes = 0;
       sock.send(isEleven ? elevenLabsAudioMessage(pcm) : pcm);
+      clock?.sent(pcm.byteLength / 2, elapsed());
     };
 
     // PCM tap: AudioWorklet (batched Float32 posts from public/pcm-tap.worklet.js),
@@ -335,17 +341,17 @@ async function startStreaming(
         return;
       }
       if (p.kind === 'interim') {
-        void sendMessage({ kind: 'transcript/interim', sessionId, text: p.text, tStart: Math.round(streamOffset + p.start * 1000) }).catch(
+        void sendMessage({ kind: 'transcript/interim', sessionId, text: p.text, tStart: sessionTime(p.start) }).catch(
           () => {},
         );
         return;
       }
       // final
-      const tStart = Math.round(streamOffset + p.start * 1000);
-      const tEnd = Math.round(streamOffset + (p.start + p.duration) * 1000);
+      const tStart = sessionTime(p.start);
+      const tEnd = sessionTime(p.start + p.duration, 'end');
       const words = p.words.map((w) => ({
         word: w.word,
-        t: Math.round(streamOffset + w.t * 1000),
+        t: sessionTime(w.t),
       }));
       void sendMessage({
         kind: 'transcript/final',
