@@ -17,7 +17,7 @@ import {
   collapseRepeatedRequests,
   dropStaticAssets,
 } from '@/lib/export/trimmer';
-import { checkedState, isDictatedSpeech } from '@/lib/session/events';
+import { checkedState, isDictatedSpeech, netMeta } from '@/lib/session/events';
 import type { TrimContext } from '@/lib/export/trimmer';
 import { buildBundle } from '@/lib/export/bundle';
 import { captionsFor, narrationTranscript } from '@/lib/export/captions';
@@ -408,7 +408,7 @@ function netRow(p: NetRequestPayload, e: SessionEvent): HTMLElement {
   const line = el('div', 'r-netline');
   line.append(clockOf(e), tag('net'));
   line.appendChild(el('span', 'r-net__meth', `${p.method} ${pathOf(p.url)}`));
-  const status = p.failed ? 'failed' : netMeta(p.status, p.timing?.durationMs);
+  const status = netMeta(p);
   if (status) line.appendChild(el('span', 'r-net__status', status));
   row.appendChild(line);
   if (p.collapsed) {
@@ -588,11 +588,6 @@ function pathTitle(e: SessionEvent): string {
     return e.payload.title || pathOf(e.payload.url);
   }
   return '';
-}
-function netMeta(status?: number, ms?: number): string {
-  return [typeof status === 'number' ? String(status) : '', typeof ms === 'number' ? `${Math.round(ms)}ms` : '']
-    .filter(Boolean)
-    .join(' · ');
 }
 function descOf(e: SessionEvent): string {
   if (e.type === 'session-note') return e.payload.text;

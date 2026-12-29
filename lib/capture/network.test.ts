@@ -4,6 +4,7 @@ import type {
   NetRequestPayload,
   RawEvent,
 } from '@/lib/session/types';
+import { REDACTED } from './redaction';
 import { NetworkCapturer, type NetworkDeps } from './network';
 
 const SETTINGS: CaptureSettings = {
@@ -41,6 +42,159 @@ function payloadOf(raw: RawEvent): NetRequestPayload {
 }
 
 describe('NetworkCapturer WebSockets', () => {
+  function openSocket(status?: number) {
+    const { cap, emitted } = makeCapturer();
+    const requestId = 'ws-test';
+    cap.handle(7, 'Network.webSocketCreated', {
+      requestId,
+      url: 'ws://localhost:9000/chat',
+    });
+    if (status !== undefined) {
+      cap.handle(7, 'Network.webSocketHandshakeResponseReceived', {
+        requestId,
+        response: {
+          status,
+          statusText: 'Forbidden synthetic-secret',
+          headers: {
+            'Set-Cookie': 'sid=synthetic-secret',
+            'Sec-WebSocket-Protocol': 'synthetic-secret',
+          },
+        },
+      });
+    }
+    return { cap, emitted, requestId };
+  }
+
+  it('keeps the rejected handshake status without copying untrusted response text', () => {
+    const { cap, emitted, requestId } = openSocket(403);
+    cap.handle(7, 'Network.webSocketClosed', { requestId });
+
+    expect(emitted).toHaveLength(1);
+    const p = payloadOf(emitted[0]!);
+    expect(p).toMatchObject({ status: 403, failed: true });
+    expect(JSON.stringify(p)).not.toContain('synthetic-secret');
+  });
+
+  it('preserves a successful handshake without marking failure', () => {
+    const { cap, emitted, requestId } = openSocket(101);
+    cap.handle(7, 'Network.webSocketClosed', { requestId });
+
+    expect(emitted).toHaveLength(1);
+    const p = payloadOf(emitted[0]!);
+    expect(p.status).toBe(101);
+    expect(p.failed).toBeUndefined();
+  });
+
+  it('marks a frame error after a successful handshake as failed', () => {
+    const { cap, emitted, requestId } = openSocket(101);
+    cap.handle(7, 'Network.webSocketFrameError', {
+      requestId,
+      errorMessage: 'Invalid frame',
+    });
+    cap.handle(7, 'Network.webSocketClosed', { requestId });
+
+    expect(emitted).toHaveLength(1);
+    expect(payloadOf(emitted[0]!)).toMatchObject({
+      status: 101,
+      failed: true,
+      failureReason: 'Invalid frame',
+    });
+  });
+
+  it('retains a connection error when recording stops before close', () => {
+    const { cap, emitted, requestId } = openSocket();
+    cap.handle(7, 'Network.webSocketFrameError', {
+      requestId,
+      errorMessage: 'Connection failed',
+    });
+    cap.flushOpen();
+
+    expect(emitted).toHaveLength(1);
+    const p = payloadOf(emitted[0]!);
+    expect(p.failed).toBe(true);
+    expect(p.failureReason).toBe('Connection failed');
+    expect(p.status).toBeUndefined();
+    cap.handle(7, 'Network.webSocketClosed', { requestId });
+    expect(emitted).toHaveLength(1);
+  });
+
+  it.each([true, false])('protects frame error secrets with redaction enabled=%s', (enabled) => {
+    const { cap, emitted } = makeCapturer({
+      getSettings: () => ({ ...SETTINGS, redactionEnabled: enabled }),
+    });
+    const requestId = 'ws-sensitive';
+    cap.handle(7, 'Network.webSocketCreated', { requestId, url: 'wss://example.com/chat' });
+    cap.handle(7, 'Network.webSocketFrameError', {
+      requestId,
+      errorMessage: 'Connection failed: wss://user:synthetic@example.com/?token=synthetic Authorization: Bearer synthetic',
+    });
+    cap.flushOpen();
+
+    expect(payloadOf(emitted[0]!).failureReason).toBe(`Connection failed: ${REDACTED}`);
+    expect(JSON.stringify(emitted)).not.toContain('synthetic');
+  });
+
+  it('keeps a safe protocol error even if a later error is empty', () => {
+    const { cap, emitted, requestId } = openSocket(101);
+    cap.handle(7, 'Network.webSocketFrameError', {
+      requestId,
+      errorMessage: 'Unrecognized frame opcode: 3',
+    });
+    cap.handle(7, 'Network.webSocketFrameError', { requestId, errorMessage: '' });
+    cap.flushOpen();
+    expect(payloadOf(emitted[0]!).failureReason).toBe('Unrecognized frame opcode: 3');
+  });
+
+  it('does not replace a useful reason with a later redacted error', () => {
+    const { cap, emitted, requestId } = openSocket(101);
+    for (const errorMessage of ['Invalid frame', 'Bearer synthetic-secret']) {
+      cap.handle(7, 'Network.webSocketFrameError', { requestId, errorMessage });
+    }
+    cap.handle(7, 'Network.webSocketClosed', { requestId });
+    expect(payloadOf(emitted[0]!).failureReason).toBe('Invalid frame');
+    expect(JSON.stringify(emitted)).not.toContain('synthetic-secret');
+  });
+
+  it.each(['close', 'flush'])('records an error first observed mid-connection on %s', (end) => {
+    const { cap, emitted } = makeCapturer();
+    const requestId = 'already-open';
+    cap.handle(9, 'Network.webSocketFrameError', { requestId, errorMessage: 'Invalid frame' });
+    if (end === 'flush') cap.flushOpen();
+    cap.handle(9, 'Network.webSocketClosed', { requestId });
+    cap.flushOpen();
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]!.tabId).toBe(9);
+    const p = payloadOf(emitted[0]!);
+    expect(p).toMatchObject({ websocket: true, failed: true, failureReason: 'Invalid frame' });
+    expect(p.status).toBeUndefined();
+  });
+
+  it('preserves a handshake observed without a creation event', () => {
+    const { cap, emitted } = makeCapturer();
+    const requestId = 'mid-handshake';
+    cap.handle(9, 'Network.webSocketHandshakeResponseReceived', {
+      requestId, response: { status: 403 },
+    });
+    cap.flushOpen();
+    expect(emitted).toHaveLength(1);
+    expect(payloadOf(emitted[0]!)).toMatchObject({ status: 403, failed: true });
+  });
+
+  it('ignores late socket errors after stopping until the next recording', () => {
+    const { cap, emitted, requestId } = openSocket(101);
+    cap.flushOpen();
+    cap.handle(7, 'Network.webSocketFrameError', { requestId });
+    cap.handle(7, 'Network.webSocketClosed', { requestId });
+    expect(emitted).toHaveLength(1);
+
+    cap.reset();
+    cap.handle(7, 'Network.webSocketFrameError', { requestId });
+    cap.flushOpen();
+    expect(emitted).toHaveLength(2);
+    expect(payloadOf(emitted[1]!).failed).toBe(true);
+  });
+
   it('emits one net-request with accumulated frames when a still-open socket is flushed', () => {
     const { cap, emitted } = makeCapturer();
     const rid = 'ws-1';

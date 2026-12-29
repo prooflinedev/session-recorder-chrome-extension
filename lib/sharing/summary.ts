@@ -70,7 +70,9 @@ function compactDiagnostics(events: SessionEvent[]): string {
     } else if (event.type === 'net-request' && (event.payload.failed || (event.payload.status ?? 0) >= 400)) {
       let url = event.payload.url;
       try { const parsed = new URL(url); url = `${parsed.origin}${parsed.pathname}`; } catch { url = '[invalid URL]'; }
-      message = `${event.payload.method} ${url}: ${event.payload.status ?? 'failed'}`;
+      const { method, status, failed } = event.payload;
+      message = `${method} ${url}: ${status ?? 'failed'}`;
+      if (failed && status != null) message += ' FAILED';
     } else continue;
     // CSP messages often differ only in a generated script hash.
     message = message.replace(/sha(?:256|384|512)-[A-Za-z0-9+/=_-]+/g, '[script hash]').replace(/\s+/g, ' ').trim();

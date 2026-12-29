@@ -1,4 +1,18 @@
-import type { EventType, InputPayload, RawEvent, SessionEvent } from './types';
+import type { EventType, InputPayload, NetRequestPayload, RawEvent, SessionEvent } from './types';
+
+// A successful HTTP upgrade can still be followed by a WebSocket failure.
+export function failedStatus(status: number | undefined, fallback: string): string {
+  return status == null ? fallback : `${status} FAILED`;
+}
+
+/** Shared metadata for the HTML report and live timeline. */
+export function netMeta(p: NetRequestPayload): string {
+  if (p.failed) return failedStatus(p.status, 'failed');
+  const ms = p.timing?.durationMs;
+  return [p.status, ms == null ? undefined : `${Math.round(ms)}ms`]
+    .filter((value) => value != null)
+    .join(' · ');
+}
 
 /** Speech dictated into a page comment; the annotation carries its text, so it is not narration. */
 export function isDictatedSpeech(e: SessionEvent): boolean {

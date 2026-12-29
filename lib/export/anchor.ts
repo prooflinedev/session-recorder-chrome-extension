@@ -7,7 +7,7 @@
  * most relevant one ("while clicking 'Checkout'", "while on /cart", "as a 500
  * error fired"). The renderer prepends this to the narration line.
  */
-import { checkedState } from '@/lib/session/events';
+import { checkedState, failedStatus } from '@/lib/session/events';
 import type { NetRequestPayload, SessionEvent } from '@/lib/session/types';
 
 /** A short human phrase for what an event represents, or undefined if dull. */
@@ -37,7 +37,8 @@ export function briefEventLabel(e: SessionEvent): string | undefined {
     case 'net-request': {
       const p = e.payload as NetRequestPayload;
       if (p.failed || (typeof p.status === 'number' && p.status >= 400)) {
-        return `as ${p.status ?? 'a failed'} ${p.method} ${pathOf(p.url)} returned`;
+        const status = p.failed ? failedStatus(p.status, 'a failed') : p.status;
+        return `as ${status} ${p.method} ${pathOf(p.url)} returned`;
       }
       return undefined;
     }

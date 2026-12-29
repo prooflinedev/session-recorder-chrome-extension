@@ -145,6 +145,18 @@ describe('anchor', () => {
     expect(buildAnchorMap(events).get('e4100')).toContain('error fired');
   });
 
+  it('keeps both status and failure in a WebSocket narration label', () => {
+    const label = briefEventLabel(ev({
+      type: 'net-request',
+      t: 0,
+      payload: {
+        requestId: 'ws', method: 'GET', url: 'wss://example.com/chat',
+        requestHeaders: [], responseHeaders: [], websocket: true, status: 101, failed: true,
+      },
+    }));
+    expect(label).toContain('101 FAILED');
+  });
+
   it('describes nav and mutating/failed requests', () => {
     expect(briefEventLabel(ev({ type: 'nav', t: 0, payload: { url: 'https://a.com/dashboard' } } as any))).toBe('on /dashboard');
     expect(briefEventLabel(ev({ type: 'net-request', t: 0, payload: { requestId: '1', method: 'POST', url: 'https://a.com/api/pay', status: 500, requestHeaders: [], responseHeaders: [] } } as any))).toContain('500 POST /api/pay');
