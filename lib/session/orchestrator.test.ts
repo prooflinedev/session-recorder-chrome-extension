@@ -17,6 +17,8 @@ const harness = vi.hoisted(() => ({
   broadcasts: [] as BroadcastMessage[],
   broadcastListeners: [] as BroadcastListenerFn[],
   debuggerListeners: [] as DebuggerEventFn[],
+  screenshotEvents: [] as SessionEvent[],
+  putAssetImpl: null as null | ((asset: { id: string; blob: Blob; mime: string }) => Promise<void>),
   transcribeImpl: null as null | (() => Promise<{ text: string; words: [] }>),
 }));
 
@@ -45,6 +47,7 @@ vi.mock('@/lib/storage', () => ({
   listSessions: vi.fn(async () => []),
   getEvents: vi.fn(async () => [...harness.savedEvents]),
   putAsset: vi.fn(async (asset: { id: string; blob: Blob; mime: string }) => {
+    if (harness.putAssetImpl) return harness.putAssetImpl(asset);
     harness.assets.set(asset.id, asset);
   }),
   getAsset: vi.fn(async (id: string) => harness.assets.get(id)),
@@ -55,7 +58,9 @@ vi.mock('@/lib/storage', () => ({
 vi.mock('@/lib/capture/screenshots', () => ({
   ScreenshotScheduler: class {
     reset(): void {}
-    onEvent(): void {}
+    onEvent(event: SessionEvent): void {
+      harness.screenshotEvents.push(event);
+    }
     async capture(): Promise<void> {}
   },
 }));
@@ -160,13 +165,18 @@ function installChromeStub(storageData: Record<string, unknown> = {}): void {
 
 type Dispatch = <T = unknown>(msg: Record<string, unknown>) => Promise<T>;
 
-async function bootOrchestrator(storageData: Record<string, unknown> = {}) {
+async function bootOrchestrator(
+  storageData: Record<string, unknown> = {},
+  settings?: Record<string, unknown>,
+) {
   harness.savedEvents = [];
   harness.appendedEvents = [];
   harness.assets.clear();
   harness.broadcasts = [];
   harness.broadcastListeners = [];
   harness.debuggerListeners = [];
+  harness.screenshotEvents = [];
+  harness.putAssetImpl = null;
   harness.transcribeImpl = null;
   installChromeStub(storageData);
   vi.resetModules();
@@ -177,7 +187,7 @@ async function bootOrchestrator(storageData: Record<string, unknown> = {}) {
     for (const fn of harness.debuggerListeners) fn({ tabId: 1 }, method, params);
   };
   await useSidepanel.getState().init();
-  await dispatch({ kind: 'session/start', tabId: 1 });
+  await dispatch({ kind: 'session/start', tabId: 1, ...(settings ? { settings } : {}) });
   return { dispatch, emitCdp, useSidepanel };
 }
 
@@ -408,5 +418,99 @@ describe('Orchestrator and side panel feed parity', () => {
     } finally {
       vi.stubGlobal('fetch', origFetch);
     }
+  });
+});
+
+describe('Orchestrator automatic screenshots during pause', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function sendLargeUnreadError(
+    emitCdp: (method: string, params: Record<string, unknown>) => void,
+    requestId: string,
+  ): void {
+    emitCdp('Network.requestWillBeSent', {
+      requestId,
+      request: {
+        method: 'POST',
+        url: `https://shop.test/api/${requestId}`,
+        headers: { 'content-type': 'application/json' },
+        postData: `{"data":"${'x'.repeat(300 * 1024)}"}`,
+      },
+      type: 'XHR',
+    });
+    emitCdp('Network.responseReceived', {
+      requestId,
+      hasExtraInfo: false,
+      response: {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+        mimeType: 'application/json',
+      },
+      type: 'XHR',
+    });
+  }
+
+  it('does not notify the screenshot scheduler when a flushed error finishes storing its body during a pause', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator(
+      {},
+      { screenshotPolicy: 'key-moments', captureApiSpec: true },
+    );
+    let releaseAsset!: () => void;
+    harness.putAssetImpl = (asset) =>
+      new Promise<void>((resolve) => {
+        releaseAsset = () => {
+          harness.assets.set(asset.id, asset);
+          resolve();
+        };
+      });
+
+    sendLargeUnreadError(emitCdp, 'paused-flush-500');
+    await dispatch({ kind: 'session/pause' });
+    expect(releaseAsset).toBeTypeOf('function');
+    expect(netRequests()).toHaveLength(0);
+
+    releaseAsset();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    expect(netRequests()).toHaveLength(1);
+    expect(netRequests()[0]!.payload.requestId).toBe('paused-flush-500');
+    expect(harness.screenshotEvents).toHaveLength(0);
+  });
+
+  it('notifies the screenshot scheduler once for the same flushed error when not paused', async () => {
+    const { emitCdp } = await bootOrchestrator(
+      {},
+      { screenshotPolicy: 'key-moments', captureApiSpec: true },
+    );
+    let releaseAsset!: () => void;
+    harness.putAssetImpl = (asset) =>
+      new Promise<void>((resolve) => {
+        releaseAsset = () => {
+          harness.assets.set(asset.id, asset);
+          resolve();
+        };
+      });
+
+    sendLargeUnreadError(emitCdp, 'active-flush-500');
+    vi.advanceTimersByTime(5_000);
+    expect(releaseAsset).toBeTypeOf('function');
+    expect(netRequests()).toHaveLength(0);
+
+    releaseAsset();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    const saved = netRequests();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.payload.requestId).toBe('active-flush-500');
+    expect(harness.screenshotEvents).toHaveLength(1);
+    expect(harness.screenshotEvents[0]!.id).toBe(saved[0]!.id);
   });
 });

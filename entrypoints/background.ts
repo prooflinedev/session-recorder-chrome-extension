@@ -348,9 +348,11 @@ class Orchestrator {
     this.feed.apply(event, false);
     broadcast({ kind: 'event/tick', event, counts: session.counts, update: false });
 
-    // Let the screenshot policy react to the just-recorded event, unless the
-    // session is stopping or the target tab's debugger is already detached.
+    // Let the screenshot policy react to the just-recorded event, unless
+    // recording is paused, the session is stopping, or the target tab's
+    // debugger is already detached.
     if (
+      !this.paused &&
       session.status !== 'stopping' &&
       (event.tabId === undefined || this.dbg.isAttached(event.tabId))
     ) {
