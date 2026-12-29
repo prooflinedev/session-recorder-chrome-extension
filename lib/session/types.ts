@@ -54,6 +54,8 @@ export type EventType =
   | 'net-request'
   | 'console'
   | 'error'
+  // native alert / confirm / prompt / beforeunload
+  | 'dialog'
   // visual
   | 'screenshot'
   | 'annotation-start'
@@ -270,6 +272,16 @@ export interface TabOpenedPayload {
 export interface TabClosedPayload {
   url?: string;
   title?: string;
+}
+
+/** A native browser dialog and how the user answered it. */
+export interface DialogPayload {
+  kind: 'alert' | 'confirm' | 'prompt' | 'beforeunload';
+  message: string;
+  /** True for OK (or leaving the page). Absent when it was still open. */
+  accepted?: boolean;
+  /** What was typed into an accepted prompt, or the redaction marker. */
+  input?: string;
 }
 
 export interface NetHeader {
@@ -505,6 +517,7 @@ export interface EventPayloadMap {
   'net-request': NetRequestPayload;
   console: ConsolePayload;
   error: ErrorPayload;
+  dialog: DialogPayload;
   screenshot: ScreenshotPayload;
   'annotation-start': AnnotationStartPayload;
   annotation: AnnotationPayload;

@@ -122,6 +122,24 @@ L1+, and drops all `text-select` events at L3.
 
 ---
 
+## Dialog events
+
+### `dialog`
+`DialogPayload` records a native `alert`, `confirm`, `prompt` or `beforeunload`
+dialog. The background reads it from the debugger's `Page` domain, so it needs
+deep capture. The event is written when the dialog closes and carries the time it
+opened. Messages and answers follow the redaction setting, and the answer to a
+prompt that asks for a secret is masked.
+
+| Field      | Type                                                  | Meaning |
+| ---------- | ----------------------------------------------------- | ------- |
+| `kind`     | `'alert' \| 'confirm' \| 'prompt' \| 'beforeunload'`   | Which dialog opened. |
+| `message`  | `string`                                              | Its text, capped at 2048 chars. |
+| `accepted` | `boolean` (optional)                                  | True for OK or leaving the page. Absent when it was still open. |
+| `input`    | `string` (optional)                                   | What was typed into an accepted prompt. |
+
+---
+
 ## Navigation and tab events
 
 These events segment the story. The renderer turns them into `##` section breaks.

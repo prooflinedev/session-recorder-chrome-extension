@@ -12,7 +12,7 @@
  * are cloned before sorting), no global mutable state.
  */
 
-import { checkedState, isDictatedSpeech } from '@/lib/session/events';
+import { checkedState, dialogOutcome, isDictatedSpeech } from '@/lib/session/events';
 import type {
   AnnotationShape,
   AssetMeta,
@@ -288,6 +288,14 @@ function renderEvent(
       const where = p.container ?? 'window';
       lines.push(
         `${clock} SCROLL (${p.from.x},${p.from.y}) → (${p.to.x},${p.to.y}) [${where}${tab}]`,
+      );
+      break;
+    }
+
+    case 'dialog': {
+      const p = e.payload;
+      lines.push(
+        `${clock} DIALOG ${p.kind} ${quoteLabel(p.message)} → ${escapeInline(oneLine(dialogOutcome(p)))}${tab ? ` (${tab.slice(2)})` : ''}`,
       );
       break;
     }

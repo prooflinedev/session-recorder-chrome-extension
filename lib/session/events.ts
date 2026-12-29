@@ -1,4 +1,4 @@
-import type { EventType, InputPayload, RawEvent, SessionEvent } from './types';
+import type { DialogPayload, EventType, InputPayload, RawEvent, SessionEvent } from './types';
 
 /** Speech dictated into a page comment; the annotation carries its text, so it is not narration. */
 export function isDictatedSpeech(e: SessionEvent): boolean {
@@ -15,6 +15,15 @@ export function checkedState(p: InputPayload): 'checked' | 'unchecked' | undefin
   return p.checked ? 'checked' : 'unchecked';
 }
 
+/** How a native dialog was answered, as it reads in a report. */
+export function dialogOutcome(p: DialogPayload): string {
+  if (p.accepted === undefined) return 'still open';
+  if (p.kind === 'alert') return 'closed';
+  if (p.kind === 'beforeunload') return p.accepted ? 'left the page' : 'stayed on the page';
+  if (!p.accepted) return 'Cancel';
+  return p.input === undefined ? 'OK' : `OK with "${p.input}"`;
+}
+
 /**
  * Static importance baseline per event type. Higher = more likely to survive
  * trimming. Payload-aware adjustments happen in `scoreEvent`.
@@ -29,6 +38,7 @@ export const IMPORTANCE_BASE: Record<EventType, number> = {
   'annotation-start': 40,
   'voice-segment': 90,
   error: 85,
+  dialog: 55,
   'file-captured': 80,
   'file-attached': 80,
   'session-note': 70,

@@ -41,6 +41,8 @@ export function briefEventLabel(e: SessionEvent): string | undefined {
       }
       return undefined;
     }
+    case 'dialog':
+      return `at the ${e.payload.kind} ${quote(e.payload.message)}`;
     case 'annotation':
       return 'while annotating';
     case 'file-captured':
@@ -54,6 +56,7 @@ export function briefEventLabel(e: SessionEvent): string | undefined {
 // Priority when several events sit inside a segment's window (higher first).
 const PRIORITY: Partial<Record<SessionEvent['type'], number>> = {
   error: 6,
+  dialog: 5,
   annotation: 5,
   click: 4,
   'net-request': 3,
