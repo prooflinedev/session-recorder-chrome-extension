@@ -16,13 +16,19 @@ function setStatus(text: string, isError = false): void {
   el.classList.toggle('error', isError);
 }
 
+const retry = document.querySelector<HTMLButtonElement>('#retry')!;
+
 async function requestPermission(): Promise<void> {
-  let stream: MediaStream | null = null;
+  retry.disabled = true;
+  setStatus('Requesting microphone permission…');
+  let stream: MediaStream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    setStatus(`Microphone access was blocked: ${message}`, true);
+    setStatus(`Microphone access was blocked: ${message}. Allow microphone access in Chrome and try again.`, true);
+    retry.hidden = false;
+    retry.disabled = false;
     return;
   }
 
@@ -34,6 +40,7 @@ async function requestPermission(): Promise<void> {
   }
   for (const track of stream.getTracks()) track.stop();
 
+  retry.hidden = true;
   setStatus('Microphone enabled — you can close this tab.');
   // Best-effort auto-close; browsers may refuse window.close() on some tabs.
   try {
@@ -43,4 +50,5 @@ async function requestPermission(): Promise<void> {
   }
 }
 
+retry.addEventListener('click', () => void requestPermission());
 void requestPermission();

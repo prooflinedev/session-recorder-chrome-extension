@@ -173,7 +173,7 @@ test('older connected profiles use Proofline without manual setup or service ove
   await panel.screenshot({ path: 'test-results/proofline-connected-panel-dark.png', fullPage: true });
   await background.evaluate(id => chrome.tabs.update(id, { active: true }), await tabIdForUrl(background, 'http://localhost:5319'));
   await panel.getByRole('button', { name: 'Start recording', exact: true }).click();
-  await expect(panel.getByRole('dialog', { name: 'Voice setup' })).toHaveCount(0);
+  await expect(panel.getByRole('dialog', { name: 'Set up voice transcription' })).toHaveCount(0);
   await expect(panel.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
   await dispatch(background, { kind: 'session/stop' });
 });
@@ -246,7 +246,7 @@ test('connecting Proofline populates and files a saved draft without personal re
   await options.getByRole('button', { name: 'Connect to Proofline', exact: true }).click();
   await expect(options.getByRole('button', { name: 'Change account', exact: true })).toBeVisible({ timeout: 20000 });
   await expect(share.getByLabel('Issue repository')).toHaveValue('alice/product');
-  await share.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
+  await share.getByRole('button', { name: 'File issue', exact: true }).click();
   await expect(share.getByRole('link', { name: 'View issue #42' })).toBeVisible();
   expect(paths.filter(path => path.endsWith('/reports'))).toHaveLength(1);
   expect(paths.filter(path => path.endsWith('/issue'))).toHaveLength(1);
@@ -327,7 +327,7 @@ test('files through Proofline with managed AI and private attachment uploads', a
   const page = await context.newPage();
   await page.goto(extUrl(extensionId, `share.html?session=${started.session.id}`));
   await expect(page.getByLabel('Issue repository')).toHaveValue('alice/product');
-  await page.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
+  await page.getByRole('button', { name: 'File issue', exact: true }).click();
   await expect(page.getByText('Upload incomplete', { exact: true })).toHaveCount(2);
   await expect(
     page.getByText('Proofline report storage is unavailable.', { exact: false }),
@@ -348,10 +348,10 @@ test('files through Proofline with managed AI and private attachment uploads', a
   const expired = connected();
   expired.connection.expiresAt = 0;
   await background.evaluate((settings) => chrome.storage.local.set({ prooflineSettings: settings }), expired);
-  await page.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
+  await page.getByRole('button', { name: 'File issue', exact: true }).click();
   await expect(page.getByText('Your Proofline connection has expired.', { exact: false })).toBeVisible();
   await background.evaluate((settings) => chrome.storage.local.set({ prooflineSettings: settings }), connected());
-  await page.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
+  await page.getByRole('button', { name: 'File issue', exact: true }).click();
   await expect(page.getByRole('link', { name: 'View issue #42' })).toBeVisible({
     timeout: 30000,
   });
@@ -554,9 +554,9 @@ for (const failure of [
     });
     const page = await context.newPage();
     await page.goto(extUrl(extensionId, `share.html?session=${recording.session.id}`));
-    await page.getByRole('button', { name: 'File GitHub issue', exact: true }).click();
+    await page.getByRole('button', { name: 'File issue', exact: true }).click();
     await expect(page.getByRole('alert')).toContainText(failure.message);
-    await expect(page.getByRole('button', { name: 'File GitHub issue', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'File issue', exact: true })).toBeEnabled();
     await expect(page.getByRole('heading', { name: 'Filing your issue' })).toHaveCount(0);
     expect(requests).toHaveLength(failure.status === 0 ? 0 : 1);
     const stored = await background.evaluate(() =>

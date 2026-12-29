@@ -3,7 +3,7 @@
      it persists the flag and closes, letting the offscreen recorder run
      silently thereafter. -->
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -37,15 +37,25 @@
         opacity: 0.85;
       }
       #status.error {
-        color: #c0392b;
+        color: light-dark(#b52f36, #fa9298);
         opacity: 1;
+      }
+      #retry {
+        padding: 6px 12px;
+        border: 1px solid ButtonBorder;
+        border-radius: 5px;
+        background: ButtonFace;
+        color: ButtonText;
+        font: inherit;
+        cursor: pointer;
       }
     </style>
   </head>
   <body>
     <main>
       <h1>Microphone access</h1>
-      <p id="status">Requesting microphone permission…</p>
+      <p id="status" role="status">Requesting microphone permission…</p>
+      <button id="retry" type="button" hidden>Try again</button>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>

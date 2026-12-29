@@ -15,6 +15,7 @@
   position: sticky;
   top: 0;
   height: 100vh;
+  overflow-y: auto;
 }
 .report-brand {
   display: flex;
@@ -439,8 +440,15 @@
     display: flex;
     color: var(--ink-2);
   }
-  .toolbar-context {
+  .toolbar-context,
+  .report-toolbar > svg {
     display: none;
+  }
+  .toolbar-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .report-toolbar {
     height: 56px;
@@ -497,7 +505,7 @@
 
 .file-issue-split { display: inline-flex; align-items: stretch; }
 .file-issue-split > .btn { border-radius: 5px 0 0 5px; }
-.issue-destination { position: relative; display: grid; place-items: center; width: 32px; flex: none; background: var(--accent); color: var(--accent-ink); border-left: 1px solid #ffffff47; border-radius: 0 5px 5px 0; }
+.issue-destination { position: relative; display: grid; place-items: center; width: 32px; flex: none; background: var(--accent); color: var(--accent-ink); border-left: 1px solid color-mix(in srgb, var(--accent-ink) 28%, transparent); border-radius: 0 5px 5px 0; }
 .issue-destination select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .issue-destination:has(select:disabled) { opacity: .5; }
 .issue-destination:has(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }

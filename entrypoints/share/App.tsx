@@ -71,8 +71,8 @@ export function App(): React.JSX.Element {
             <ArrowLeft size={16} />
           </a>
           <span className="toolbar-context">Sessions</span>
-          <ChevronRight size={13} />
-          <span>Issue draft</span>
+          <ChevronRight size={13} aria-hidden="true" />
+          <span className="toolbar-title">Issue draft</span>
           <div className="toolbar-end">
             <span className="draft-status">
               {state.issue
@@ -134,7 +134,6 @@ function FileIssueAction({ share }: { share: ShareModel }) {
       <button
         className="btn btn--primary"
         type="button"
-        aria-label={state.attempt ? 'Check GitHub issue' : 'File GitHub issue'}
         disabled={busy || state.preparing || !state.files.length || !!publishLimit}
         onClick={() => void actions.submitIssue()}
         autoFocus={!!state.error}

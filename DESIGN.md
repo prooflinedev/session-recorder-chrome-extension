@@ -195,7 +195,7 @@ The report implements a 180px rail and sticky 62px header. The content grid rese
 
 At 1050px and below, the report rail becomes 154px, metadata 196px, and document padding 32px 26px 60px. At 760px and below, the rail disappears, a back action appears, the sticky header becomes 56px, metadata moves below the document, and document padding becomes 28px 20px 30px. The issue action remains visible. Captured evidence uses contain sizing, capped at 440px high on desktop and 350px on narrow screens.
 
-Settings use a 960px page limit, 164px navigation and 28px gap; at 600px and below navigation wraps into padded rows with an underline for the current page. All tabs remain visible without horizontal scrolling. A compact brand breadcrumb and Help link form the app header; below 360px its title stacks beneath the brand rather than hiding it. The side panel uses 14px horizontal insets, a fixed control area, a scrolling live timeline and a pinned capture bar. The full recording timeline remains a secondary legacy surface linked from the report.
+Settings use a 960px page limit, 164px navigation and 28px gap; at 600px and below navigation uses equal-width columns with an underline for the current page. All tabs remain visible without horizontal scrolling. A compact brand breadcrumb and Help link form the app header; below 360px its title stacks beneath the brand rather than hiding it. The side panel uses 14px horizontal insets, a fixed control area, a scrolling live timeline and a pinned capture bar. The full recording timeline remains a secondary surface linked from the report. At 860px and below, its header groups the title and metadata above the action row. At 540px and below, the detail selector becomes a dropdown.
 
 **The Quiet Structure Rule.** Separate document sections with space and selective hairlines; do not wrap each paragraph or settings group in a card.
 
@@ -215,7 +215,7 @@ Primary buttons use coral fill, white text and weight 600. The report action has
 
 File issue is a split action with a 32px repository picker segment. While filing, replace the workspace with a full-height progress screen: a centered 460px bordered panel, an inline Octocat and heading, the current issue title, destination, four compact stages, live status and Cancel. Stage-specific SVG activity icons exchange a packet, write lines, lift an upload arrow and draw a check; reduced motion shows static icons. Preserve system appearance. Repository settings are flat rows separated by hairlines, with a token per destination.
 
-Record is centered above the session list: a 104px-wide, 28px-high split control with 5px corners, 12px semibold text, 8px horizontal main-button padding and a 22px options segment. Its popover contains capture detail and optional media controls. The former record-pill styling is not the current component contract.
+Record is centered above the session list: a 104px-wide, 28px-high split control with 5px corners, 12px semibold text, 8px horizontal main-button padding and a 22px options segment. Its popover contains capture detail and optional media controls and scrolls inside short panels. The former record-pill styling is not the current component contract.
 
 The idle list has no visible section heading or post-recording banner. Each row shows its generated session name, relative recording time and duration; file sizes are omitted. Exact date/time remains available on the time label. The annotation close button has no outline ring; keyboard focus changes its existing border instead.
 

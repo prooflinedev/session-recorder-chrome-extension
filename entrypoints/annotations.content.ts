@@ -20,7 +20,14 @@ import type { AnnotationShape, AnnotationTool } from '@/lib/session/types';
 const MAX_Z = 2147483647;
 const HOST_ID = ANNOTATION_HOST_ID;
 const DEFAULT_COLOR = '#ff5a4d';
-const COLORS = ['#ff5a4d', '#16181d', '#2f9e6f', '#2f6df0', '#f5c518', '#ffffff'];
+const COLORS = [
+  { value: DEFAULT_COLOR, name: 'Coral' },
+  { value: '#16181d', name: 'Charcoal' },
+  { value: '#2f9e6f', name: 'Green' },
+  { value: '#2f6df0', name: 'Blue' },
+  { value: '#f5c518', name: 'Yellow' },
+  { value: '#ffffff', name: 'White' },
+];
 
 type Tool =
   | 'select'
@@ -106,11 +113,12 @@ const STYLES = `
 .swatches { display: flex; gap: 4px; align-items: center; padding: 0 2px; }
 .sw { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
 .sw.on { border-color: #fff; }
-.stroke { -webkit-appearance: none; appearance: none; width: 70px; height: 4px; border-radius: 999px; background: #3a3f47; outline: none; }
+.stroke { -webkit-appearance: none; appearance: none; width: 70px; height: 4px; border-radius: 999px; background: #3a3f47; }
 .stroke::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #fff; cursor: pointer; }
+.bar :focus-visible { outline: 2px solid #85baff; outline-offset: 2px; }
 .bar .done { color: #7ee2b8; }
 .bar .cancel { color: #ff7a6e; }
-.hint { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); color: rgba(255,255,255,0.7); font-size: 12px; }
+.hint { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); text-align: center; color: rgba(255,255,255,0.7); font-size: 12px; }
 `;
 
 // ---------------------------------------------------------------------------
@@ -139,6 +147,8 @@ class AnnotationEditor {
 
   // native<->display scale, for exporting at full resolution
   private multiplier = 1;
+  private readonly previousFocus = document.activeElement;
+  private readonly previousOverflow = document.documentElement.style.overflow;
 
   constructor(imageUrl: string, onClose: () => void) {
     this.onClose = onClose;
@@ -152,6 +162,9 @@ class AnnotationEditor {
 
     const wrap = document.createElement('div');
     wrap.className = 'wrap';
+    wrap.setAttribute('role', 'dialog');
+    wrap.setAttribute('aria-modal', 'true');
+    wrap.setAttribute('aria-label', 'Screenshot markup');
     const stage = document.createElement('div');
     stage.className = 'stage';
     const canvasWrap = document.createElement('div');
@@ -177,6 +190,7 @@ class AnnotationEditor {
     });
 
     this.buildToolbar(wrap);
+    this.root.querySelector<HTMLButtonElement>('[data-tool]')?.focus();
     this.wireEvents();
     void this.loadImage(imageUrl);
   }
@@ -195,8 +209,15 @@ class AnnotationEditor {
     const natW = img.width ?? window.innerWidth;
     const natH = img.height ?? window.innerHeight;
     const margin = 120;
-    const maxW = Math.max(320, window.innerWidth - margin);
-    const maxH = Math.max(240, window.innerHeight - margin);
+    const compact = window.innerWidth <= 480 || window.innerHeight <= 480;
+    const toolbar = this.root.querySelector<HTMLElement>('.bar')!;
+    const toolbarSpace = toolbar.offsetHeight + 24;
+    const hintSpace = 48;
+    const maxW = compact ? Math.max(1, window.innerWidth - 16) : Math.max(320, window.innerWidth - margin);
+    const maxH = compact ? Math.max(1, window.innerHeight - toolbarSpace - hintSpace) : Math.max(240, window.innerHeight - margin);
+    if (compact) {
+      this.root.querySelector<HTMLElement>('.wrap')!.style.paddingBlock = `${toolbarSpace}px ${hintSpace}px`;
+    }
     const scale = Math.min(maxW / natW, maxH / natH, 1);
     const dispW = Math.round(natW * scale);
     const dispH = Math.round(natH * scale);
@@ -257,6 +278,7 @@ class AnnotationEditor {
     for (const t of TOOLBAR_TOOLS) {
       const b = this.iconBtn(t.icon, t.title, () => this.setTool(t.tool));
       b.dataset.tool = t.tool;
+      b.setAttribute('aria-pressed', String(t.tool === this.tool));
       if (t.tool === this.tool) b.classList.add('on');
       bar.appendChild(b);
     }
@@ -265,11 +287,14 @@ class AnnotationEditor {
 
     const swatches = document.createElement('div');
     swatches.className = 'swatches';
-    for (const c of COLORS) {
+    for (const { value: c, name } of COLORS) {
       const sw = document.createElement('button');
       sw.className = 'sw' + (c === this.color ? ' on' : '');
       sw.style.background = c;
-      sw.title = c;
+      sw.type = 'button';
+      sw.title = name;
+      sw.setAttribute('aria-label', name);
+      sw.setAttribute('aria-pressed', String(c === this.color));
       sw.dataset.color = c;
       sw.addEventListener('click', () => this.setColor(c));
       swatches.appendChild(sw);
@@ -279,6 +304,7 @@ class AnnotationEditor {
     const stroke = document.createElement('input');
     stroke.type = 'range';
     stroke.className = 'stroke';
+    stroke.setAttribute('aria-label', 'Stroke width');
     stroke.min = '1';
     stroke.max = '18';
     stroke.value = String(this.stroke);
@@ -316,6 +342,7 @@ class AnnotationEditor {
     const b = document.createElement('button');
     b.type = 'button';
     b.title = title;
+    b.setAttribute('aria-label', title);
     b.innerHTML = svg(icon);
     b.addEventListener('click', (e) => {
       e.preventDefault();
@@ -342,20 +369,24 @@ class AnnotationEditor {
     this.canvas.selection = tool === 'select';
     for (const obj of this.canvas.getObjects()) obj.selectable = tool === 'select';
     this.root
-      .querySelectorAll('.bar button[data-tool]')
-      .forEach((el) =>
-        el.classList.toggle('on', (el as HTMLElement).dataset.tool === tool),
-      );
+      .querySelectorAll<HTMLButtonElement>('.bar button[data-tool]')
+      .forEach((button) => {
+        const selected = button.dataset.tool === tool;
+        button.classList.toggle('on', selected);
+        button.setAttribute('aria-pressed', String(selected));
+      });
     this.canvas.requestRenderAll();
   }
 
   private setColor(c: string): void {
     this.color = c;
     this.root
-      .querySelectorAll('.sw')
-      .forEach((el) =>
-        el.classList.toggle('on', (el as HTMLElement).dataset.color === c),
-      );
+      .querySelectorAll<HTMLButtonElement>('.sw')
+      .forEach((button) => {
+        const selected = button.dataset.color === c;
+        button.classList.toggle('on', selected);
+        button.setAttribute('aria-pressed', String(selected));
+      });
     const active = this.canvas.getActiveObject();
     if (active) {
       if (active.type === 'i-text') active.set('fill', c);
@@ -401,10 +432,23 @@ class AnnotationEditor {
     const editing =
       active && active.type === 'i-text' && (active as fabric.IText).isEditing;
     if (editing) return;
+    if (e.key === 'Tab') {
+      const controls = this.root.querySelectorAll<HTMLElement>('.bar button, .bar input');
+      const first = controls.item(0);
+      const last = controls.item(controls.length - 1);
+      const focused = this.root.activeElement;
+      if (!focused || focused === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       this.cancel();
     } else if (e.key === 'Enter') {
+      const target = e.composedPath()[0];
+      if (target instanceof HTMLButtonElement || target instanceof HTMLInputElement) return;
       e.preventDefault();
       void this.done();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
@@ -683,13 +727,14 @@ class AnnotationEditor {
     if (this.disposed) return;
     this.disposed = true;
     document.removeEventListener('keydown', this.onKey, true);
-    document.documentElement.style.overflow = '';
+    document.documentElement.style.overflow = this.previousOverflow;
     try {
       this.canvas.dispose();
     } catch {
       /* ignore */
     }
     this.host.remove();
+    if (this.previousFocus instanceof HTMLElement) this.previousFocus.focus();
     this.onClose();
   }
 }

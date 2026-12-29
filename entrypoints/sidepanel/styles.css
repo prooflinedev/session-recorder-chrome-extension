@@ -223,6 +223,7 @@ button {
 .view--recording {
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
   gap: 0;
 }
 
@@ -349,11 +350,11 @@ button {
   background: none;
   color: inherit;
   border-radius: 0 5px 5px 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.28);
+  border-left: 1px solid color-mix(in srgb, var(--accent-ink) 28%, transparent);
 }
 
 .record-split__caret:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: color-mix(in srgb, var(--accent-ink) 12%, transparent);
 }
 
 .detail-pop {
@@ -362,6 +363,10 @@ button {
   left: 50%;
   transform: translateX(-50%);
   max-width: calc(100vw - 28px);
+  /* Leave room for the header, Record control and its offset. */
+  max-height: calc(100dvh - 128px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: 20;
   width: 250px;
   padding: 14px;
@@ -396,7 +401,6 @@ button {
   border-radius: 999px;
   background: var(--surface-2);
   border: 1px solid var(--line);
-  outline: none;
 }
 
 .detail-pop__range::-webkit-slider-thumb {
@@ -523,7 +527,7 @@ button {
 
 .sw--on .sw__knob {
   transform: translateX(13px);
-  background: #fff;
+  background: var(--accent-ink);
 }
 
 /* ---- Policy quick select (legacy; retained for options page reuse) ---- */
@@ -666,6 +670,11 @@ button {
   transition:
     color 0.15s ease,
     background 0.15s ease;
+}
+
+.session-row__main:focus-visible,
+.session-row__delete:focus-visible {
+  outline-offset: -2px;
 }
 
 .session-row__delete:hover {
@@ -1593,6 +1602,10 @@ button {
   gap: 24px;
 }
 
+.settings-page a:not(.btn) {
+  color: var(--accent-text);
+}
+
 .settings__section {
   display: flex;
   flex-direction: column;
@@ -1654,9 +1667,9 @@ button {
 .settings input[type='text'],
 .settings input:not([type]),
 .settings input[type='url'],
-.settings input[type='password'],
+:is(.settings, .modal__card) input[type='password'],
 .settings input[type='number'],
-.settings select,
+:is(.settings, .modal__card) select,
 .settings textarea {
   width: 100%;
   padding: 7px 9px;
@@ -1674,7 +1687,7 @@ button {
   font-size: 11.5px;
 }
 
-.settings select {
+:is(.settings, .modal__card) select {
   appearance: none;
   padding-right: 36px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23777b84' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -1684,14 +1697,14 @@ button {
 }
 
 @media (forced-colors: active) {
-  .settings select {
+  :is(.settings, .modal__card) select {
     appearance: auto;
     background-image: none;
   }
 }
 
-.settings input:focus,
-.settings select:focus,
+:is(.settings, .modal__card) input:focus,
+:is(.settings, .modal__card) select:focus,
 .settings textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
@@ -1917,11 +1930,26 @@ button {
 .modal {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: hidden;
+  padding: 18px;
+}
+
+.modal[open] {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 18px;
+}
+
+.modal::backdrop {
+  background: transparent;
 }
 
 .modal__scrim {
@@ -1935,6 +1963,8 @@ button {
   position: relative;
   width: 100%;
   max-width: 330px;
+  max-height: 100%;
+  overflow: auto;
   padding: 16px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1980,6 +2010,20 @@ button {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 4px;
+}
+
+@media (max-width: 340px) {
+  .modal {
+    padding-inline: 12px;
+  }
+
+  .modal__actions {
+    gap: 6px;
+  }
+
+  .modal__actions .btn--sm {
+    padding-inline: 6px;
+  }
 }
 
 /* Settings use the same pages in the options window and narrow side panel. */
@@ -2030,21 +2074,22 @@ button {
     gap: 20px;
   }
   .settings-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
     gap: 4px;
     border-bottom: 1px solid var(--line);
     padding-bottom: 8px;
   }
   .settings-nav a {
-    flex: none;
     gap: 7px;
     padding: 10px 12px;
     border-radius: 0;
     border-bottom: 2px solid transparent;
     color: var(--muted);
     font-size: 12px;
-    white-space: nowrap;
+  }
+  .settings-nav a > svg {
+    flex: none;
   }
   .settings-nav a[aria-current='page'] {
     background: transparent;

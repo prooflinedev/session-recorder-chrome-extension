@@ -106,6 +106,7 @@ async function load(): Promise<void> {
   ]);
 
   titleEl.textContent = session.name;
+  titleEl.title = session.name;
   document.title = `${session.name} — Session report`;
   const duration = Math.max(
     0,
@@ -130,28 +131,50 @@ async function load(): Promise<void> {
   const assetsMeta: AssetMeta[] = assets.map(({ blob: _b, ...m }) => m);
   loaded = { session, events, assetsMeta, mediaUrls };
   markdownBtn.disabled = false;
-  renderLevels();
+  setupLevels();
   render();
 }
 
-/** Level selector in the sticky header. */
-function renderLevels(): void {
-  const seg = el('div', 'r-levels');
-  for (const lv of LEVELS) {
-    const b = el(
-      'button',
-      'r-level' + (lv.id === level ? ' r-level--on' : ''),
-      lv.label,
-    );
-    b.title = lv.label;
-    b.addEventListener('click', () => {
-      setLevel(lv.id);
-      // Mirror the choice into the side panel's export chooser.
-      if (sessionId) broadcast({ kind: 'report/level', sessionId, level: lv.id });
-    });
-    seg.appendChild(b);
+function setupLevels(): void {
+  const segments = el('div', 'r-levels');
+  segments.setAttribute('role', 'group');
+  segments.setAttribute('aria-label', 'Report detail');
+  const select = el('select', 'r-level-select');
+  select.setAttribute('aria-label', 'Report detail');
+
+  function chooseLevel(next: VerbosityLevel): void {
+    setLevel(next);
+    if (sessionId) broadcast({ kind: 'report/level', sessionId, level: next });
   }
-  levelsEl.replaceChildren(seg);
+
+  for (const item of LEVELS) {
+    const button = el('button', 'r-level', item.label);
+    button.type = 'button';
+    button.title = item.label;
+    button.dataset.level = item.id;
+    button.addEventListener('click', () => chooseLevel(item.id));
+    segments.append(button);
+
+    const option = el('option', undefined, item.label);
+    option.value = item.id;
+    select.append(option);
+  }
+  select.addEventListener('change', () => {
+    const selected = LEVELS.find((item) => item.id === select.value);
+    if (selected) chooseLevel(selected.id);
+  });
+  levelsEl.replaceChildren(segments, select);
+  renderLevels();
+}
+
+function renderLevels(): void {
+  for (const button of levelsEl.querySelectorAll('button')) {
+    const selected = button.dataset.level === level;
+    button.classList.toggle('r-level--on', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  }
+  const select = levelsEl.querySelector('select');
+  if (select) select.value = level;
 }
 
 function render(): void {
@@ -457,19 +480,25 @@ function formatDuration(ms: number): string {
   return rem ? `${m}m ${rem}s` : `${m}m`;
 }
 
+function reportImage(url: string, label: string): HTMLAnchorElement {
+  const link = el('a');
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noreferrer';
+  const image = el('img');
+  image.src = url;
+  image.alt = label;
+  image.loading = 'lazy';
+  link.append(image);
+  return link;
+}
+
 function shotBlock(t: number, url: string | undefined, ctx?: string): HTMLElement {
   const b = el('div', 'r-shot');
   const head = el('div', 'r-shot__head');
   head.append(el('span', 'r-time', formatClock(t)), tag('shot'), el('span', 'r-txt', ctx || 'Screenshot'));
   b.appendChild(head);
-  if (url) {
-    const img = el('img');
-    img.src = url;
-    img.alt = 'screenshot';
-    img.loading = 'lazy';
-    img.addEventListener('click', () => window.open(url, '_blank'));
-    b.appendChild(img);
-  }
+  if (url) b.appendChild(reportImage(url, ctx ? `Screenshot: ${ctx}` : 'Recorded screenshot'));
   return b;
 }
 
@@ -483,13 +512,7 @@ function annotationBlock(t: number, url: string | undefined, shapes: AnnotationS
     b.appendChild(el('p', 'r-annotation-comment', shape.text));
     if (shape.targetDescriptor?.selector) b.appendChild(el('code', 'r-annotation-target', shape.targetDescriptor.selector));
   }
-  if (url) {
-    const img = el('img');
-    img.src = url;
-    img.alt = 'annotation';
-    img.addEventListener('click', () => window.open(url, '_blank'));
-    b.appendChild(img);
-  }
+  if (url) b.appendChild(reportImage(url, 'Annotated screenshot'));
   return b;
 }
 
