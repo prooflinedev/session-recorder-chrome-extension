@@ -18,6 +18,8 @@ const harness = vi.hoisted(() => ({
   broadcastListeners: [] as BroadcastListenerFn[],
   debuggerListeners: [] as DebuggerEventFn[],
   screenshotEvents: [] as SessionEvent[],
+  writerFlushDelayMs: 0,
+  videoStopDelayMs: 0,
   putAssetImpl: null as null | ((asset: { id: string; blob: Blob; mime: string }) => Promise<void>),
   transcribeImpl: null as null | (() => Promise<{ text: string; words: [] }>),
 }));
@@ -34,7 +36,11 @@ vi.mock('@/lib/storage', () => ({
     add(event: SessionEvent): void {
       harness.savedEvents.push(event);
     }
-    async flush(): Promise<void> {}
+    async flush(): Promise<void> {
+      if (harness.writerFlushDelayMs > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, harness.writerFlushDelayMs));
+      }
+    }
     dispose(): void {}
   },
   appendEvents: vi.fn(async (events: SessionEvent[]) => {
@@ -133,13 +139,20 @@ function installChromeStub(storageData: Record<string, unknown> = {}): void {
           for (const listener of harness.broadcastListeners) listener(msg);
           return undefined;
         }
+        if (record && record.__sr_offscreen__) {
+          if (record.kind === 'video/stop' && harness.videoStopDelayMs > 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, harness.videoStopDelayMs));
+          }
+          return { ok: true };
+        }
         const dispatch = (globalThis as Record<string, unknown>).__srTest as Dispatch | undefined;
         return dispatch ? dispatch(record) : undefined;
       }),
       getURL: (p: string) => `chrome-extension://test/${p}`,
-      getContexts: vi.fn(async () => []),
+      getContexts: vi.fn(async () => (harness.videoStopDelayMs > 0 ? [{}] : [])),
       ContextType: { OFFSCREEN_DOCUMENT: 'OFFSCREEN_DOCUMENT' },
     },
+    offscreen: { closeDocument: vi.fn(async () => {}) },
     commands: { onCommand: event() },
     alarms: { onAlarm: event(), create: noop, clear: noop },
     action: { onClicked: event() },
@@ -179,6 +192,8 @@ async function bootOrchestrator(
   harness.broadcastListeners = [];
   harness.debuggerListeners = [];
   harness.screenshotEvents = [];
+  harness.writerFlushDelayMs = 0;
+  harness.videoStopDelayMs = 0;
   harness.putAssetImpl = null;
   harness.transcribeImpl = null;
   installChromeStub(storageData);
@@ -701,5 +716,156 @@ describe('Orchestrator stop without waiting', () => {
     expect(saved[0]!.payload.requestId).toBe('normal-70kb');
     expect(saved[0]!.payload.requestBody?.truncated).toBe(true);
     expect(saved[0]!.payload.requestBody?.assetId).toBeTruthy();
+  });
+});
+
+describe('Orchestrator events after Stop', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('drops new page activity and late response of an unfinished pre-stop request while video/stop waits', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator();
+
+    unreadResponse(emitCdp, 'pre-unread-200', 200);
+    emitCdp('Network.requestWillBeSent', {
+      requestId: 'pre-no-resp',
+      request: { method: 'GET', url: 'https://shop.test/pre-no-resp', headers: {} },
+      type: 'Fetch',
+    });
+
+    harness.videoStopDelayMs = 1_000;
+    const stopping = dispatch({ kind: 'session/stop' });
+    await vi.advanceTimersByTimeAsync(500);
+
+    unreadResponse(emitCdp, 'post-unread-200', 200);
+    failedResponse(emitCdp, 'post-failed', 500);
+    emitCdp('Network.responseReceived', {
+      requestId: 'pre-no-resp',
+      hasExtraInfo: false,
+      response: { status: 200, headers: {} },
+      type: 'Fetch',
+    });
+    emitCdp('Runtime.consoleAPICalled', {
+      type: 'error',
+      args: [{ type: 'string', value: 'post-console' }],
+    });
+    emitCdp('Runtime.exceptionThrown', {
+      exceptionDetails: { text: 'post-exception' },
+    });
+    await dispatch(
+      {
+        kind: 'capture/event',
+        event: {
+          type: 'click',
+          payload: { descriptor: { tag: 'button' }, modifiers: [] },
+        },
+      },
+      1,
+    );
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    await stopping;
+
+    expect(netRequests().map((e) => e.payload.requestId)).toEqual(['pre-unread-200']);
+    expect(harness.savedEvents.filter((e) => e.type === 'console')).toHaveLength(0);
+    expect(harness.savedEvents.filter((e) => e.type === 'error')).toHaveLength(0);
+    expect(harness.savedEvents.filter((e) => e.type === 'click')).toHaveLength(0);
+  });
+
+  it('drops click and new failed request while final storage flush waits', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator();
+
+    unreadResponse(emitCdp, 'pre-unread-200', 200);
+
+    harness.writerFlushDelayMs = 200;
+    const stopping = dispatch({ kind: 'session/stop' });
+    await vi.advanceTimersByTimeAsync(100);
+
+    await dispatch(
+      {
+        kind: 'capture/event',
+        event: {
+          type: 'click',
+          payload: { descriptor: { tag: 'button' }, modifiers: [] },
+        },
+      },
+      1,
+    );
+    failedResponse(emitCdp, 'post-failed', 500);
+
+    await vi.advanceTimersByTimeAsync(200);
+    await stopping;
+
+    expect(netRequests().map((e) => e.payload.requestId)).toEqual(['pre-unread-200']);
+    expect(harness.savedEvents.filter((e) => e.type === 'click')).toHaveLength(0);
+  });
+
+  it('control: saves an open request that fails, an open socket, a console error and a note after Stop', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator();
+
+    emitCdp('Network.requestWillBeSent', {
+      requestId: 'open-req',
+      request: { method: 'GET', url: 'https://shop.test/open-req', headers: {} },
+      type: 'Fetch',
+    });
+    emitCdp('Network.webSocketCreated', {
+      requestId: 'open-ws',
+      url: 'wss://shop.test/ws',
+    });
+    emitCdp('Runtime.consoleAPICalled', {
+      type: 'error',
+      args: [{ type: 'string', value: 'pre-console' }],
+    });
+
+    harness.videoStopDelayMs = 2_000;
+    const stopping = dispatch({ kind: 'session/stop' });
+    await vi.advanceTimersByTimeAsync(500);
+
+    emitCdp('Network.loadingFailed', {
+      requestId: 'open-req',
+      errorText: 'net::ERR_FAILED',
+    });
+    await dispatch({ kind: 'note/add', text: 'final note' });
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await stopping;
+
+    expect(netRequests().map((e) => e.payload.requestId).sort()).toEqual([
+      'open-req',
+      'open-ws',
+    ]);
+    expect(harness.savedEvents.filter((e) => e.type === 'console')).toHaveLength(1);
+    expect(harness.savedEvents.filter((e) => e.type === 'note')).toHaveLength(1);
+  });
+
+  it('control: saves a failed request and a click in a new recording started after Stop', async () => {
+    const { dispatch, emitCdp } = await bootOrchestrator();
+    await dispatch({ kind: 'session/stop' });
+
+    harness.savedEvents = [];
+    const restarted = await dispatch<{ ok: boolean }>({ kind: 'session/start', tabId: 1 });
+    expect(restarted.ok).toBe(true);
+
+    failedResponse(emitCdp, 'next-req', 500);
+    await dispatch(
+      {
+        kind: 'capture/event',
+        event: {
+          type: 'click',
+          payload: { descriptor: { tag: 'button' }, modifiers: [] },
+        },
+      },
+      1,
+    );
+
+    expect(netRequests().map((e) => e.payload.requestId)).toEqual(['next-req']);
+    expect(harness.savedEvents.filter((e) => e.type === 'click')).toHaveLength(1);
   });
 });

@@ -242,6 +242,14 @@ export class NetworkCapturer {
     }
   }
 
+  /** Whether a request or socket with this ID has begun and is not yet emitted. */
+  isOpen(requestId: unknown): boolean {
+    return (
+      typeof requestId === 'string' &&
+      (this.pending.has(requestId) || this.httpChains.has(requestId))
+    );
+  }
+
   /** Drop all in-flight state and pending timers (e.g. between sessions). */
   reset(): void {
     for (const timer of this.timers.values()) clearTimeout(timer);
