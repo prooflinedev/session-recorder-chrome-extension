@@ -405,6 +405,15 @@ function redactKeyValueText(
       search = match.index + prefixLength;
       continue;
     }
+    // Defer to a nested secret assignment (e.g. `Authentication: password= x`)
+    // so the outer match does not consume only `password=` and leave its value.
+    const nestedKey = quote
+      ? null
+      : /^([A-Za-z_$][\w$-]*)\s*[:=]/.exec(value)?.[1];
+    if (nestedKey && matcher(nestedKey)) {
+      search = match.index + prefixLength;
+      continue;
+    }
     out +=
       text.slice(cursor, match.index) +
       `${q}${key}${q}${sep}${quote}${REDACTED}${quote}`;

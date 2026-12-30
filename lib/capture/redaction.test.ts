@@ -226,6 +226,12 @@ describe('redactSecretsInText', () => {
     expect(
       redactSecretsInText('password: hunter2:foo user=ali', EMPTY_RULES),
     ).toBe(`password: ${REDACTED} user=ali`);
+    expect(
+      redactSecretsInText('Authentication: password= demo123', EMPTY_RULES),
+    ).toBe(`Authentication: password= ${REDACTED}`);
+    expect(
+      redactSecretsInText('Authentication: password=demo123', EMPTY_RULES),
+    ).toBe(`Authentication: password=${REDACTED}`);
   });
 
   it('leaves ordinary diagnostics readable', () => {
