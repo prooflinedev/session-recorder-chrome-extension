@@ -324,7 +324,12 @@ export function redactUrl(url: string, rules: RedactionRules): string {
   return changed ? `${head}?${parts.join('&')}${hash}` : url;
 }
 
-const URL_IN_TEXT = /\b(?:https?|wss?):\/\/[^\s"'<>`]+|(?<![\w:/])\/\/[^\s"'<>`]+/gi;
+/**
+ * URLs in text. Single quotes are excluded except in authority userinfo, where
+ * a password may contain one before `@`; quotes around the URL stay outside.
+ */
+const URL_IN_TEXT =
+  /\b(?:https?|wss?):\/\/(?:[^\s"<>`\/?#]*@)?[^\s"'<>`]+|(?<![\w:/])\/\/(?:[^\s"<>`\/?#]*@)?[^\s"'<>`]+/gi;
 
 /** Apply the same URL rules to web/socket URLs embedded in browser diagnostics. */
 export function redactUrlsInText(text: string, rules: RedactionRules): string {

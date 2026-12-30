@@ -103,6 +103,15 @@ describe('redactUrlsInText', () => {
     )).toBe(`Request failed at https://api.test/app.js?token=${REDACTED}`);
   });
 
+  it('redacts URL passwords containing apostrophes without consuming quotes', () => {
+    expect(
+      redactUrlsInText("fetch('https://user:pa'ss@example.test/file?token=secret')", EMPTY_RULES),
+    ).toBe(`fetch('https://user:${REDACTED}@example.test/file?token=${REDACTED}')`);
+    expect(
+      redactUrlsInText("failed at //user:pa'ss@example.test/file", EMPTY_RULES),
+    ).toBe(`failed at //user:${REDACTED}@example.test/file`);
+  });
+
   it('redacts cloud signing parameters and URL passwords in diagnostic text', () => {
     const input = [
       'Request failed at https://acct.blob.core.windows.net/c/file.pdf' +

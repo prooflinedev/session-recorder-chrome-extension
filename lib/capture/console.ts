@@ -127,7 +127,9 @@ export class ConsoleCapturer {
     const exception = details['exception'] as RemoteObjectLike | undefined;
 
     const description =
-      typeof exception?.description === 'string' ? exception.description : undefined;
+      typeof exception?.description === 'string'
+        ? this.redactText(exception.description)
+        : undefined;
     const text = typeof details['text'] === 'string' ? (details['text'] as string) : undefined;
 
     let message: string;
@@ -135,16 +137,16 @@ export class ConsoleCapturer {
       // Error descriptions embed the stack; the message is the first line.
       message = description.split('\n', 1)[0] ?? description;
     } else if (exception !== undefined) {
-      message = stringifyRemoteObject(exception);
+      message = this.redactText(stringifyRemoteObject(exception));
     } else {
-      message = text ?? 'Uncaught exception';
+      message = this.redactText(text ?? 'Uncaught exception');
     }
-    message = capText(this.redactText(message));
+    message = capText(message);
 
     const stack =
       formatStack(details['stackTrace'] as StackTraceLike | undefined, (url) => this.redactUrl(url)) ??
       (description && description.includes('\n')
-        ? this.redactText(description.slice(description.indexOf('\n') + 1))
+        ? description.slice(description.indexOf('\n') + 1)
         : undefined);
 
     const payload: ErrorPayload = { origin: 'exception', message };
