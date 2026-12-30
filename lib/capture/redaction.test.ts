@@ -112,6 +112,11 @@ describe('redactUrlsInText', () => {
     ).toBe(`failed at //user:${REDACTED}@example.test/file`);
   });
 
+  it('does not join adjacent quoted values into a URL userinfo', () => {
+    const input = "connect('https://example.test:8443','ops@example.test')";
+    expect(redactUrlsInText(input, EMPTY_RULES)).toBe(input);
+  });
+
   it('redacts cloud signing parameters and URL passwords in diagnostic text', () => {
     const input = [
       'Request failed at https://acct.blob.core.windows.net/c/file.pdf' +
@@ -212,6 +217,15 @@ describe('redactSecretsInText', () => {
     expect(redactSecretsInText(`error: ${pem}`, EMPTY_RULES)).toBe(
       `error: ${REDACTED}`,
     );
+  });
+
+  it('redacts OTP and colon-bearing values after other key/value text', () => {
+    expect(redactSecretsInText('Login failed: otp: 123456', EMPTY_RULES)).toBe(
+      `Login failed: otp: ${REDACTED}`,
+    );
+    expect(
+      redactSecretsInText('password: hunter2:foo user=ali', EMPTY_RULES),
+    ).toBe(`password: ${REDACTED} user=ali`);
   });
 
   it('leaves ordinary diagnostics readable', () => {

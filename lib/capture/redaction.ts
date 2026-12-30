@@ -326,10 +326,11 @@ export function redactUrl(url: string, rules: RedactionRules): string {
 
 /**
  * URLs in text. Single quotes are excluded except in authority userinfo, where
- * a password may contain one before `@`; quotes around the URL stay outside.
+ * a password may contain one before `@`; quotes around the URL stay outside,
+ * and an apostrophe before a delimiter such as `,` cannot cross that boundary.
  */
 const URL_IN_TEXT =
-  /\b(?:https?|wss?):\/\/(?:[^\s"<>`\/?#]*@)?[^\s"'<>`]+|(?<![\w:/])\/\/(?:[^\s"<>`\/?#]*@)?[^\s"'<>`]+/gi;
+  /\b(?:https?|wss?):\/\/(?:(?:[^\s"'<>`\/?#]|'(?![,\s"'<>`;:.!?()[\]{}]))*@)?[^\s"'<>`]+|(?<![\w:/])\/\/(?:(?:[^\s"'<>`\/?#]|'(?![,\s"'<>`;:.!?()[\]{}]))*@)?[^\s"'<>`]+/gi;
 
 /** Apply the same URL rules to web/socket URLs embedded in browser diagnostics. */
 export function redactUrlsInText(text: string, rules: RedactionRules): string {
@@ -358,18 +359,60 @@ const PEM_BLOCK = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g;
 /**
  * `key=value`, `key: value` or `"key": "value"`. The key must not follow a word
  * character, `.`, `/` or `-`, so file names in stack frames (`auth.js:12:5`) are
- * never read as keys. A word followed by `=` is a key, not a value, and an
- * unquoted value stops at `=` (keeping base64 padding), so `failed: password=x`
- * still finds the `password` pair.
+ * never read as keys. An unquoted value runs to whitespace or a delimiter, so
+ * `=` inside values (including base64 padding) is kept.
  */
 const KEY_VALUE =
-  /(?<![\w$./-])(["']?)([A-Za-z_$][\w$-]*)\1(\s*[:=]\s*)(?![A-Za-z_$][\w$-]*\s*=)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s=,;&"'`{}[\]()<>]+(?:=+(?=[\s,;&"'`{}[\]()<>]|$))?)/g;
+  /(?<![\w$./-])(["']?)([A-Za-z_$][\w$-]*)\1(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&"'`{}[\]()<>]+)/g;
 
 /**
  * Values left alone: bare literals (`token: null`) and an auth scheme word, whose
  * credential the scheme rule masks (`Authorization: Bearer «redacted»`).
  */
 const NON_SECRET_VALUE = /^(?:true|false|null|undefined|Bearer|Basic)$/;
+
+/**
+ * Replace secret assignments while resuming inside non-secret ones, so an outer
+ * key such as `failed:` cannot swallow a nested `otp:` or `password=` pair.
+ */
+function redactKeyValueText(
+  text: string,
+  matcher: (key: string) => boolean,
+): string {
+  let out = '';
+  let cursor = 0;
+  let search = 0;
+  while (true) {
+    KEY_VALUE.lastIndex = search;
+    const match = KEY_VALUE.exec(text);
+    if (!match) break;
+    const whole = match[0];
+    const q = match[1]!;
+    const key = match[2]!;
+    const sep = match[3]!;
+    const value = match[4]!;
+    const prefixLength = whole.length - value.length;
+    const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
+    const inner = quote ? value.slice(1, -1) : value;
+    if (!matcher(key)) {
+      // URLs were already handled by redactUrlsInText; resuming inside one
+      // would treat already-redacted query values as fresh key/value pairs.
+      const isUrl = /^(?:https?|wss?)$/i.test(key) && value.startsWith('//');
+      search = isUrl ? match.index + whole.length : match.index + prefixLength;
+      continue;
+    }
+    if (inner === REDACTED || NON_SECRET_VALUE.test(inner)) {
+      search = match.index + prefixLength;
+      continue;
+    }
+    out +=
+      text.slice(cursor, match.index) +
+      `${q}${key}${q}${sep}${quote}${REDACTED}${quote}`;
+    cursor = match.index + whole.length;
+    search = cursor;
+  }
+  return out + text.slice(cursor);
+}
 
 /**
  * Redact credentials in free-form diagnostic text such as console messages and
@@ -397,16 +440,7 @@ export function redactSecretsInText(text: string, rules: RedactionRules): string
 
   out = out.replace(PEM_BLOCK, REDACTED);
 
-  out = out.replace(
-    KEY_VALUE,
-    (match, q: string, key: string, sep: string, value: string) => {
-      if (!matcher(key)) return match;
-      const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
-      const inner = quote ? value.slice(1, -1) : value;
-      if (inner === REDACTED || NON_SECRET_VALUE.test(inner)) return match;
-      return `${q}${key}${q}${sep}${quote}${REDACTED}${quote}`;
-    },
-  );
+  out = redactKeyValueText(out, matcher);
 
   return out.replace(JWT, REDACTED);
 }
