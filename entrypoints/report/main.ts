@@ -112,7 +112,7 @@ async function load(): Promise<void> {
     0,
     (session.endedAt ?? session.startedAt) - session.startedAt,
   );
-  const total = Object.values(session.counts).reduce((a, n) => a + (n ?? 0), 0);
+  const total = events.length;
   metaEl.textContent = `${formatClock(duration)} · ${total} events`;
 
   // Object URLs for every renderable media asset (images inline as <img>,
