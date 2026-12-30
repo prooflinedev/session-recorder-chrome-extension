@@ -347,6 +347,9 @@ const AUTH_SCHEME_TOKEN = /\b(Bearer|Basic)(\s+)[A-Za-z0-9\-._~+/]{16,}=*/g;
 /** A JSON Web Token: base64url header (always `eyJ`), payload, optional signature. */
 const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
 
+/** A full PEM block, masked before `KEY_VALUE` so multi-line bodies don't leak. */
+const PEM_BLOCK = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g;
+
 /**
  * `key=value`, `key: value` or `"key": "value"`. The key must not follow a word
  * character, `.`, `/` or `-`, so file names in stack frames (`auth.js:12:5`) are
@@ -386,6 +389,8 @@ export function redactSecretsInText(text: string, rules: RedactionRules): string
     AUTH_SCHEME_TOKEN,
     (_m, scheme: string, space: string) => `${scheme}${space}${REDACTED}`,
   );
+
+  out = out.replace(PEM_BLOCK, REDACTED);
 
   out = out.replace(
     KEY_VALUE,

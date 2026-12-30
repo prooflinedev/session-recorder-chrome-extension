@@ -191,6 +191,20 @@ describe('redactSecretsInText', () => {
     );
   });
 
+  it('redacts full unquoted PEM blocks in text', () => {
+    const pem = [
+      '-----BEGIN PRIVATE KEY-----',
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAoIBAQC7',
+      '-----END PRIVATE KEY-----',
+    ].join('\n');
+    expect(
+      redactSecretsInText(`loaded private_key=${pem} for user`, EMPTY_RULES),
+    ).toBe(`loaded private_key=${REDACTED} for user`);
+    expect(redactSecretsInText(`error: ${pem}`, EMPTY_RULES)).toBe(
+      `error: ${REDACTED}`,
+    );
+  });
+
   it('leaves ordinary diagnostics readable', () => {
     for (const input of [
       'token expired, please sign in again',
