@@ -129,6 +129,24 @@ describe('ConsoleCapturer', () => {
       : stack);
   });
 
+  it('redacts a PEM block spanning exception description lines', () => {
+    const pem = [
+      '-----BEGIN PRIVATE KEY-----',
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAoIBAQC7',
+      '-----END PRIVATE KEY-----',
+    ].join('\n');
+    cap.handle(1, 'Runtime.exceptionThrown', {
+      exceptionDetails: {
+        exception: { type: 'object', subtype: 'error', description: pem },
+      },
+    });
+    expect(emitted).toHaveLength(1);
+    const payload = emitted[0]!.payload as import('@/lib/session/types').ErrorPayload;
+    expect(payload.message).toBe('«redacted»');
+    expect(payload.stack).toBeUndefined();
+    expect(JSON.stringify(emitted)).not.toContain('MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAoIBAQC7');
+  });
+
   it('Log.entryAdded error -> error origin log', () => {
     cap.handle(3, 'Log.entryAdded', {
       entry: { level: 'error', text: 'CSP violation', url: 'https://x', lineNumber: 1 },

@@ -31,7 +31,25 @@ export const DEFAULT_HEADER_BLOCKLIST: string[] = [
  * Keys (JSON/form) whose values are considered sensitive by default.
  */
 export const DEFAULT_KEY_PATTERN: RegExp =
-  /token|secret|password|passwd|api[-_]?key|session|auth|credential|bearer/i;
+  /token|secret|password|passwd|private[-_]?key|api[-_]?key|session|auth|credential|bearer/i;
+
+/**
+ * Whole key names that are sensitive without matching inside ordinary words.
+ */
+const DEFAULT_WHOLE_KEY_NAMES = new Set(['otp']);
+
+/**
+ * Query parameter names that carry signing credentials as whole names. Short
+ * names like `key` and `sig` are URL-only so body fields such as `key` stay
+ * readable.
+ */
+const DEFAULT_URL_WHOLE_PARAM_NAMES = new Set([
+  'sig',
+  'signature',
+  'key',
+  'x-amz-signature',
+  'x-goog-signature',
+]);
 
 /**
  * Compile a set of extra regex source strings into predicates. Invalid patterns
@@ -65,14 +83,23 @@ function safeDecode(s: string): string {
 export function buildKeyMatcher(rules: RedactionRules): (key: string) => boolean {
   const extra = compilePatterns(rules.bodyKeyPatterns);
   return (key: string): boolean =>
-    DEFAULT_KEY_PATTERN.test(key) || extra.some((re) => re.test(key));
+    DEFAULT_KEY_PATTERN.test(key) ||
+    DEFAULT_WHOLE_KEY_NAMES.has(key.toLowerCase()) ||
+    extra.some((re) => re.test(key));
 }
 
 /** Build a predicate for URL query-param names (default pattern + urlParamPatterns). */
 function buildUrlMatcher(rules: RedactionRules): (name: string) => boolean {
   const extra = compilePatterns(rules.urlParamPatterns);
-  return (name: string): boolean =>
-    DEFAULT_KEY_PATTERN.test(name) || extra.some((re) => re.test(name));
+  return (name: string): boolean => {
+    const lower = name.toLowerCase();
+    return (
+      DEFAULT_KEY_PATTERN.test(name) ||
+      DEFAULT_WHOLE_KEY_NAMES.has(lower) ||
+      DEFAULT_URL_WHOLE_PARAM_NAMES.has(lower) ||
+      extra.some((re) => re.test(name))
+    );
+  };
 }
 
 /**
@@ -233,25 +260,56 @@ export function redactBody(
 }
 
 /**
- * Redact matching query-param VALUES in a URL while preserving the rest of its
- * structure (scheme/host/path/hash/param order/encoding). Works on absolute and
- * relative URLs; a URL without a query string is returned unchanged.
+ * Replace a URL password in `scheme://user:password@host` (or a protocol-relative
+ * `//user:password@host`) with the redacted marker, keeping the username and the
+ * rest of the URL unchanged.
+ */
+function redactUrlPassword(url: string): string {
+  let start: number;
+  if (url.startsWith('//')) {
+    start = 2;
+  } else {
+    const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(url);
+    if (!scheme) return url;
+    start = scheme[0].length;
+  }
+
+  let end = url.length;
+  for (const delimiter of ['/', '?', '#']) {
+    const index = url.indexOf(delimiter, start);
+    if (index !== -1 && index < end) end = index;
+  }
+  const at = url.lastIndexOf('@', end - 1);
+  if (at < start) return url;
+  const colon = url.indexOf(':', start);
+  if (colon === -1 || colon >= at) return url;
+
+  const password = url.slice(colon + 1, at);
+  if (password.length === 0 || password === REDACTED) return url;
+  return `${url.slice(0, colon + 1)}${REDACTED}${url.slice(at)}`;
+}
+
+/**
+ * Redact matching query-param VALUES and URL passwords while preserving the rest
+ * of the URL's structure (scheme/host/path/hash/param order/encoding). Works on
+ * absolute and relative URLs; a URL with nothing to redact is returned unchanged.
  */
 export function redactUrl(url: string, rules: RedactionRules): string {
   const matcher = buildUrlMatcher(rules);
+  const safeUrl = redactUrlPassword(url);
 
-  const hashIdx = url.indexOf('#');
-  const hash = hashIdx === -1 ? '' : url.slice(hashIdx);
-  const base = hashIdx === -1 ? url : url.slice(0, hashIdx);
+  const hashIdx = safeUrl.indexOf('#');
+  const hash = hashIdx === -1 ? '' : safeUrl.slice(hashIdx);
+  const base = hashIdx === -1 ? safeUrl : safeUrl.slice(0, hashIdx);
 
   const qIdx = base.indexOf('?');
-  if (qIdx === -1) return url;
+  if (qIdx === -1) return safeUrl;
 
   const head = base.slice(0, qIdx);
   const query = base.slice(qIdx + 1);
-  if (query.length === 0) return url;
+  if (query.length === 0) return safeUrl;
 
-  let changed = false;
+  let changed = safeUrl !== url;
   const parts = query.split('&').map((part) => {
     const eq = part.indexOf('=');
     if (eq === -1) return part; // flag param, no value to redact
@@ -266,10 +324,18 @@ export function redactUrl(url: string, rules: RedactionRules): string {
   return changed ? `${head}?${parts.join('&')}${hash}` : url;
 }
 
+/**
+ * URLs in text. Single quotes are excluded except in authority userinfo, where
+ * a password may contain one before `@`; quotes around the URL stay outside,
+ * and an apostrophe before a delimiter such as `,` cannot cross that boundary.
+ */
+const URL_IN_TEXT =
+  /\b(?:https?|wss?):\/\/(?:(?:[^\s"'<>`\/?#]|'(?![,\s"'<>`;:.!?()[\]{}]))*@)?[^\s"'<>`]+|(?<![\w:/])\/\/(?:(?:[^\s"'<>`\/?#]|'(?![,\s"'<>`;:.!?()[\]{}]))*@)?[^\s"'<>`]+/gi;
+
 /** Apply the same URL rules to web/socket URLs embedded in browser diagnostics. */
 export function redactUrlsInText(text: string, rules: RedactionRules): string {
   const redactText = (value: string) =>
-    value.replace(/\b(?:https?|wss?):\/\/[^\s"'<>`]+/gi, (url) => redactUrl(url, rules));
+    value.replace(URL_IN_TEXT, (url) => redactUrl(url, rules));
 
   return text.split('\n').map((line) => {
     // V8's text stack frames append coordinates outside the URL. Only split
@@ -287,21 +353,75 @@ const AUTH_SCHEME_TOKEN = /\b(Bearer|Basic)(\s+)[A-Za-z0-9\-._~+/]{16,}=*/g;
 /** A JSON Web Token: base64url header (always `eyJ`), payload, optional signature. */
 const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
 
+/** A full PEM block, masked before `KEY_VALUE` so multi-line bodies don't leak. */
+const PEM_BLOCK = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g;
+
 /**
  * `key=value`, `key: value` or `"key": "value"`. The key must not follow a word
  * character, `.`, `/` or `-`, so file names in stack frames (`auth.js:12:5`) are
- * never read as keys. A word followed by `=` is a key, not a value, and an
- * unquoted value stops at `=` (keeping base64 padding), so `failed: password=x`
- * still finds the `password` pair.
+ * never read as keys. An unquoted value runs to whitespace or a delimiter, so
+ * `=` inside values (including base64 padding) is kept.
  */
 const KEY_VALUE =
-  /(?<![\w$./-])(["']?)([A-Za-z_$][\w$-]*)\1(\s*[:=]\s*)(?![A-Za-z_$][\w$-]*\s*=)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s=,;&"'`{}[\]()<>]+(?:=+(?=[\s,;&"'`{}[\]()<>]|$))?)/g;
+  /(?<![\w$./-])(["']?)([A-Za-z_$][\w$-]*)\1(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&"'`{}[\]()<>]+)/g;
 
 /**
  * Values left alone: bare literals (`token: null`) and an auth scheme word, whose
  * credential the scheme rule masks (`Authorization: Bearer «redacted»`).
  */
 const NON_SECRET_VALUE = /^(?:true|false|null|undefined|Bearer|Basic)$/;
+
+/**
+ * Replace secret assignments while resuming inside non-secret ones, so an outer
+ * key such as `failed:` cannot swallow a nested `otp:` or `password=` pair.
+ */
+function redactKeyValueText(
+  text: string,
+  matcher: (key: string) => boolean,
+): string {
+  let out = '';
+  let cursor = 0;
+  let search = 0;
+  while (true) {
+    KEY_VALUE.lastIndex = search;
+    const match = KEY_VALUE.exec(text);
+    if (!match) break;
+    const whole = match[0];
+    const q = match[1]!;
+    const key = match[2]!;
+    const sep = match[3]!;
+    const value = match[4]!;
+    const prefixLength = whole.length - value.length;
+    const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
+    const inner = quote ? value.slice(1, -1) : value;
+    if (!matcher(key)) {
+      // URLs were already handled by redactUrlsInText; resuming inside one
+      // would treat already-redacted query values as fresh key/value pairs.
+      const isUrl = /^(?:https?|wss?)$/i.test(key) && value.startsWith('//');
+      search = isUrl ? match.index + whole.length : match.index + prefixLength;
+      continue;
+    }
+    if (inner === REDACTED || NON_SECRET_VALUE.test(inner)) {
+      search = match.index + prefixLength;
+      continue;
+    }
+    // Defer to a nested secret assignment (e.g. `Authentication: password= x`)
+    // so the outer match does not consume only `password=` and leave its value.
+    const nestedKey = quote
+      ? null
+      : /^([A-Za-z_$][\w$-]*)\s*[:=]/.exec(value)?.[1];
+    if (nestedKey && matcher(nestedKey)) {
+      search = match.index + prefixLength;
+      continue;
+    }
+    out +=
+      text.slice(cursor, match.index) +
+      `${q}${key}${q}${sep}${quote}${REDACTED}${quote}`;
+    cursor = match.index + whole.length;
+    search = cursor;
+  }
+  return out + text.slice(cursor);
+}
 
 /**
  * Redact credentials in free-form diagnostic text such as console messages and
@@ -327,16 +447,9 @@ export function redactSecretsInText(text: string, rules: RedactionRules): string
     (_m, scheme: string, space: string) => `${scheme}${space}${REDACTED}`,
   );
 
-  out = out.replace(
-    KEY_VALUE,
-    (match, q: string, key: string, sep: string, value: string) => {
-      if (!matcher(key)) return match;
-      const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
-      const inner = quote ? value.slice(1, -1) : value;
-      if (inner === REDACTED || NON_SECRET_VALUE.test(inner)) return match;
-      return `${q}${key}${q}${sep}${quote}${REDACTED}${quote}`;
-    },
-  );
+  out = out.replace(PEM_BLOCK, REDACTED);
+
+  out = redactKeyValueText(out, matcher);
 
   return out.replace(JWT, REDACTED);
 }
