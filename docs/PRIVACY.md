@@ -32,6 +32,7 @@ recording:
 - Screenshots of the recorded tab
 - Microphone audio, when you start voice narration
 - Files you upload to the app or attach yourself
+- Build identifiers the app publishes, such as an `x-commit-sha` response header or an `app-version` meta tag
 
 All of this is written to local browser storage. You can export a local ZIP or
 explicitly publish the selected report to Proofline or your Cloudflare Pages project.
@@ -40,14 +41,15 @@ explicitly publish the selected report to Proofline or your Cloudflare Pages pro
 
 Redaction is on by default. For supported structured capture fields, the extension
 masks authorization headers, token-like JSON/form fields, sensitive URL
-parameters, and password inputs. You can add rules or disable redaction per
-session on the options page. The same URL parameter rules apply to web and
-WebSocket URLs in console messages, browser logs, arguments, sources and exception
-stacks before they are stored. Console and exception text is also scrubbed of
-`Bearer`/`Basic` credentials, JSON Web Tokens and values under token-like keys
-(`password=…`, `"apiKey": "…"`), using the same key rules as bodies. Screenshots,
-audio, attached files and other arbitrary text may still contain sensitive
-information. This does not scrub recordings or reports saved before the fix.
+parameters (including URLs in captured header values), and password inputs. You
+can add rules or disable redaction per session on the options page. The same URL
+parameter rules apply to web and WebSocket URLs in console messages, browser
+logs, arguments, sources and exception stacks before they are stored. Console
+and exception text is also scrubbed of `Bearer`/`Basic` credentials, JSON Web
+Tokens and values under token-like keys (`password=…`, `"apiKey": "…"`), using
+the same key rules as bodies. Screenshots, audio, attached files and other
+arbitrary text may still contain sensitive information. This does not scrub
+recordings or reports saved before the fix.
 
 ## Third-party transcription (optional, off by default)
 

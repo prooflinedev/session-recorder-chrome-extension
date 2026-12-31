@@ -279,7 +279,7 @@ export const CONTENT_SCRIPT_REQUESTS: ReadonlySet<RequestMessage['kind']> = new 
   'dictation/mic',
 ]);
 
-/** Event types the content scripts capture: interactions and page uploads. */
+/** Event types the content scripts capture: interactions, page uploads and build meta tags. */
 export const CONTENT_SCRIPT_EVENTS: ReadonlySet<EventType> = new Set<EventType>([
   'click',
   'input',
@@ -288,6 +288,7 @@ export const CONTENT_SCRIPT_EVENTS: ReadonlySet<EventType> = new Set<EventType>(
   'hover',
   'text-select',
   'file-captured',
+  'app-build',
 ]);
 
 /**

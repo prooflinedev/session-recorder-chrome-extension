@@ -18,7 +18,12 @@ export function repositoryPath(value: string): string {
   return path;
 }
 
-export function issueBody(draft: IssueDraft, reportUrl: string): string {
+/** Append the detected build to a body being sent; never stored in the draft. */
+export function withBuildLine(body: string, buildLine?: string): string {
+  return buildLine ? `${body.trim()}\n\n${buildLine}\n` : body;
+}
+
+export function issueBody(draft: IssueDraft, reportUrl: string, buildLine?: string): string {
   const url = new URL(reportUrl);
   if (
     url.protocol !== 'https:' ||
@@ -29,7 +34,8 @@ export function issueBody(draft: IssueDraft, reportUrl: string): string {
     url.hash
   )
     throw new Error('A published Cloudflare Pages or Proofline report URL is required.');
-  return `${draft.body.trim()}\n\n### Recorded session\n[Open the full report](${url.href}) — ${url.hostname === 'proofline.sh' ? 'Proofline' : 'Cloudflare Access'} sign-in required.\n`;
+  const build = buildLine ? `${buildLine}\n\n` : '';
+  return `${draft.body.trim()}\n\n### Recorded session\n${build}[Open the full report](${url.href}) — ${url.hostname === 'proofline.sh' ? 'Proofline' : 'Cloudflare Access'} sign-in required.\n`;
 }
 
 /** Keep encoded URLs small; the clipboard carries longer reviewed summaries. */
@@ -163,6 +169,7 @@ export async function createGitHubIssue(
   draft: IssueDraft,
   reportUrl: string,
   signal?: AbortSignal,
+  buildLine?: string,
 ): Promise<CreatedIssue> {
   const path = repositoryPath(attempt.repository);
   const response = await fetch(`https://api.github.com/repos/${path}/issues`, {
@@ -172,7 +179,7 @@ export async function createGitHubIssue(
     redirect: 'error',
     body: JSON.stringify({
       title: draft.title.trim().slice(0, 120),
-      body: `${issueBody(draft, reportUrl)}\n${marker(attempt)}`,
+      body: `${issueBody(draft, reportUrl, buildLine)}\n${marker(attempt)}`,
     }),
   });
   if (!response.ok)

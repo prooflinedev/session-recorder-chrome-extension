@@ -9,8 +9,9 @@
  * unavailable — but interaction capture and the whole export pipeline still work,
  * which is exactly what we assert.
  */
+import type { Worker } from '@playwright/test';
 import { unzipSync } from 'fflate';
-import { test, expect, extUrl, dispatch, tabIdForUrl } from './support';
+import { test, expect, extUrl, dispatch, tabIdForUrl, eventCount } from './support';
 
 type StartRes = { ok: boolean; session?: { id: string; name: string }; error?: string };
 type EventsRes = { events: Array<{ type: string; payload: any }> };
@@ -422,4 +423,244 @@ test('never records secrets typed into key, code, PIN and phrase fields', async 
     expect(ev.payload?.value).toBe('«redacted»');
   }
   expect(JSON.stringify(events)).not.toContain('leak-');
+});
+
+/** Export the stopped session through the full timeline and return its report.md. */
+async function exportReport(
+  context: import('@playwright/test').BrowserContext,
+  extensionId: string,
+  sessionId: string,
+): Promise<string> {
+  const workspace = await context.newPage();
+  await workspace.goto(extUrl(extensionId, `share.html?session=${sessionId}`));
+  const opened = context.waitForEvent('page');
+  await workspace.getByRole('link', { name: 'Full timeline' }).click();
+  const sp = await opened;
+  await expect(sp.getByRole('button', { name: /Download .zip/i })).toBeVisible();
+  await sp.evaluate(() => {
+    (window as any).__dl = null;
+    chrome.downloads.download = (async (opts: { url: string; filename: string }) => {
+      const buf = await fetch(opts.url).then((r) => r.arrayBuffer());
+      (window as any).__dl = { bytes: Array.from(new Uint8Array(buf)) };
+      return 1;
+    }) as typeof chrome.downloads.download;
+  });
+  await sp.getByRole('button', { name: 'Full', exact: true }).click();
+  await sp.getByRole('button', { name: /Download .zip/i }).click();
+  await sp.waitForFunction(() => (window as any).__dl !== null, undefined, { timeout: 20_000 });
+  const dl = (await sp.evaluate(() => (window as any).__dl)) as { bytes: number[] };
+  const files = unzipSync(Uint8Array.from(dl.bytes));
+  const key = Object.keys(files).find((k) => k.endsWith('/report.md'));
+  expect(key, 'zip contains report.md').toBeTruthy();
+  return new TextDecoder().decode(files[key!]);
+}
+
+test('reports the app build from a meta tag and its change on redeploy', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/build.html');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+  await expect.poll(() => eventCount(background, sessionId, 'app-build')).toBe(1);
+
+  await page.click('#next');
+  await expect(page).toHaveURL(/build-next\.html$/);
+  await expect.poll(() => eventCount(background, sessionId, 'app-build')).toBe(2);
+  await dispatch(background, { kind: 'session/stop' });
+
+  const report = await exportReport(context, extensionId, sessionId);
+  const header = report.split('\n').find((l) => l.includes('**App build:**'));
+  expect(header, 'report header has an App build line').toBeTruthy();
+  expect(header).toContain('changed during the recording');
+  expect(header).toMatch(/1\.0\.0.*1\.1\.0/);
+  expect(header).toContain('app-version');
+  expect(report).toMatch(/> 🏷️ \[\d\d:\d\d\] App build `1\.1\.0` first seen/);
+});
+
+test('reports the app build from same-origin response headers and ignores third parties', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  // Playwright-fulfilled responses still reach the extension's debugger with their headers.
+  let hits = 0;
+  await context.route('http://localhost:5319/api-build*', (route) =>
+    route.fulfill({ status: 200, headers: { 'x-commit-sha': hits++ < 1 ? 'sha-aaa111' : 'sha-bbb222' }, body: 'ok' }),
+  );
+  await context.route('https://third-party.test/**', (route) =>
+    route.fulfill({ status: 200, headers: { 'x-commit-sha': 'sha-third999' }, body: 'ok' }),
+  );
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  await page.evaluate(() => fetch('/api-build?1').then((r) => r.text()));
+  await page.evaluate(() => fetch('https://third-party.test/x', { mode: 'no-cors' }).catch(() => {}));
+  await page.evaluate(() => fetch('/api-build?2').then((r) => r.text()));
+  // Wait until all three responses were recorded with their status (the debugger reports them last).
+  await expect
+    .poll(async () => {
+      const { events } = await dispatch<EventsRes>(background, { kind: 'events/get', sessionId });
+      return ['/api-build?1', 'third-party.test/x', '/api-build?2'].filter((u) =>
+        events.some((e) => e.type === 'net-request' && e.payload.url.includes(u) && e.payload.status === 200),
+      );
+    })
+    .toHaveLength(3);
+  await dispatch(background, { kind: 'session/stop' });
+
+  const report = await exportReport(context, extensionId, sessionId);
+  const header = report.split('\n').find((l) => l.includes('**App build:**'));
+  expect(header, 'report header has an App build line').toBeTruthy();
+  expect(header).toContain('changed during the recording');
+  expect(header).toMatch(/sha-aaa111.*sha-bbb222/);
+  expect(header).toContain('x-commit-sha');
+  expect(report, 'the third-party request was captured').toContain('third-party.test/x');
+  expect(report).toMatch(/> 🏷️ \[\d\d:\d\d\] App build `sha-bbb222` first seen/);
+  const buildLines = report.split('\n').filter((l) => /App build/.test(l)).join('\n');
+  expect(buildLines).not.toContain('sha-third999');
+});
+
+async function eventsOf(
+  background: Worker,
+  sessionId: string,
+  type: string,
+) {
+  const { events } = await dispatch<EventsRes>(background, { kind: 'events/get', sessionId });
+  return events.filter((e) => e.type === type);
+}
+
+test('keeps reading build headers after a paused move to another origin', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  await context.route('http://second-origin.test/**', (route) =>
+    route.request().url().includes('/api')
+      ? route.fulfill({ status: 200, headers: { 'x-commit-sha': 'sha-paused777' }, body: 'ok' })
+      : route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><h1>Second</h1>' }),
+  );
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  await dispatch(background, { kind: 'session/pause' });
+  await page.goto('http://second-origin.test/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Second');
+  await dispatch(background, { kind: 'session/resume' });
+
+  await page.evaluate(() => fetch('/api').then((r) => r.text()));
+  await expect
+    .poll(async () =>
+      (await eventsOf(background, sessionId, 'net-request')).some(
+        (e) => e.payload.url.includes('second-origin.test/api') && e.payload.status === 200,
+      ),
+    )
+    .toBe(true);
+  await dispatch(background, { kind: 'session/stop' });
+
+  const report = await exportReport(context, extensionId, sessionId);
+  const header = report.split('\n').find((l) => l.includes('**App build:**'));
+  expect(header, 'report header has an App build line').toBeTruthy();
+  expect(header).toContain('sha-paused777');
+});
+
+test('reads the meta tag and records interactions after a paused navigation', async ({
+  context,
+  background,
+  extensionId,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  await dispatch(background, { kind: 'session/pause' });
+  await page.goto('/build.html');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Build demo');
+  await dispatch(background, { kind: 'session/resume' });
+
+  await expect.poll(() => eventCount(background, sessionId, 'app-build')).toBe(1);
+  await page.locator('h1').click();
+  await expect
+    .poll(async () => (await eventsOf(background, sessionId, 'click')).length)
+    .toBeGreaterThan(0);
+  await dispatch(background, { kind: 'session/stop' });
+
+  const report = await exportReport(context, extensionId, sessionId);
+  const header = report.split('\n').find((l) => l.includes('**App build:**'));
+  expect(header).toContain('1.0.0');
+});
+
+test('a plain pause and resume adds no nav event', async ({ context, background }) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  await dispatch(background, { kind: 'session/pause' });
+  await dispatch(background, { kind: 'session/resume' });
+  await page.locator('h1').click();
+  await expect
+    .poll(async () => (await eventsOf(background, sessionId, 'click')).length)
+    .toBeGreaterThan(0);
+  await dispatch(background, { kind: 'session/stop' }); // flushes buffered events
+  expect(await eventCount(background, sessionId, 'nav')).toBe(0);
+});
+
+test('a tab that moved and closed while paused adds no nav event', async ({ context, background }) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  await dispatch(background, { kind: 'session/pause' });
+  await page.goto('/build.html');
+  await page.close();
+  await expect
+    .poll(() => background.evaluate((id) => chrome.tabs.get(id).then(() => true, () => false), tabId))
+    .toBe(false);
+  await dispatch(background, { kind: 'session/resume' });
+  await dispatch(background, { kind: 'session/stop' }); // flushes buffered events
+  expect(await eventCount(background, sessionId, 'nav')).toBe(0);
+});
+
+test('records the new page when an annotation was open before a paused navigation', async ({
+  context,
+  background,
+}) => {
+  const page = await context.newPage();
+  await page.goto('/');
+  const tabId = await tabIdForUrl(background, 'http://localhost:5319');
+  const started = await dispatch<StartRes>(background, { kind: 'session/start', tabId });
+  expect(started.ok).toBe(true);
+  const sessionId = started.session!.id;
+
+  const toggled = await dispatch<{ annotating: boolean }>(background, { kind: 'annotation/toggle' });
+  expect(toggled.annotating).toBe(true);
+  await dispatch(background, { kind: 'session/pause' });
+  await page.goto('/build.html');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Build demo');
+  await dispatch(background, { kind: 'session/resume' });
+
+  await expect.poll(() => eventCount(background, sessionId, 'app-build')).toBe(1);
+  await page.locator('h1').click();
+  await expect.poll(() => eventCount(background, sessionId, 'click')).toBeGreaterThan(0);
+  await dispatch(background, { kind: 'session/stop' });
 });

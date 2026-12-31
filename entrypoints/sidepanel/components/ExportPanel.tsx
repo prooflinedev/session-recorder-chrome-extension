@@ -19,6 +19,7 @@ import { buildBundle, estimateForLevels } from '@/lib/export/bundle';
 import { zipFiles } from '@/lib/export/zip';
 import DOMPurify from 'dompurify';
 import { applyLevel } from '@/lib/export/trimmer';
+import { detectAppBuild } from '@/lib/capture/app-build';
 import { buildReportHtml } from '@/lib/export/report-html';
 import { broadcast, onBroadcast, type TokenEstimate } from '@/lib/messaging';
 import type { VerbosityLevel } from '@/lib/session/types';
@@ -131,6 +132,7 @@ export function ExportPanel({ sessionId }: ExportPanelProps): React.JSX.Element 
           events: trimmed,
           assets: meta,
           level,
+          appBuild: detectAppBuild(session, events),
           imageUrl: (id) => urls.get(id),
           sanitize: (h) =>
             DOMPurify.sanitize(h, {

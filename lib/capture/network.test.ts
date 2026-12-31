@@ -728,6 +728,109 @@ describe('NetworkCapturer redirects', () => {
   });
 });
 
+describe('NetworkCapturer header URLs and memory cache', () => {
+  const respond = (cap: NetworkCapturer, id: string, headers: Record<string, string> = {}) => {
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: id,
+      request: { method: 'GET', url: `https://app.example/${id}`, headers: {} },
+    });
+    return () => {
+      cap.handle(1, 'Network.responseReceived', {
+        requestId: id,
+        response: { status: 200, headers, mimeType: 'text/plain' },
+      });
+      cap.handle(1, 'Network.loadingFinished', { requestId: id });
+    };
+  };
+  const release = { 'x-release': 'https://ci.test/b?token=SECRET' };
+
+  it.each([
+    [true, 'https://ci.test/b?token=«redacted»'],
+    [false, 'https://ci.test/b?token=SECRET'],
+  ])('with redaction %s the response header URL is %s', async (on, expected) => {
+    const { cap, emitted } = makeCapturer({
+      getSettings: () => ({ ...SETTINGS, redactionEnabled: on }),
+    });
+    respond(cap, 'h1', release)();
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    const v = payloadOf(emitted[0]!).responseHeaders.find((x) => x.name === 'x-release')?.value;
+    expect(v).toBe(expected);
+  });
+
+  it.each([
+    [true, '/cb?token=«redacted»'],
+    [false, '/cb?token=SECRET'],
+  ])('with redaction %s a redirect location header is %s', async (on, expected) => {
+    const { cap, emitted } = makeCapturer({
+      getSettings: () => ({ ...SETTINGS, redactionEnabled: on }),
+    });
+    respond(cap, 'r1');
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'r1',
+      request: { method: 'GET', url: 'https://app.example/cb', headers: {} },
+      redirectHasExtraInfo: false,
+      redirectResponse: { status: 302, headers: { location: '/cb?token=SECRET' } },
+    });
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    const v = payloadOf(emitted[0]!).responseHeaders.find((x) => x.name === 'location')?.value;
+    expect(v).toBe(expected);
+  });
+
+  it('marks a response served from the prefetch cache', async () => {
+    const { cap, emitted } = makeCapturer();
+    respond(cap, 'p1');
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: 'p1',
+      response: { status: 200, headers: {}, mimeType: 'text/plain', fromPrefetchCache: true },
+    });
+    cap.handle(1, 'Network.loadingFinished', { requestId: 'p1' });
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    expect(payloadOf(emitted[0]!).fromCache).toBe(true);
+  });
+
+  it('marks a request served from the memory cache', async () => {
+    const { cap, emitted } = makeCapturer();
+    const finish = respond(cap, 'm1');
+    cap.handle(1, 'Network.requestServedFromCache', { requestId: 'm1' });
+    finish();
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    expect(payloadOf(emitted[0]!).fromCache).toBe(true);
+  });
+
+  it('ignores the event for an unknown requestId', async () => {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(1, 'Network.requestServedFromCache', { requestId: 'nope' });
+    await Promise.resolve();
+    expect(emitted).toHaveLength(0);
+    const finish = respond(cap, 'nope');
+    finish();
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    expect(payloadOf(emitted[0]!).fromCache).toBeUndefined();
+  });
+
+  it('marks only the redirect hop served from cache', async () => {
+    const { cap, emitted } = makeCapturer();
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'r',
+      request: { method: 'GET', url: 'https://app.example/a', headers: {} },
+    });
+    cap.handle(1, 'Network.requestWillBeSent', {
+      requestId: 'r',
+      request: { method: 'GET', url: 'https://app.example/b', headers: {} },
+      redirectHasExtraInfo: false,
+      redirectResponse: { status: 302, headers: {} },
+    });
+    cap.handle(1, 'Network.requestServedFromCache', { requestId: 'r' });
+    cap.handle(1, 'Network.responseReceived', {
+      requestId: 'r',
+      response: { status: 200, headers: {}, mimeType: 'text/plain' },
+    });
+    cap.handle(1, 'Network.loadingFinished', { requestId: 'r' });
+    await vi.waitFor(() => expect(emitted).toHaveLength(2));
+    expect(emitted.map((e) => payloadOf(e).fromCache)).toEqual([undefined, true]);
+  });
+});
+
 describe('NetworkCapturer timing phases', () => {
   // CDP ResourceTiming offsets are ms after requestTime (seconds, monotonic).
   const NEW_CONNECTION = {

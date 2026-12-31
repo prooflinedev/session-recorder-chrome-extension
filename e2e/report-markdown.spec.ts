@@ -9,6 +9,7 @@ test('downloads Markdown at the selected level and still downloads the ZIP', asy
 }) => {
   const recording = new SessionBuilder({ id: 'fixture', name: 'Checkout report' })
     .marker('Checkout failed')
+    .appBuild('app-version', '1.4.2')
     .textSelect('Full-only selection')
     .build();
   const page = await context.newPage();
@@ -41,6 +42,7 @@ test('downloads Markdown at the selected level and still downloads the ZIP', asy
   await page.getByRole('button', { name: 'Minimal', exact: true }).click();
   const minimal = await download('Download Markdown');
   expect(minimal.bytes.toString()).toContain('Checkout failed');
+  expect(minimal.bytes.toString()).toContain('1.4.2');
   expect(minimal.bytes.toString()).not.toContain('Full-only selection');
 
   const zip = await download('Download .zip');

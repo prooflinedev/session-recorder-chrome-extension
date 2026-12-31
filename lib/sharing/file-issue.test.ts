@@ -178,4 +178,22 @@ describe('one-click issue filing', () => {
     expect(generateSummary).toHaveBeenCalledOnce();
     expect(createGitHubIssue).toHaveBeenCalledTimes(2);
   });
+
+  it('passes the build line to the personal-key request, not into the saved draft', async () => {
+    const input = { ...fixture(), buildLine: '**App build:** `a` (`x-commit-sha` response header)' };
+    await fileIssue(input);
+    expect(vi.mocked(createGitHubIssue).mock.calls[0]![5]).toBe(input.buildLine);
+    expect(JSON.stringify(input.snapshots)).not.toContain('App build');
+  });
+  it('sends no build line when none was detected', async () => {
+    await fileIssue(fixture());
+    expect(vi.mocked(createGitHubIssue).mock.calls[0]![5]).toBeUndefined();
+  });
+  it('does not pass the build line when only checking a previous attempt', async () => {
+    const input = { ...fixture(), buildLine: '**App build:** x' };
+    input.saved.attempt = { id: 'a', repository: 'owner/repo', startedAt: new Date().toISOString() };
+    vi.mocked(findCreatedIssue).mockResolvedValue(issue);
+    await fileIssue(input);
+    expect(createGitHubIssue).not.toHaveBeenCalled();
+  });
 });

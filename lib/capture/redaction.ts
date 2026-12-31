@@ -75,9 +75,19 @@ function buildUrlMatcher(rules: RedactionRules): (name: string) => boolean {
     DEFAULT_KEY_PATTERN.test(name) || extra.some((re) => re.test(name));
 }
 
+/** Headers whose whole value is one URL, lowercased. */
+const URL_HEADERS = new Set(['location', 'content-location', ':path']);
+
+/** A whole value that reads as a relative (or protocol-relative) URL. */
+const RELATIVE_URL = /^(?:\/|\.\/|\.\.\/|\?)\S*$/;
+
 /**
  * Return a new header array with blocklisted (and custom) header values masked.
- * Comparison is case-insensitive on the header name. Input is never mutated.
+ * Comparison is case-insensitive on the header name. Every other value has the
+ * sensitive query parameters of any absolute URL in it masked (`Referer`, build
+ * headers), by the same rules as `redactUrl`. A value that is itself one URL
+ * (`Location`, `Content-Location`, `:path`, or any value shaped like a relative
+ * URL) also has its own query masked. Input is never mutated.
  */
 export function redactHeaders(
   headers: NetHeader[],
@@ -87,11 +97,16 @@ export function redactHeaders(
     ...DEFAULT_HEADER_BLOCKLIST,
     ...rules.headerNames.map((n) => n.toLowerCase()),
   ]);
-  return headers.map((h) =>
-    blocked.has(h.name.toLowerCase())
-      ? { name: h.name, value: REDACTED }
-      : { name: h.name, value: h.value },
-  );
+  return headers.map((h) => {
+    const name = h.name.toLowerCase();
+    if (blocked.has(name)) return { name: h.name, value: REDACTED };
+    // The text pass runs first either way: it reaches an absolute URL nested in
+    // a parameter (`/login?next=https://…?token=`), which `redactUrl` alone misses.
+    const value = redactUrlsInText(h.value, rules);
+    return URL_HEADERS.has(name) || RELATIVE_URL.test(h.value)
+      ? { name: h.name, value: redactUrl(value, rules) }
+      : { name: h.name, value };
+  });
 }
 
 /** Recursively clone a parsed JSON value, masking values under matching keys. */

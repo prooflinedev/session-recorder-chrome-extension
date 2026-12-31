@@ -28,6 +28,7 @@ Recording, annotation and ZIP export work without an account or API key. Configu
 - Screenshots, live page annotations and screenshot markup.
 - Optional microphone narration, transcripts and tab video with sound.
 - Uploaded or attached files, markers and notes.
+- The deployed app build, read from response headers such as `x-commit-sha` and meta tags such as `app-version`, with any change during the recording.
 - An optional OpenAPI description inferred from captured requests.
 
 Capture settings control screenshot frequency, body-size limits and redaction. Chrome displays a debugger banner while deep capture is active. If it cannot attach, the report records that gap rather than claiming to have captured the missing network or console evidence.

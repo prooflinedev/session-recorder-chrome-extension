@@ -20,6 +20,7 @@ import type {
 import type { TokenEstimate } from '@/lib/messaging';
 import { applyLevel } from './trimmer';
 import type { TrimContext } from './trimmer';
+import { detectAppBuild } from '@/lib/capture/app-build';
 import { renderManifest, renderReport } from './markdown';
 import { apiBodyAssetIds, buildOpenApiSpec } from './openapi';
 import { buildHar } from './har';
@@ -359,6 +360,10 @@ export async function buildBundle(
     }
   }
 
+  // 2d) Detect the app build from the UNTRIMMED events, so the header reads the
+  // same at every level even when trimming drops the requests that carried it.
+  const appBuild = detectAppBuild(session, events);
+
   // 3) Text artifacts.
   const report = renderReport({
     session,
@@ -367,6 +372,7 @@ export async function buildBundle(
     level,
     assetPath,
     ...(openapi ? { openapi } : {}),
+    appBuild,
   });
   const manifest = renderManifest({
     session,
@@ -500,6 +506,7 @@ export function estimateForLevels(
     }
   };
 
+  const appBuild = detectAppBuild(session, events);
   return ALL_LEVELS.map((level) => {
     const trimmed = applyLevel(events, level, ctx);
     const report = renderReport({
@@ -508,6 +515,7 @@ export function estimateForLevels(
       assets,
       level,
       assetPath: stubPath,
+      appBuild,
     });
     return {
       level,

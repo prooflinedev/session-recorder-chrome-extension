@@ -68,6 +68,14 @@ describe('acceptPageEvent', () => {
     expect(acceptPageEvent({ ...click, tabId: 99 }, 4, recorded)).toEqual({ ...click, tabId: 4 });
   });
 
+  it('accepts a build meta tag from the recorded tab', () => {
+    const build: RawEvent = {
+      type: 'app-build',
+      payload: { source: 'meta', name: 'app-version', value: '1.4.2', url: 'https://app.test/' },
+    };
+    expect(acceptPageEvent(build, 4, recorded)).toEqual({ ...build, tabId: 4 });
+  });
+
   it('rejects events from tabs outside the recording', () => {
     expect(acceptPageEvent(click, 7, recorded)).toBeUndefined();
     expect(acceptPageEvent(click, undefined, recorded)).toBeUndefined();

@@ -9,6 +9,7 @@ import { ProoflineError, delay, prooflineRequest } from './client';
 import { requireConnection, type ProoflineSettings } from './settings';
 import {
   GitHubRequestError,
+  withBuildLine,
   type CreatedIssue,
   type IssueAttempt,
 } from '@/lib/sharing/github';
@@ -139,6 +140,7 @@ export async function fileProoflineIssue(
   signal: AbortSignal,
   resume = false,
   progress: (message: string) => void = () => {},
+  buildLine?: string,
 ): Promise<CreatedIssue> {
   const connection = requireConnection(settings);
   const target = attempt.proofline;
@@ -158,7 +160,7 @@ export async function fileProoflineIssue(
             request_id: attempt.id,
             repository_id: target.repositoryId,
             title: draft.title,
-            body: draft.body,
+            body: withBuildLine(draft.body, buildLine),
           }),
           signal,
         });
