@@ -161,6 +161,17 @@ test('records interactions and exports a readable, valid zip', async ({
   const jsonKey = Object.keys(files).find((k) => k.endsWith('/session.json'));
   expect(jsonKey).toBeTruthy();
   JSON.parse(new TextDecoder().decode(files[jsonKey!]));
+
+  // repro.spec.ts: a runnable Playwright script replaying what we just did.
+  const reproKey = Object.keys(files).find((k) => k.endsWith('/repro.spec.ts'));
+  expect(reproKey, 'zip contains repro.spec.ts').toBeTruthy();
+  const repro = new TextDecoder().decode(files[reproKey!]);
+  expect(repro).toContain("import { test } from '@playwright/test';");
+  expect(repro).toContain('await page.goto(');
+  expect(repro).toContain('GET fetch'); // the click we performed, by its label
+  expect(repro).toContain('.fill("ada lovelace")'); // the #f-user value we typed
+  expect(repro).not.toContain('hunter2'); // redaction held here too
+  expect(repro).toContain('TODO'); // the redacted #f-pass field becomes a TODO
 });
 
 test('keeps a value the page clears on Enter, as TodoMVC does', async ({

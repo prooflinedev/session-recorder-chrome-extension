@@ -63,6 +63,8 @@ Choose Full, Standard, Compact or Minimal when exporting. The estimate helps you
 
 When the recording captured network traffic, the ZIP also contains `network.har`. Import it in the Chrome DevTools Network panel, open it in Charles or Fiddler, or replay it in a test with Playwright's `routeFromHAR`.
 
+The ZIP also includes `repro.spec.ts`, a best-effort Playwright script that replays the recorded clicks, fills and navigations against `network.har`. Run `npx playwright test repro.spec.ts` from the unzipped folder. Steps with a redacted value or no captured selector become `TODO` comments instead of guesses.
+
 [Report format and suggested prompt](docs/report-format.md)
 
 ## Privacy
