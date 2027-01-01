@@ -41,6 +41,7 @@ const MAX_SHOT_DIM = 1400;
 const EVERY_INTERACTION_TYPES: ReadonlySet<SessionEvent['type']> =
   new Set<SessionEvent['type']>([
     'click',
+    'drag',
     'key',
     'scroll',
     'nav',
