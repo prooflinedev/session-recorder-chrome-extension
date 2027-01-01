@@ -268,6 +268,43 @@ export default defineContentScript({
       });
     };
 
+    // -- drag and drop -------------------------------------------------------
+
+    // The element being dragged, read when the drag began: a drop handler may
+    // move it or change its text before `dragend`.
+    let dragSource: ElementDescriptor | null = null;
+
+    const onDragStart = (e: DragEvent): void => {
+      dragSource = null;
+      if (suspended()) return;
+      // Dragging selected text targets the text node.
+      const target = e.target instanceof Text ? e.target.parentElement : e.target;
+      if (!(target instanceof Element) || isAnnotationOverlay(target)) return;
+      flushPendingInputs();
+      dragSource = buildDescriptor(target);
+    };
+
+    // Post on the drop, not on `dragend`: a board that re-renders on drop
+    // removes the dragged element, and its `dragend` never reaches the document.
+    const onDrop = (e: DragEvent): void => {
+      if (!dragSource || !(e.target instanceof Element)) return;
+      post('drag', {
+        source: dragSource,
+        target: buildDescriptor(e.target),
+        dropped: true,
+      });
+      dragSource = null;
+    };
+
+    const onDragEnd = (e: DragEvent): void => {
+      if (!dragSource) return;
+      post('drag', {
+        source: dragSource,
+        dropped: e.dataTransfer != null && e.dataTransfer.dropEffect !== 'none',
+      });
+      dragSource = null;
+    };
+
     // -- hover (dwell over a meaningful element) -----------------------------
 
     // 0 disables hover capture; set from the activation message.
@@ -372,6 +409,9 @@ export default defineContentScript({
       document.addEventListener('change', onInput, true);
       document.addEventListener('scroll', onScroll, true);
       document.addEventListener('keydown', onKeyDown, true);
+      document.addEventListener('dragstart', onDragStart, true);
+      document.addEventListener('drop', onDrop, true);
+      document.addEventListener('dragend', onDragEnd, true);
       document.addEventListener('mousemove', onMouseMove, true);
       document.addEventListener('mouseout', onMouseOut, true);
       window.addEventListener('blur', cancelHover);
@@ -385,6 +425,9 @@ export default defineContentScript({
       document.removeEventListener('change', onInput, true);
       document.removeEventListener('scroll', onScroll, true);
       document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('dragstart', onDragStart, true);
+      document.removeEventListener('drop', onDrop, true);
+      document.removeEventListener('dragend', onDragEnd, true);
       document.removeEventListener('mousemove', onMouseMove, true);
       document.removeEventListener('mouseout', onMouseOut, true);
       window.removeEventListener('blur', cancelHover);
@@ -401,6 +444,7 @@ export default defineContentScript({
       scrollRuns.clear();
       cancelHover();
       lastHoverEl = null;
+      dragSource = null;
     }
 
     /**
