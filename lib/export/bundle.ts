@@ -422,6 +422,7 @@ const OMIT_ORDER: [SessionEvent['type'], string][] = [
   ['text-select', 'text selections'],
   ['input', 'form input values'],
   ['click', 'clicks'],
+  ['drag', 'drags'],
   ['screenshot', 'screenshots'],
   ['net-request', 'network requests'],
   ['nav', 'navigations'],

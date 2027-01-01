@@ -23,7 +23,7 @@ Recording, annotation and ZIP export work without an account or API key. Configu
 
 ## What a recording contains
 
-- Clicks, inputs, navigation and tabs opened by the recorded app.
+- Clicks, inputs, drag and drop, navigation and tabs opened by the recorded app.
 - Console messages, exceptions, network requests and responses.
 - Screenshots, live page annotations and screenshot markup.
 - Optional microphone narration, transcripts and tab video with sound.

@@ -27,6 +27,7 @@ import { broadcast, onBroadcast } from '@/lib/messaging';
 import type {
   AssetMeta,
   AnnotationShape,
+  ElementDescriptor,
   NetRequestPayload,
   SessionEvent,
   VerbosityLevel,
@@ -343,6 +344,14 @@ function eventNode(e: SessionEvent, mediaUrls: Map<string, string>): HTMLElement
       row.className = 'r-row r-muted';
       row.append(clockOf(e), tag('scroll'), el('span', 'r-txt', 'Scrolled'));
       return row;
+    case 'drag': {
+      const nameOf = (d: ElementDescriptor) =>
+        label(d.text || d.ariaLabel || d.selector || d.tag);
+      const { source, target, dropped } = e.payload;
+      const end = target ? ` to ${nameOf(target)}` : dropped ? '' : ' (cancelled)';
+      row.append(clockOf(e), tag('drag'), el('span', 'r-txt', `Dragged ${nameOf(source)}${end}`));
+      return row;
+    }
     case 'text-select': {
       row.className = 'r-row r-muted';
       const txt = e.payload.cleared

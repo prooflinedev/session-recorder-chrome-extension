@@ -15,6 +15,7 @@ import { jsonShapeFromText } from '@/lib/export/shape-summary';
 import type {
   AssetMeta,
   CaptureSettings,
+  ElementDescriptor,
   NetBody,
   NetRequestPayload,
   SessionEvent,
@@ -533,7 +534,15 @@ export function thinVideo(): Transform {
     });
 }
 
-/** Reduce interaction descriptors to tag/text/selector only. */
+/**
+ * Minimal level: element text only (the renderer falls back to the tag name
+ * when no selector is present).
+ */
+function tagAndText(d: ElementDescriptor): ElementDescriptor {
+  return { tag: d.tag, ...(d.text !== undefined ? { text: d.text } : {}) };
+}
+
+/** Reduce interaction descriptors to tag and text only. */
 export function interactionsToTextOnly(): Transform {
   return (events) =>
     events.map((e) => {
@@ -546,13 +555,13 @@ export function interactionsToTextOnly(): Transform {
       ) {
         const d = clone.payload.descriptor;
         if (d) {
-          // Minimal level: element text only (renderer falls back to the tag
-          // name when no selector is present).
-          clone.payload.descriptor = {
-            tag: d.tag,
-            ...(d.text !== undefined ? { text: d.text } : {}),
-          };
+          clone.payload.descriptor = tagAndText(d);
         }
+      }
+      if (clone.type === 'drag') {
+        const { source, target } = clone.payload;
+        clone.payload.source = tagAndText(source);
+        if (target) clone.payload.target = tagAndText(target);
       }
       return clone;
     });

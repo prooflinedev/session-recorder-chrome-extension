@@ -23,6 +23,7 @@ import {
   ScrollText,
   TextCursor,
   Command,
+  Move,
   Compass,
   ArrowLeftRight,
   Camera,
@@ -46,7 +47,7 @@ import {
 import { formatClock } from '@/lib/export/markdown';
 import { assertNever, checkedState } from '@/lib/session/events';
 import { feedEvents, type FeedFilter, type FeedLane, type LiveFeed } from '@/lib/session/live-feed';
-import type { SessionEvent } from '@/lib/session/types';
+import type { ElementDescriptor, SessionEvent } from '@/lib/session/types';
 import { useSidepanel } from '../store';
 import { AssetThumb } from './AssetThumb';
 
@@ -489,6 +490,17 @@ function visualFor(e: SessionEvent): Visual {
             label: truncate(`Selected "${e.payload.text ?? ''}"`),
             tone: 'muted',
           };
+    case 'drag': {
+      const nameOf = (d: ElementDescriptor) =>
+        d.text || d.ariaLabel || d.selector || d.tag;
+      const { source, target, dropped } = e.payload;
+      const end = target ? ` to "${nameOf(target)}"` : dropped ? '' : ' (cancelled)';
+      return {
+        Icon: Move,
+        label: truncate(`Dragged "${nameOf(source)}"${end}`),
+        tone: 'default',
+      };
+    }
     case 'nav':
       return {
         Icon: Globe,
