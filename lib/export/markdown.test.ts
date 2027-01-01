@@ -412,6 +412,19 @@ describe('renderReport', () => {
     expect(md).toContain('[00:02] SELECT "first line second line…"\n');
   });
 
+  it('renders what was dragged and where it was dropped', () => {
+    const input = buildSession();
+    const source = { tag: 'div', text: 'Fix login', selector: '#card-1' };
+    const target = { tag: 'ul', ariaLabel: 'Done', selector: '#done' };
+    const events: SessionEvent[] = [
+      ev({ t: 1000, tabId: 1, type: 'drag', payload: { source, target, dropped: true } }),
+      ev({ t: 2000, tabId: 1, type: 'drag', payload: { source, dropped: false } }),
+    ];
+    const md = renderReport({ ...input, events, assetPath: () => undefined });
+    expect(md).toContain('[00:01] DRAG "Fix login" (#card-1, tab 1) → "Done" (#done)\n');
+    expect(md).toContain('[00:02] DRAG "Fix login" (#card-1, tab 1) [cancelled]\n');
+  });
+
   it('renders a cleared selection without text or selector', () => {
     const input = buildSession();
     const events: SessionEvent[] = [

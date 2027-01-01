@@ -28,7 +28,7 @@ recording:
 - Network requests and responses (via `chrome.debugger` / CDP), including bodies
   and headers
 - Console logs, exceptions, and failed requests
-- Clicks, inputs, scrolls, keystrokes, and page navigations
+- Clicks, inputs, drag and drop, scrolls, keystrokes, and page navigations
 - Screenshots of the recorded tab
 - Microphone audio, when you start voice narration
 - Files you upload to the app or attach yourself

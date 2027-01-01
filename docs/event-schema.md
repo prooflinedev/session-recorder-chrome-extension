@@ -103,6 +103,18 @@ shortcut chord.
 
 `HoverPayload` stores `descriptor: ElementDescriptor` and `dwellMs: number`. It records a sustained pointer hover. A pointer that leaves the page before the dwell ends records nothing. L1 and higher drop unprotected hover events.
 
+### `drag`
+`DragPayload` records one native drag and drop on the page. It is emitted on the
+drop, or when the drag ends without one. Files dropped from the computer are
+recorded as `file-captured` instead. Libraries that move elements with pointer
+events do not fire drag events, so those drags are not recorded.
+
+| Field     | Type                           | Meaning |
+| --------- | ------------------------------ | ------- |
+| `source`  | `ElementDescriptor`            | The dragged element, read when the drag began. |
+| `target`  | `ElementDescriptor` (optional) | The element it was dropped on. Absent when cancelled or dropped outside this frame. |
+| `dropped` | `boolean`                      | False when the drag was cancelled or nothing accepted the drop. |
+
 ### `text-select`
 `TextSelectPayload` records a settled text selection (or its deselection). The
 content script debounces `selectionchange` (~500ms) so a drag-selection emits a
