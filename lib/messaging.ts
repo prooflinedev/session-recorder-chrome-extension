@@ -287,6 +287,7 @@ export const CONTENT_SCRIPT_EVENTS: ReadonlySet<EventType> = new Set<EventType>(
   'key',
   'hover',
   'text-select',
+  'drag',
   'file-captured',
 ]);
 

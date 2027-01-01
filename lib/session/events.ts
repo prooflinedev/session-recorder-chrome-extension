@@ -40,6 +40,7 @@ export const IMPORTANCE_BASE: Record<EventType, number> = {
   'tab-closed': 50,
   'net-request': 45, // adjusted by method/status below
   click: 40,
+  drag: 40,
   key: 35,
   input: 38,
   'text-select': 30,

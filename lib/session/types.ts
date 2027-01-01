@@ -44,6 +44,7 @@ export type EventType =
   | 'key'
   | 'hover'
   | 'text-select'
+  | 'drag'
   // navigation / tabs
   | 'nav'
   | 'spa-route'
@@ -240,6 +241,19 @@ export interface TextSelectPayload {
   descriptor?: ElementDescriptor;
   /** True for the single deselection event after a captured selection. */
   cleared: boolean;
+}
+
+/**
+ * The user dragged an element with the browser's native drag and drop. Emitted
+ * once per drag: on the drop, or when the drag ends without one.
+ */
+export interface DragPayload {
+  /** The dragged element, as it was when the drag began. */
+  source: ElementDescriptor;
+  /** The element it was dropped on. Absent when cancelled or dropped outside this frame. */
+  target?: ElementDescriptor;
+  /** False when the drag was cancelled or nothing accepted the drop. */
+  dropped: boolean;
 }
 
 export interface NavPayload {
@@ -497,6 +511,7 @@ export interface EventPayloadMap {
   key: KeyPayload;
   hover: HoverPayload;
   'text-select': TextSelectPayload;
+  drag: DragPayload;
   nav: NavPayload;
   'spa-route': SpaRoutePayload;
   'tab-switch': TabSwitchPayload;

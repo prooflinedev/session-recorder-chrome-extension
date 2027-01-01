@@ -283,6 +283,18 @@ function renderEvent(
       );
       break;
     }
+    case 'drag': {
+      const { source, target, dropped } = e.payload;
+      const end = target
+        ? ` → ${quoteLabel(labelOf(target))} (${selectorOf(target)})`
+        : dropped
+          ? ''
+          : ' [cancelled]';
+      lines.push(
+        `${clock} DRAG ${quoteLabel(labelOf(source))} (${selectorOf(source)}${tab})${end}`,
+      );
+      break;
+    }
     case 'scroll': {
       const p = e.payload;
       const where = p.container ?? 'window';
